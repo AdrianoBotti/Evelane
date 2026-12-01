@@ -1,0 +1,17 @@
+{
+  "name": "kanban",
+  "version": "0.1.0",
+  "private": true,
+  "module": "src/server.ts",
+  "scripts": {
+    "build:client": "bun build src/client/index.ts --outdir public",
+    "dev": "bun run build:client && bun run --watch src/server.ts",
+    "start": "bun run src/server.ts"
+  },
+  "dependencies": {
+    "hono": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0"
+  }
+}

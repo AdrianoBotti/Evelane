@@ -1,0 +1,4 @@
+node_modules/
+kanban.db
+kanban.db-*
+public/app.js

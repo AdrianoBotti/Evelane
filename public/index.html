@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kanban</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <h1>Kanban</h1>
+        <ul id="board-list"></ul>
+        <form id="new-board-form">
+          <input id="new-board-name" placeholder="New board..." />
+          <button type="submit" title="Create board">+</button>
+        </form>
+      </aside>
+      <main id="board"></main>
+    </div>
+
+    <div id="modal" class="modal hidden">
+      <div class="modal-card">
+        <h2 id="modal-heading">Card</h2>
+        <input id="card-title" placeholder="Title" />
+        <textarea id="card-notes" rows="5" placeholder="Notes..."></textarea>
+        <div class="modal-actions">
+          <button id="modal-delete" class="danger">Delete</button>
+          <span class="spacer"></span>
+          <button id="modal-cancel">Cancel</button>
+          <button id="modal-save" class="primary">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
