@@ -1,43 +1,80 @@
 # Evelane
 
-Self-hosted local Kanban board. One board per project, four columns, drag-and-drop cards.
+A self-hosted Kanban board. One board per project, four columns, drag-and-drop cards, tags, and filters — all served from a single binary.
 
-## Stack
+## Features
 
-- Bun runtime
-- Hono web framework
-- SQLite via `bun:sqlite` (data in `evelane.db` at the repo root)
+- Four columns (Backlog, To Do, In Progress, Done) with drag-and-drop
+- Cards with up to four tags; filter by "with" / "without"
+- Boards, cards, and tags: create, rename, and delete
+- Split a card into subtasks
+- Dark UI, runs entirely in the browser
+- Data stays local — nothing leaves your machine
+
+## Tech stack
+
+- [Bun](https://bun.sh) — runtime and bundler
+- [Hono](https://hono.dev) — web framework
+- SQLite via `bun:sqlite`
 - Vanilla TypeScript frontend
 
-## Run
+## Requirements
+
+- [Bun](https://bun.sh) 1.4 or later
+
+## Getting started
 
 ```sh
+git clone https://github.com/AdrianoBotti/Evelane.git
+cd Evelane
 bun install
-bun run dev        # builds the client, serves on http://localhost:4747 with reload
+bun run dev
 ```
 
-Production-style: `bun run build:client && bun run start`. Port via `PORT` env var, host via `HOST` (defaults to `127.0.0.1`).
+Open http://localhost:4747.
 
-## Distribute (single binary)
+## Scripts
+
+| Command | Description |
+| --- | --- |
+| `bun run dev` | Build the client and run the server with hot reload |
+| `bun run start` | Run the server in production style |
+| `bun run build:client` | Build the frontend |
+| `bun test` | Run the test suite |
+| `bun run bundle` | Build a single Linux executable (`./evelane`) |
+| `bun run bundle:win` | Cross-compile a single Windows executable (`./evelane.exe`) |
+
+## Configuration
+
+Environment variables:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `4747` | HTTP port |
+| `HOST` | `127.0.0.1` | Bind address (set `0.0.0.0` to expose on the network) |
+| `EVELANE_NO_OPEN` | unset | Set `1` to disable auto-opening the browser (packaged builds only) |
+
+## Distribution
 
 Build a self-contained executable with the client embedded:
 
 ```sh
-bun run bundle     # -> ./evelane
+bun run bundle      # -> ./evelane        (Linux x64)
+bun run bundle:win  # -> ./evelane.exe    (Windows x64)
 ```
 
-The binary embeds the frontend, so it's one file. On first run it creates `evelane.db` and `evelane.log` next to itself. Cross-compile for another OS/arch with a target, e.g.:
+The binary embeds the frontend, so it's a single file. On first run it creates `evelane.db` and `evelane.log` next to itself. Releases are built automatically by a GitHub Action when a `v*` tag is pushed.
 
-```sh
-bun build --compile src/main.ts --target=bun-linux-x64 --outfile evelane-linux-x64
-```
-
-The other person just runs `./evelane` and opens http://localhost:4747.
+> **Note:** `--windows-icon` only works when compiling on Windows. The release workflow builds Windows on a `windows-latest` runner so the `.exe` gets its icon; a local cross-compile from Linux produces an icon-less `.exe`.
 
 ## Logging
 
-Requests and errors are logged to `evelane.log` (next to the database) and to stdout, one line each: timestamp, level, method, path, status, duration. If something breaks, the log file is what to send back for debugging.
+Requests and errors are written to `evelane.log` (next to the database) and to stdout — one line each: timestamp, level, method, path, status, duration. If something breaks, the log file is what to send back for debugging.
 
 ## Data
 
 Boards and cards live in `evelane.db`. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
+
+## License
+
+Private repository. All rights reserved.
