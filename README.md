@@ -1,4 +1,4 @@
-# Kanban
+# Evelane
 
 Self-hosted local Kanban board. One board per project, four columns, drag-and-drop cards.
 
