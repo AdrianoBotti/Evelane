@@ -6,7 +6,8 @@
   "scripts": {
     "build:client": "bun build src/client/index.ts --outdir public",
     "dev": "bun run build:client && bun run --watch src/server.ts",
-    "start": "bun run src/server.ts"
+    "start": "bun run src/server.ts",
+    "test": "bun test"
   },
   "dependencies": {
     "hono": "^4.6.0"

@@ -180,7 +180,7 @@ async function moveCard(card: Card, columnId: ColumnId) {
 
 function openModal(state: { card: Card } | { column: ColumnId }) {
   modalState = state;
-  const title = $("#card-title");
+  const title = $<HTMLInputElement>("#card-title");
   const notes = $<HTMLTextAreaElement>("#card-notes");
   const heading = $("#modal-heading");
   const del = $("#modal-delete");
@@ -206,7 +206,7 @@ function closeModal() {
 
 async function saveModal() {
   if (!modalState || !current) return;
-  const title = $("#card-title").value.trim();
+  const title = $<HTMLInputElement>("#card-title").value.trim();
   const notes = $<HTMLTextAreaElement>("#card-notes").value;
   if (!title) return;
   if ("card" in modalState) {
