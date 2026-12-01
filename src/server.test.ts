@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { unlinkSync } from "node:fs";
+import { Database } from "bun:sqlite";
 import { createApp, createDb } from "./server";
-import type { Database } from "bun:sqlite";
 
 // ---------- Helpers ----------
 
@@ -18,11 +18,19 @@ interface Card {
   position: number;
   title: string;
   notes: string;
+  tag_id: number | null;
+}
+interface Tag {
+  id: number;
+  name: string;
+  color: string;
+  count: number;
 }
 interface BoardData {
   board: Board;
   columns: { id: string; title: string }[];
   cards: Card[];
+  tags: Tag[];
 }
 
 function fresh() {
@@ -55,9 +63,19 @@ async function createBoard(app: Fresh["app"], name = "Test Board"): Promise<Boar
 async function createCard(
   app: Fresh["app"],
   boardId: number,
-  body: { title?: string; notes?: string; column_id?: string } = {},
+  body: { title?: string; notes?: string; column_id?: string; tag_id?: number | null } = {},
 ): Promise<Card> {
   const r = await req(app, "POST", `/api/boards/${boardId}/cards`, body);
+  expect(r.status).toBe(201);
+  return r.json();
+}
+
+async function createTag(
+  app: Fresh["app"],
+  boardId: number,
+  body: { name?: string; color?: string } = {},
+): Promise<Tag> {
+  const r = await req(app, "POST", `/api/boards/${boardId}/tags`, body);
   expect(r.status).toBe(201);
   return r.json();
 }
@@ -253,6 +271,189 @@ describe("cards", () => {
   });
 });
 
+// ---------- Tags ----------
+
+describe("tags", () => {
+  test("creates a tag with an auto-assigned color", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    expect(tag.name).toBe("Phase 1");
+    expect(tag.color).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
+  test("creates a tag with a chosen color and trims the name", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "  Urgent  ", color: "#ff0000" });
+    expect(tag.name).toBe("Urgent");
+    expect(tag.color).toBe("#ff0000");
+  });
+
+  test("rejects an empty name", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect((await req(app, "POST", `/api/boards/${board.id}/tags`, { name: " " })).status).toBe(400);
+  });
+
+  test("rejects duplicate names case-insensitively per board", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await createTag(app, board.id, { name: "Phase 1" });
+    expect((await req(app, "POST", `/api/boards/${board.id}/tags`, { name: "phase 1" })).status).toBe(409);
+  });
+
+  test("allows the same tag name on different boards", async () => {
+    const { app } = fresh();
+    const a = await createBoard(app, "A");
+    const b = await createBoard(app, "B");
+    await createTag(app, a.id, { name: "Shared" });
+    const tag = await createTag(app, b.id, { name: "Shared" });
+    expect(tag.id).toBeGreaterThan(0);
+  });
+
+  test("board detail includes tags with counts", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    await createCard(app, board.id, { title: "T1", tag_id: tag.id });
+    await createCard(app, board.id, { title: "T2", tag_id: tag.id });
+    await createCard(app, board.id, { title: "Untagged" });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.tags).toHaveLength(1);
+    expect(data.tags[0].count).toBe(2);
+  });
+
+  test("card create accepts a tag and rejects a foreign tag", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const other = await createBoard(app, "Other");
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    const foreign = await createTag(app, other.id, { name: "Foreign" });
+
+    const card = await createCard(app, board.id, { title: "Tagged", tag_id: tag.id });
+    expect(card.tag_id).toBe(tag.id);
+
+    const r = await req(app, "POST", `/api/boards/${board.id}/cards`, {
+      title: "Nope",
+      tag_id: foreign.id,
+    });
+    expect(r.status).toBe(400);
+  });
+
+  test("patch sets and clears the tag", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    const card = await createCard(app, board.id, { title: "Task" });
+
+    const set = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_id: tag.id })).json()) as Card;
+    expect(set.tag_id).toBe(tag.id);
+    const cleared = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_id: null })).json()) as Card;
+    expect(cleared.tag_id).toBeNull();
+  });
+
+  test("deleting a tag nulls the tag on its cards", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    const card = await createCard(app, board.id, { title: "Task", tag_id: tag.id });
+
+    expect((await req(app, "DELETE", `/api/tags/${tag.id}`)).status).toBe(200);
+    expect((await req(app, "DELETE", `/api/tags/${tag.id}`)).status).toBe(404);
+
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.tags).toHaveLength(0);
+    expect(data.cards.find((c) => c.id === card.id)!.tag_id).toBeNull();
+  });
+});
+
+// ---------- Split ----------
+
+describe("split", () => {
+  test("creates tasks tagged with the epic's title and deletes the epic", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const epic = await createCard(app, board.id, { title: "Phase 2 — Voice in" });
+
+    const r = await req(app, "POST", `/api/cards/${epic.id}/split`, {
+      tasks: ["Mic capture", "Level meter", "Vosk grammar"],
+      column_id: "todo",
+    });
+    expect(r.status).toBe(201);
+    const result = (await r.json()) as { tag: Tag; tasks: { id: number; title: string }[] };
+    expect(result.tag.name).toBe("Phase 2 — Voice in");
+    expect(result.tasks.map((t) => t.title)).toEqual(["Mic capture", "Level meter", "Vosk grammar"]);
+
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards.find((c) => c.id === epic.id)).toBeUndefined();
+    expect(data.cards).toHaveLength(3);
+    for (const c of data.cards) {
+      expect(c.tag_id).toBe(result.tag.id);
+      expect(c.column_id).toBe("todo");
+    }
+    expect(data.cards.map((c) => c.position)).toEqual([0, 1, 2]);
+  });
+
+  test("keeps the epic when delete_epic is false", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const epic = await createCard(app, board.id, { title: "Epic" });
+    await req(app, "POST", `/api/cards/${epic.id}/split`, {
+      tasks: ["Task"],
+      delete_epic: false,
+    });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards).toHaveLength(2);
+  });
+
+  test("reuses an existing tag with the epic's title", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Epic Name", color: "#111111" });
+    const epic = await createCard(app, board.id, { title: "Epic Name" });
+
+    const r = await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"] });
+    const result = (await r.json()) as { tag: Tag };
+    expect(result.tag.id).toBe(tag.id);
+
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.tags).toHaveLength(1);
+  });
+
+  test("splits an already-tagged card without creating a tag", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Existing" });
+    const epic = await createCard(app, board.id, { title: "Different title", tag_id: tag.id });
+
+    await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"] });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.tags).toHaveLength(1);
+    expect(data.cards[0].tag_id).toBe(tag.id);
+  });
+
+  test("falls back to the epic's column for an invalid target", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const epic = await createCard(app, board.id, { title: "Epic", column_id: "doing" });
+    await req(app, "POST", `/api/cards/${epic.id}/split`, {
+      tasks: ["Task"],
+      column_id: "nope",
+    });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards[0].column_id).toBe("doing");
+  });
+
+  test("rejects empty tasks and unknown cards", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const epic = await createCard(app, board.id, { title: "Epic" });
+    expect((await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["  "] })).status).toBe(400);
+    expect((await req(app, "POST", `/api/cards/999/split`, { tasks: ["Task"] })).status).toBe(404);
+  });
+});
+
 // ---------- Persistence ----------
 
 describe("persistence", () => {
@@ -310,5 +511,45 @@ describe("persistence", () => {
     const { app } = fresh();
     const boards = (await (await req(app, "GET", "/api/boards")).json()) as Board[];
     expect(boards).toHaveLength(0);
+  });
+
+  test("migrates a pre-tags database by adding the tag_id column", async () => {
+    const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
+    const legacy = new Database(file, { create: true });
+    legacy.exec(`
+      CREATE TABLE boards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        column_id TEXT NOT NULL,
+        position REAL NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO boards (name) VALUES ('Legacy');
+      INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (1, 'backlog', 0, 'Old card', '');
+    `);
+    legacy.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
+    expect(data.board.name).toBe("Legacy");
+    expect(data.cards[0].tag_id).toBeNull();
+
+    const tag = await createTag(app, 1, { name: "New tag" });
+    const tagged = (await (
+      await req(app, "PATCH", `/api/cards/${data.cards[0].id}`, { tag_id: tag.id })
+    ).json()) as Card;
+    expect(tagged.tag_id).toBe(tag.id);
+    db.close();
+
+    unlinkSync(file);
   });
 });

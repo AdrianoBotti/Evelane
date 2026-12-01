@@ -31,12 +31,43 @@
       <div class="modal-card">
         <h2 id="modal-heading">Card</h2>
         <input id="card-title" placeholder="Title" />
-        <textarea id="card-notes" rows="5" placeholder="Notes..."></textarea>
+        <textarea id="card-notes" rows="4" placeholder="Notes..."></textarea>
+        <div id="tag-picker">
+          <div id="tag-chips"></div>
+          <div id="new-tag" class="hidden">
+            <div class="new-tag-row">
+              <input id="new-tag-name" placeholder="Tag name..." />
+              <button id="new-tag-create" type="button" class="primary">Create</button>
+            </div>
+            <div id="color-palette"></div>
+          </div>
+          <button id="tag-toggle" type="button">+ Tag</button>
+        </div>
         <div class="modal-actions">
+          <button id="modal-split" class="danger">Split</button>
           <button id="modal-delete" class="danger">Delete</button>
           <span class="spacer"></span>
           <button id="modal-cancel">Cancel</button>
           <button id="modal-save" class="primary">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="split-modal" class="modal hidden">
+      <div class="modal-card">
+        <h2>Split card into tasks</h2>
+        <p class="hint">One task per line. Tasks get the tag "<span id="split-tag-name"></span>".</p>
+        <textarea id="split-tasks" rows="6" placeholder="Task 1&#10;Task 2"></textarea>
+        <label for="split-column">Target column</label>
+        <select id="split-column"></select>
+        <label class="checkbox-label">
+          <input type="checkbox" id="split-delete" checked />
+          Delete this card after splitting
+        </label>
+        <div class="modal-actions">
+          <span class="spacer"></span>
+          <button id="split-cancel">Cancel</button>
+          <button id="split-confirm" class="primary">Split</button>
         </div>
       </div>
     </div>

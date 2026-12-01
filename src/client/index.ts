@@ -11,15 +11,23 @@ interface Card {
   position: number;
   title: string;
   notes: string;
+  tag_id: number | null;
 }
 interface Column {
   id: ColumnId;
   title: string;
 }
+interface Tag {
+  id: number;
+  name: string;
+  color: string;
+  count: number;
+}
 interface BoardData {
   board: Board;
   columns: Column[];
   cards: Card[];
+  tags: Tag[];
 }
 
 const COLUMNS: Column[] = [
@@ -29,11 +37,31 @@ const COLUMNS: Column[] = [
   { id: "done", title: "Done" },
 ];
 
+const TAG_PALETTE = [
+  "#5b8def",
+  "#5cc48a",
+  "#e0a75c",
+  "#b07ce0",
+  "#e07cc8",
+  "#e05c5c",
+  "#4fc3c0",
+  "#c0a35c",
+];
+
 let boards: Board[] = [];
 let current: BoardData | null = null;
-// Modal state: null when closed, { card } for edit, { column } for new card.
-let modalState: { card: Card } | { column: ColumnId } | null = null;
+let currentFilter: number | null = null;
 let draggingId: number | null = null;
+
+interface ModalState {
+  mode: "edit" | "create";
+  cardId: number | null;
+  column: ColumnId | null;
+  tagId: number | null;
+  newTagColor: string;
+}
+let modalState: ModalState | null = null;
+let splitCard: Card | null = null;
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
@@ -55,6 +83,13 @@ const $ = <T extends HTMLElement>(sel: string): T => {
   return e;
 };
 
+function show(el: HTMLElement) {
+  el.classList.remove("hidden");
+}
+function hide(el: HTMLElement) {
+  el.classList.add("hidden");
+}
+
 // ---------- Rendering ----------
 
 function renderSidebar() {
@@ -67,7 +102,10 @@ function renderSidebar() {
     name.className = "board-name";
     name.textContent = b.name;
     name.title = b.name;
-    name.addEventListener("click", () => void loadBoard(b.id));
+    name.addEventListener("click", async () => {
+      currentFilter = null;
+      await loadBoard(b.id);
+    });
     const del = document.createElement("button");
     del.className = "board-delete";
     del.textContent = "×";
@@ -78,6 +116,7 @@ function renderSidebar() {
       await api(`/api/boards/${b.id}`, { method: "DELETE" });
       await refreshBoards();
       if (current?.board.id === b.id) current = null;
+      currentFilter = null;
       renderSidebar();
       renderBoard();
     });
@@ -92,15 +131,31 @@ function renderBoard() {
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
     return;
   }
-  const { board, cards } = current;
+  const { board, cards, tags } = current;
+  const visible =
+    currentFilter === null ? cards : cards.filter((c) => c.tag_id === currentFilter);
   main.innerHTML = `
     <div class="board-header">
       <h2>${esc(board.name)}</h2>
     </div>
+    <div class="tag-strip">
+      <button class="tag-chip ${currentFilter === null ? "active" : ""}" data-filter="all">
+        All <span class="tag-count">${cards.length}</span>
+      </button>
+      ${tags.map(tagChip).join("")}
+    </div>
     <div class="columns">
-      ${COLUMNS.map((col) => renderColumn(col, cards)).join("")}
+      ${COLUMNS.map((col) => renderColumn(col, visible)).join("")}
     </div>
   `;
+
+  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-filter]")) {
+    b.addEventListener("click", () => {
+      const raw = b.dataset.filter!;
+      currentFilter = raw === "all" ? null : Number(raw);
+      renderBoard();
+    });
+  }
 
   for (const col of COLUMNS) {
     const zone = document.querySelector<HTMLElement>(`[data-dropzone="${col.id}"]`)!;
@@ -117,7 +172,7 @@ function renderBoard() {
     addBtn.addEventListener("click", () => openModal({ column: col.id }));
   }
 
-  for (const card of cards) {
+  for (const card of visible) {
     const elCard = document.querySelector<HTMLElement>(`[data-card="${card.id}"]`)!;
     elCard.addEventListener("dragstart", (e) => {
       draggingId = card.id;
@@ -130,6 +185,13 @@ function renderBoard() {
     });
     elCard.addEventListener("click", () => openModal({ card }));
   }
+}
+
+function tagChip(tag: Tag): string {
+  const active = currentFilter === tag.id ? " active" : "";
+  return `<button class="tag-chip${active}" data-filter="${tag.id}" style="--chip-color:${tag.color}">
+    <span class="dot"></span>${esc(tag.name)} <span class="tag-count">${tag.count}</span>
+  </button>`;
 }
 
 function renderColumn(col: Column, cards: Card[]): string {
@@ -148,10 +210,15 @@ function renderColumn(col: Column, cards: Card[]): string {
 }
 
 function renderCard(card: Card): string {
+  const tag = current?.tags.find((t) => t.id === card.tag_id);
+  const chip = tag
+    ? `<span class="card-tag" style="--chip-color:${tag.color}">${esc(tag.name)}</span>`
+    : "";
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
     <div class="card" draggable="true" data-card="${card.id}">
       <div class="card-title">${esc(card.title)}</div>
+      ${chip}
       ${notes}
     </div>
   `;
@@ -179,59 +246,162 @@ async function moveCard(card: Card, columnId: ColumnId) {
 }
 
 function openModal(state: { card: Card } | { column: ColumnId }) {
-  modalState = state;
-  const title = $<HTMLInputElement>("#card-title");
-  const notes = $<HTMLTextAreaElement>("#card-notes");
-  const heading = $("#modal-heading");
-  const del = $("#modal-delete");
-  if ("card" in state) {
-    heading.textContent = "Edit card";
-    title.value = state.card.title;
-    notes.value = state.card.notes;
-    del.style.display = "";
-  } else {
-    heading.textContent = "New card";
-    title.value = "";
-    notes.value = "";
-    del.style.display = "none";
+  const isEdit = "card" in state;
+  modalState = {
+    mode: isEdit ? "edit" : "create",
+    cardId: isEdit ? state.card.id : null,
+    column: isEdit ? null : state.column,
+    tagId: isEdit ? state.card.tag_id : null,
+    newTagColor: TAG_PALETTE[0],
+  };
+  $("#modal-heading").textContent = isEdit ? "Edit card" : "New card";
+  $<HTMLInputElement>("#card-title").value = isEdit ? state.card.title : "";
+  $<HTMLTextAreaElement>("#card-notes").value = isEdit ? state.card.notes : "";
+  $("#modal-delete").style.display = isEdit ? "" : "none";
+  $("#modal-split").style.display = isEdit ? "" : "none";
+  $<HTMLInputElement>("#new-tag-name").value = "";
+  hide($("#new-tag"));
+  renderTagChips();
+  show($("#modal"));
+  $<HTMLInputElement>("#card-title").focus();
+}
+
+function renderTagChips() {
+  if (!modalState || !current) return;
+  const box = $("#tag-chips");
+  box.innerHTML = "";
+  for (const tag of current.tags) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tag-chip" + (modalState.tagId === tag.id ? " active" : "");
+    chip.style.setProperty("--chip-color", tag.color);
+    chip.innerHTML = `<span class="dot"></span>${esc(tag.name)}`;
+    chip.title = "Click again to untag";
+    chip.addEventListener("click", () => {
+      modalState!.tagId = modalState!.tagId === tag.id ? null : tag.id;
+      renderTagChips();
+    });
+    box.appendChild(chip);
   }
-  $("#modal").classList.remove("hidden");
-  title.focus();
+}
+
+function renderPalette() {
+  if (!modalState) return;
+  const box = $("#color-palette");
+  box.innerHTML = "";
+  for (const color of TAG_PALETTE) {
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "swatch" + (modalState.newTagColor === color ? " selected" : "");
+    sw.style.background = color;
+    sw.addEventListener("click", () => {
+      modalState!.newTagColor = color;
+      renderPalette();
+    });
+    box.appendChild(sw);
+  }
+}
+
+async function createTagFromModal() {
+  if (!modalState || !current) return;
+  const name = $<HTMLInputElement>("#new-tag-name").value.trim();
+  if (!name) return;
+  const r = await fetch(`/api/boards/${current.board.id}/tags`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, color: modalState.newTagColor }),
+  });
+  if (r.status === 409) {
+    alert(`Tag "${name}" already exists on this board.`);
+    return;
+  }
+  if (!r.ok) throw new Error(await r.text());
+  const tag = (await r.json()) as Tag;
+  modalState.tagId = tag.id;
+  await loadBoard(current.board.id);
+  renderTagChips();
+  $<HTMLInputElement>("#new-tag-name").value = "";
+  hide($("#new-tag"));
 }
 
 function closeModal() {
   modalState = null;
-  $("#modal").classList.add("hidden");
+  hide($("#modal"));
 }
 
 async function saveModal() {
   if (!modalState || !current) return;
   const title = $<HTMLInputElement>("#card-title").value.trim();
-  const notes = $<HTMLTextAreaElement>("#card-notes").value;
   if (!title) return;
-  if ("card" in modalState) {
-    await api(`/api/cards/${modalState.card.id}`, {
+  const notes = $<HTMLTextAreaElement>("#card-notes").value;
+  if (modalState.mode === "edit") {
+    await api(`/api/cards/${modalState.cardId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, notes }),
+      body: JSON.stringify({ title, notes, tag_id: modalState.tagId }),
     });
-    await loadBoard(current.board.id);
   } else {
     await api(`/api/boards/${current.board.id}/cards`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, notes, column_id: modalState.column }),
+      body: JSON.stringify({
+        title,
+        notes,
+        column_id: modalState.column,
+        tag_id: modalState.tagId,
+      }),
     });
-    await loadBoard(current.board.id);
   }
+  await loadBoard(current.board.id);
   closeModal();
 }
 
 async function deleteFromModal() {
-  if (!modalState || !("card" in modalState) || !current) return;
+  if (!modalState || modalState.mode !== "edit" || !current) return;
   if (!confirm("Delete this card?")) return;
-  await api(`/api/cards/${modalState.card.id}`, { method: "DELETE" });
+  await api(`/api/cards/${modalState.cardId}`, { method: "DELETE" });
   await loadBoard(current.board.id);
+  closeModal();
+}
+
+function openSplit(card: Card) {
+  splitCard = card;
+  const tag = current?.tags.find((t) => t.id === card.tag_id);
+  $("#split-tag-name").textContent = tag?.name ?? card.title;
+  const sel = $<HTMLSelectElement>("#split-column");
+  sel.innerHTML = COLUMNS.map(
+    (c) =>
+      `<option value="${c.id}"${c.id === card.column_id ? " selected" : ""}>${esc(c.title)}</option>`,
+  ).join("");
+  $<HTMLInputElement>("#split-delete").checked = true;
+  $<HTMLTextAreaElement>("#split-tasks").value = "";
+  show($("#split-modal"));
+  $<HTMLTextAreaElement>("#split-tasks").focus();
+}
+
+function closeSplit() {
+  splitCard = null;
+  hide($("#split-modal"));
+}
+
+async function confirmSplit() {
+  if (!splitCard || !current) return;
+  const tasks = $<HTMLTextAreaElement>("#split-tasks")
+    .value.split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (tasks.length === 0) return;
+  await api(`/api/cards/${splitCard.id}/split`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tasks,
+      column_id: $<HTMLSelectElement>("#split-column").value,
+      delete_epic: $<HTMLInputElement>("#split-delete").checked,
+    }),
+  });
+  await loadBoard(current.board.id);
+  closeSplit();
   closeModal();
 }
 
@@ -242,9 +412,8 @@ function wire() {
     $("#sidebar").classList.toggle("collapsed");
   });
 
-  const toggle = $("#new-board-toggle");
   const form = $("#new-board-form");
-  toggle.addEventListener("click", () => {
+  $("#new-board-toggle").addEventListener("click", () => {
     form.classList.toggle("hidden");
     if (!form.classList.contains("hidden")) {
       $<HTMLInputElement>("#new-board-name").focus();
@@ -271,11 +440,37 @@ function wire() {
   $("#modal-save").addEventListener("click", () => void saveModal());
   $("#modal-cancel").addEventListener("click", closeModal);
   $("#modal-delete").addEventListener("click", () => void deleteFromModal());
+  $("#modal-split").addEventListener("click", () => {
+    const state = modalState;
+    if (!state || state.mode !== "edit" || !current) return;
+    const card = current.cards.find((c) => c.id === state.cardId);
+    if (card) openSplit(card);
+  });
+
+  $("#tag-toggle").addEventListener("click", () => {
+    const box = $("#new-tag");
+    box.classList.toggle("hidden");
+    if (!box.classList.contains("hidden")) {
+      renderPalette();
+      $<HTMLInputElement>("#new-tag-name").focus();
+    }
+  });
+  $("#new-tag-create").addEventListener("click", () => void createTagFromModal());
+
+  $("#split-cancel").addEventListener("click", closeSplit);
+  $("#split-confirm").addEventListener("click", () => void confirmSplit());
+
   $("#modal").addEventListener("click", (e) => {
     if (e.target === $("#modal")) closeModal();
   });
+  $("#split-modal").addEventListener("click", (e) => {
+    if (e.target === $("#split-modal")) closeSplit();
+  });
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && modalState) closeModal();
+    if (e.key !== "Escape") return;
+    if (splitCard) closeSplit();
+    else if (modalState) closeModal();
   });
 }
 
