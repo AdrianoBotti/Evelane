@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 import { createApp, createDb } from "./server";
-import { INDEX_HTML, INDEX_JS, STYLE_CSS } from "./assets";
+import { FAVICON_SVG, INDEX_HTML, INDEX_JS, STYLE_CSS } from "./assets";
 
 // Set to true at build time via `--define EVELANE_COMPILED=true` (see the
 // `bundle` / `bundle:win` scripts). When packaged, data and log files live
@@ -16,7 +16,9 @@ const PORT = Number(process.env.PORT ?? 4747);
 const db = createDb(join(DATA_DIR, "evelane.db"));
 const app = createApp(db, {
   logFile: join(DATA_DIR, "evelane.log"),
-  assets: IS_COMPILED ? { html: INDEX_HTML, css: STYLE_CSS, js: INDEX_JS } : undefined,
+  assets: IS_COMPILED
+    ? { html: INDEX_HTML, css: STYLE_CSS, js: INDEX_JS, favicon: FAVICON_SVG }
+    : undefined,
 });
 
 // When packaged, open the browser automatically so the user sees something

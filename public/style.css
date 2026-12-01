@@ -88,6 +88,15 @@ body {
   margin: 0;
   font-size: 18px;
   letter-spacing: 0.3px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#sidebar h1 .logo {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
 
 #board-list {

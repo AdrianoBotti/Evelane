@@ -36,6 +36,7 @@ export interface StaticAssets {
   html: string;
   css: string;
   js: string;
+  favicon: string;
 }
 
 const TAG_PALETTE = [
@@ -440,6 +441,9 @@ export function createApp(
     );
     app.get("/index.js", (c) =>
       c.body(assets.js, 200, { "Content-Type": "application/javascript; charset=utf-8" }),
+    );
+    app.get("/favicon.svg", (c) =>
+      c.body(assets.favicon, 200, { "Content-Type": "image/svg+xml; charset=utf-8" }),
     );
   } else {
     app.use("*", serveStatic({ root: "./public" }));

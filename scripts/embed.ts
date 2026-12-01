@@ -11,6 +11,7 @@ const files: [name: string, rel: string][] = [
   ["INDEX_HTML", "public/index.html"],
   ["STYLE_CSS", "public/style.css"],
   ["INDEX_JS", "public/index.js"],
+  ["FAVICON_SVG", "public/favicon.svg"],
 ];
 
 const lines = [
