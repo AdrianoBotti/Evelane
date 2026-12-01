@@ -103,9 +103,33 @@ body {
   color: var(--danger);
 }
 
+#new-board {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#new-board-toggle {
+  text-align: left;
+  color: var(--muted);
+  background: none;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+}
+
+#new-board-toggle:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
 #new-board-form {
   display: flex;
   gap: 6px;
+}
+
+#new-board-form.hidden {
+  display: none;
 }
 
 #new-board-form input {

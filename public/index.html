@@ -11,10 +11,13 @@
       <aside id="sidebar">
         <h1>Kanban</h1>
         <ul id="board-list"></ul>
-        <form id="new-board-form">
-          <input id="new-board-name" placeholder="New board..." />
-          <button type="submit" title="Create board">+</button>
-        </form>
+        <div id="new-board">
+          <button id="new-board-toggle" type="button">+ New board</button>
+          <form id="new-board-form" class="hidden">
+            <input id="new-board-name" placeholder="Board name..." />
+            <button type="submit" title="Create board">✓</button>
+          </form>
+        </div>
       </aside>
       <main id="board"></main>
     </div>

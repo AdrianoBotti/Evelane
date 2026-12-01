@@ -238,7 +238,16 @@ async function deleteFromModal() {
 // ---------- Wire-up ----------
 
 function wire() {
-  $("#new-board-form").addEventListener("submit", async (e) => {
+  const toggle = $("#new-board-toggle");
+  const form = $("#new-board-form");
+  toggle.addEventListener("click", () => {
+    form.classList.toggle("hidden");
+    if (!form.classList.contains("hidden")) {
+      $<HTMLInputElement>("#new-board-name").focus();
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = $<HTMLInputElement>("#new-board-name");
     const name = input.value.trim();
@@ -249,6 +258,7 @@ function wire() {
       body: JSON.stringify({ name }),
     });
     input.value = "";
+    form.classList.add("hidden");
     await refreshBoards();
     renderSidebar();
     await loadBoard(board.id);
