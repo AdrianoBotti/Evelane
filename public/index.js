@@ -55,7 +55,7 @@ function renderSidebar() {
   }
 }
 function renderBoard() {
-  const main = $("#board");
+  const main = $("#board-content");
   if (!current) {
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
     return;
@@ -196,6 +196,9 @@ async function deleteFromModal() {
   closeModal();
 }
 function wire() {
+  $("#sidebar-toggle").addEventListener("click", () => {
+    $("#sidebar").classList.toggle("collapsed");
+  });
   const toggle = $("#new-board-toggle");
   const form = $("#new-board-form");
   toggle.addEventListener("click", () => {
