@@ -18,7 +18,7 @@ interface Card {
   position: number;
   title: string;
   notes: string;
-  tag_id: number | null;
+  tag_ids: number[];
 }
 interface Tag {
   id: number;
@@ -63,7 +63,7 @@ async function createBoard(app: Fresh["app"], name = "Test Board"): Promise<Boar
 async function createCard(
   app: Fresh["app"],
   boardId: number,
-  body: { title?: string; notes?: string; column_id?: string; tag_id?: number | null } = {},
+  body: { title?: string; notes?: string; column_id?: string; tag_ids?: number[] } = {},
 ): Promise<Card> {
   const r = await req(app, "POST", `/api/boards/${boardId}/cards`, body);
   expect(r.status).toBe(201);
@@ -141,6 +141,34 @@ describe("boards", () => {
       .query("SELECT COUNT(*) AS n FROM cards WHERE board_id = ?")
       .get(board.id) as { n: number };
     expect(orphaned.n).toBe(0);
+  });
+
+  test("returns 404 deleting an unknown board", async () => {
+    const { app } = fresh();
+    expect((await req(app, "DELETE", "/api/boards/999")).status).toBe(404);
+  });
+
+  test("renames a board and trims the name", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app, "Old name");
+    const r = await req(app, "PATCH", `/api/boards/${board.id}`, { name: "  New name  " });
+    expect(r.status).toBe(200);
+    const updated = (await r.json()) as Board;
+    expect(updated.name).toBe("New name");
+
+    const list = (await (await req(app, "GET", "/api/boards")).json()) as Board[];
+    expect(list.find((b) => b.id === board.id)!.name).toBe("New name");
+  });
+
+  test("rejects an empty name on board rename", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect((await req(app, "PATCH", `/api/boards/${board.id}`, { name: " " })).status).toBe(400);
+  });
+
+  test("returns 404 renaming an unknown board", async () => {
+    const { app } = fresh();
+    expect((await req(app, "PATCH", "/api/boards/999", { name: "X" })).status).toBe(404);
   });
 });
 
@@ -316,8 +344,8 @@ describe("tags", () => {
     const { app } = fresh();
     const board = await createBoard(app);
     const tag = await createTag(app, board.id, { name: "Phase 1" });
-    await createCard(app, board.id, { title: "T1", tag_id: tag.id });
-    await createCard(app, board.id, { title: "T2", tag_id: tag.id });
+    await createCard(app, board.id, { title: "T1", tag_ids: [tag.id] });
+    await createCard(app, board.id, { title: "T2", tag_ids: [tag.id] });
     await createCard(app, board.id, { title: "Untagged" });
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.tags).toHaveLength(1);
@@ -331,12 +359,12 @@ describe("tags", () => {
     const tag = await createTag(app, board.id, { name: "Phase 1" });
     const foreign = await createTag(app, other.id, { name: "Foreign" });
 
-    const card = await createCard(app, board.id, { title: "Tagged", tag_id: tag.id });
-    expect(card.tag_id).toBe(tag.id);
+    const card = await createCard(app, board.id, { title: "Tagged", tag_ids: [tag.id] });
+    expect(card.tag_ids).toEqual([tag.id]);
 
     const r = await req(app, "POST", `/api/boards/${board.id}/cards`, {
       title: "Nope",
-      tag_id: foreign.id,
+      tag_ids: [foreign.id],
     });
     expect(r.status).toBe(400);
   });
@@ -347,24 +375,115 @@ describe("tags", () => {
     const tag = await createTag(app, board.id, { name: "Phase 1" });
     const card = await createCard(app, board.id, { title: "Task" });
 
-    const set = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_id: tag.id })).json()) as Card;
-    expect(set.tag_id).toBe(tag.id);
-    const cleared = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_id: null })).json()) as Card;
-    expect(cleared.tag_id).toBeNull();
+    const set = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: [tag.id] })).json()) as Card;
+    expect(set.tag_ids).toEqual([tag.id]);
+    const cleared = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: [] })).json()) as Card;
+    expect(cleared.tag_ids).toEqual([]);
   });
 
-  test("deleting a tag nulls the tag on its cards", async () => {
+  test("deleting a tag removes it from its cards", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
     const tag = await createTag(app, board.id, { name: "Phase 1" });
-    const card = await createCard(app, board.id, { title: "Task", tag_id: tag.id });
+    const card = await createCard(app, board.id, { title: "Task", tag_ids: [tag.id] });
 
     expect((await req(app, "DELETE", `/api/tags/${tag.id}`)).status).toBe(200);
     expect((await req(app, "DELETE", `/api/tags/${tag.id}`)).status).toBe(404);
 
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.tags).toHaveLength(0);
-    expect(data.cards.find((c) => c.id === card.id)!.tag_id).toBeNull();
+    expect(data.cards.find((c) => c.id === card.id)!.tag_ids).toEqual([]);
+  });
+
+  test("supports multiple tags on a card", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createTag(app, board.id, { name: "A" });
+    const b = await createTag(app, board.id, { name: "B" });
+    const card = await createCard(app, board.id, { title: "Multi", tag_ids: [a.id, b.id] });
+    expect(card.tag_ids).toEqual([a.id, b.id]);
+
+    const moved = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: [b.id] })).json()) as Card;
+    expect(moved.tag_ids).toEqual([b.id]);
+  });
+
+  test("rejects more than 4 tags on a card", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const ids = [];
+    for (let i = 0; i < 5; i++) ids.push((await createTag(app, board.id, { name: `T${i}` })).id);
+    const r = await req(app, "POST", `/api/boards/${board.id}/cards`, {
+      title: "Too many",
+      tag_ids: ids,
+    });
+    expect(r.status).toBe(400);
+  });
+
+  test("edits a tag's name and color", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1", color: "#111111" });
+    const r = await req(app, "PATCH", `/api/tags/${tag.id}`, { name: "  Phase One  ", color: "#222222" });
+    expect(r.status).toBe(200);
+    const updated = (await r.json()) as Tag;
+    expect(updated.name).toBe("Phase One");
+    expect(updated.color).toBe("#222222");
+  });
+
+  test("rejects a duplicate name on tag edit", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await createTag(app, board.id, { name: "Phase 1" });
+    const other = await createTag(app, board.id, { name: "Phase 2" });
+    const r = await req(app, "PATCH", `/api/tags/${other.id}`, { name: "phase 1" });
+    expect(r.status).toBe(409);
+  });
+
+  test("rejects an empty name on tag edit", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    expect((await req(app, "PATCH", `/api/tags/${tag.id}`, { name: " " })).status).toBe(400);
+  });
+
+  test("returns 404 for an unknown tag on edit", async () => {
+    const { app } = fresh();
+    expect((await req(app, "PATCH", "/api/tags/999", { name: "X" })).status).toBe(404);
+  });
+
+  test("rejects an invalid color on tag create", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    for (const color of ["#12345", "red", `red" onmouseover="alert(1)`]) {
+      const r = await req(app, "POST", `/api/boards/${board.id}/tags`, { name: "X", color });
+      expect(r.status).toBe(400);
+    }
+  });
+
+  test("rejects an invalid color on tag edit", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "Phase 1" });
+    expect((await req(app, "PATCH", `/api/tags/${tag.id}`, { color: "not-a-color" })).status).toBe(400);
+  });
+
+  test("patch rejects a foreign tag", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const other = await createBoard(app, "Other");
+    const foreign = await createTag(app, other.id, { name: "Foreign" });
+    const card = await createCard(app, board.id, { title: "Task" });
+    expect((await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: [foreign.id] })).status).toBe(400);
+  });
+
+  test("counts a card once per tag", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createTag(app, board.id, { name: "A" });
+    const b = await createTag(app, board.id, { name: "B" });
+    await createCard(app, board.id, { title: "Both", tag_ids: [a.id, b.id] });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.tags.map((t) => t.count).sort()).toEqual([1, 1]);
   });
 });
 
@@ -381,15 +500,15 @@ describe("split", () => {
       column_id: "todo",
     });
     expect(r.status).toBe(201);
-    const result = (await r.json()) as { tag: Tag; tasks: { id: number; title: string }[] };
-    expect(result.tag.name).toBe("Phase 2 — Voice in");
+    const result = (await r.json()) as { tags: Tag[]; tasks: { id: number; title: string }[] };
+    expect(result.tags[0].name).toBe("Phase 2 — Voice in");
     expect(result.tasks.map((t) => t.title)).toEqual(["Mic capture", "Level meter", "Vosk grammar"]);
 
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.cards.find((c) => c.id === epic.id)).toBeUndefined();
     expect(data.cards).toHaveLength(3);
     for (const c of data.cards) {
-      expect(c.tag_id).toBe(result.tag.id);
+      expect(c.tag_ids).toEqual([result.tags[0].id]);
       expect(c.column_id).toBe("todo");
     }
     expect(data.cards.map((c) => c.position)).toEqual([0, 1, 2]);
@@ -414,8 +533,8 @@ describe("split", () => {
     const epic = await createCard(app, board.id, { title: "Epic Name" });
 
     const r = await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"] });
-    const result = (await r.json()) as { tag: Tag };
-    expect(result.tag.id).toBe(tag.id);
+    const result = (await r.json()) as { tags: Tag[] };
+    expect(result.tags[0].id).toBe(tag.id);
 
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.tags).toHaveLength(1);
@@ -425,12 +544,12 @@ describe("split", () => {
     const { app } = fresh();
     const board = await createBoard(app);
     const tag = await createTag(app, board.id, { name: "Existing" });
-    const epic = await createCard(app, board.id, { title: "Different title", tag_id: tag.id });
+    const epic = await createCard(app, board.id, { title: "Different title", tag_ids: [tag.id] });
 
     await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"] });
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.tags).toHaveLength(1);
-    expect(data.cards[0].tag_id).toBe(tag.id);
+    expect(data.cards[0].tag_ids).toEqual([tag.id]);
   });
 
   test("falls back to the epic's column for an invalid target", async () => {
@@ -491,7 +610,7 @@ describe("persistence", () => {
       "/api/boards",
     )).json()) as Board[];
     expect(count1).toHaveLength(1);
-    expect(count1[0].name).toBe("Doremi");
+    expect(count1[0].name).toBe("Example Board");
     db1.close();
 
     const db2 = createDb(file);
@@ -513,7 +632,7 @@ describe("persistence", () => {
     expect(boards).toHaveLength(0);
   });
 
-  test("migrates a pre-tags database by adding the tag_id column", async () => {
+  test("migrates a pre-tags database without losing cards", async () => {
     const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
     const legacy = new Database(file, { create: true });
     legacy.exec(`
@@ -541,13 +660,58 @@ describe("persistence", () => {
     const app = createApp(db, { seed: false });
     const data = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
     expect(data.board.name).toBe("Legacy");
-    expect(data.cards[0].tag_id).toBeNull();
+    expect(data.cards[0].tag_ids).toEqual([]);
 
     const tag = await createTag(app, 1, { name: "New tag" });
     const tagged = (await (
-      await req(app, "PATCH", `/api/cards/${data.cards[0].id}`, { tag_id: tag.id })
+      await req(app, "PATCH", `/api/cards/${data.cards[0].id}`, { tag_ids: [tag.id] })
     ).json()) as Card;
-    expect(tagged.tag_id).toBe(tag.id);
+    expect(tagged.tag_ids).toEqual([tag.id]);
+    db.close();
+
+    unlinkSync(file);
+  });
+
+  test("migrates single-tag cards into card_tags", async () => {
+    const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
+    const legacy = new Database(file, { create: true });
+    legacy.exec(`
+      CREATE TABLE boards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL,
+        UNIQUE(board_id, name)
+      );
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        column_id TEXT NOT NULL,
+        position REAL NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        tag_id INTEGER REFERENCES tags(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO boards (name) VALUES ('Legacy');
+      INSERT INTO tags (board_id, name, color) VALUES (1, 'Old tag', '#111111');
+      INSERT INTO cards (board_id, column_id, position, title, notes, tag_id) VALUES (1, 'backlog', 0, 'Old card', '', 1);
+    `);
+    legacy.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
+    expect(data.tags).toHaveLength(1);
+    expect(data.tags[0].name).toBe("Old tag");
+    expect(data.tags[0].count).toBe(1);
+    expect(data.cards[0].tag_ids).toEqual([data.tags[0].id]);
     db.close();
 
     unlinkSync(file);

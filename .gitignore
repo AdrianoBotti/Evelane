@@ -1,4 +1,8 @@
 node_modules/
 kanban.db
 kanban.db-*
-public/app.js
+kanban.log
+public/index.js
+src/assets.ts
+kanban
+kanban.exe

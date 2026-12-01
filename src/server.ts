@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
 import { Database } from "bun:sqlite";
-import { join } from "node:path";
+import { appendFileSync } from "node:fs";
 
 const COLUMNS = [
   { id: "backlog", title: "Backlog" },
@@ -24,13 +24,18 @@ interface CardRow {
   position: number;
   title: string;
   notes: string;
-  tag_id: number | null;
 }
 interface TagRow {
   id: number;
   board_id: number;
   name: string;
   color: string;
+}
+
+export interface StaticAssets {
+  html: string;
+  css: string;
+  js: string;
 }
 
 const TAG_PALETTE = [
@@ -48,6 +53,23 @@ function paletteColor(name: string): string {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
   return TAG_PALETTE[h % TAG_PALETTE.length];
+}
+
+function isHexColor(s: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(s);
+}
+
+const MAX_TAGS_PER_CARD = 4;
+
+function validateTagIds(db: Database, boardId: number, value: unknown): number[] | null {
+  const ids = Array.isArray(value) ? value.map(Number) : [];
+  if (ids.some((n) => !Number.isInteger(n) || n <= 0)) return null;
+  const unique = [...new Set(ids)];
+  for (const id of unique) {
+    const tag = db.query("SELECT id FROM tags WHERE id = ? AND board_id = ?").get(id, boardId);
+    if (!tag) return null;
+  }
+  return unique;
 }
 
 export function createDb(path: string): Database {
@@ -74,14 +96,21 @@ export function createDb(path: string): Database {
       position REAL NOT NULL DEFAULT 0,
       title TEXT NOT NULL,
       notes TEXT NOT NULL DEFAULT '',
-      tag_id INTEGER REFERENCES tags(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS card_tags (
+      card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+      PRIMARY KEY (card_id, tag_id)
+    );
   `);
   const cardCols = db.query("PRAGMA table_info(cards)").all() as { name: string }[];
-  if (!cardCols.some((c) => c.name === "tag_id")) {
-    db.exec("ALTER TABLE cards ADD COLUMN tag_id INTEGER REFERENCES tags(id) ON DELETE SET NULL");
+  if (cardCols.some((c) => c.name === "tag_id")) {
+    db.exec(
+      "INSERT OR IGNORE INTO card_tags (card_id, tag_id) SELECT id, tag_id FROM cards WHERE tag_id IS NOT NULL",
+    );
+    db.exec("ALTER TABLE cards DROP COLUMN tag_id");
   }
   return db;
 }
@@ -90,29 +119,47 @@ export function seed(db: Database) {
   const { n } = db.query("SELECT COUNT(*) AS n FROM boards").get() as { n: number };
   if (n > 0) return;
 
-  const phases: { title: string; notes: string }[] = [
-    { title: "Phase 0 — Scaffold", notes: "Vite + TypeScript + React shell, routing, settings store." },
-    { title: "Phase 1 — Visual core", notes: "VexFlow staff, procedural note generator, keyboard stand-in for voice." },
-    { title: "Phase 2 — Voice in", notes: "Mic capture, level meter, Vosk-WASM with a 7-word grammar." },
-    { title: "Phase 3 — Quick reading", notes: "Chronometer mode, speed + accuracy score, history store." },
-    { title: "Phase 4 — Solfeggio", notes: "Metronome engine, onset detection, rhythm + syllable scoring." },
-    { title: "Phase 5 — Sung solfeggio", notes: "Pitch tracking via autocorrelation, cents deviation scoring." },
-    { title: "Phase 6 — MusicXML import", notes: "OSMD rendering, upload flow, note sequence extraction." },
-    { title: "Phase 7 — Feedback dashboard", notes: "Aggregate history, weak points, improvement trends." },
+  const examples: { column: ColumnId; title: string; notes: string }[] = [
+    { column: "done", title: "Welcome to Kanban", notes: "Click a card to edit its title and notes." },
+    { column: "doing", title: "Drag cards between columns", notes: "Click and drag a card to move it." },
+    { column: "todo", title: "Filter with tags", notes: "Click a tag to show or hide matching cards." },
+    { column: "backlog", title: "Add your first card", notes: "Use the + button at the top of a column." },
   ];
 
-  const info = db.query("INSERT INTO boards (name) VALUES (?)").run("Doremi");
+  const info = db.query("INSERT INTO boards (name) VALUES (?)").run("Example Board");
   const boardId = Number(info.lastInsertRowid);
   const insert = db.query(
     "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
   );
-  phases.forEach((p, i) => insert.run(boardId, "backlog", i, p.title, p.notes));
+  examples.forEach((e) => insert.run(boardId, e.column, 0, e.title, e.notes));
 }
 
-export function createApp(db: Database, options: { seed?: boolean } = {}): Hono {
+export function createApp(
+  db: Database,
+  options: { seed?: boolean; logFile?: string; assets?: StaticAssets } = {},
+): Hono {
   if (options.seed !== false) seed(db);
 
+  const { logFile = null, assets } = options;
+  const log = (level: string, msg: string) => {
+    if (!logFile) return;
+    const line = `${new Date().toISOString()} [${level}] ${msg}`;
+    console.log(line);
+    try {
+      appendFileSync(logFile, line + "\n");
+    } catch {
+      // ignore logging failures
+    }
+  };
+
   const app = new Hono();
+
+  app.use(async (c, next) => {
+    const start = performance.now();
+    await next();
+    const ms = Math.round(performance.now() - start);
+    log("http", `${c.req.method} ${c.req.path} ${c.res.status} ${ms}ms`);
+  });
 
   app.get("/api/boards", (c) => c.json(db.query("SELECT id, name FROM boards ORDER BY id").all()));
 
@@ -124,8 +171,22 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     return c.json({ id, name: name.trim() }, 201);
   });
 
+  app.patch("/api/boards/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const board = db.query("SELECT id, name FROM boards WHERE id = ?").get(id) as
+      | BoardRow
+      | undefined;
+    if (!board) return c.text("Board not found", 404);
+    const { name } = await c.req.json<{ name?: string }>();
+    if (!name || !name.trim()) return c.text("Board name is required", 400);
+    db.query("UPDATE boards SET name = ? WHERE id = ?").run(name.trim(), id);
+    return c.json({ id, name: name.trim() });
+  });
+
   app.delete("/api/boards/:id", (c) => {
     const id = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
+    if (!board) return c.text("Board not found", 404);
     db.query("DELETE FROM boards WHERE id = ?").run(id);
     return c.json({ ok: true });
   });
@@ -138,19 +199,31 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     if (!board) return c.text("Board not found", 404);
     const cards = db
       .query(
-        "SELECT id, board_id, column_id, position, title, notes, tag_id FROM cards WHERE board_id = ?",
+        "SELECT id, board_id, column_id, position, title, notes FROM cards WHERE board_id = ?",
       )
       .all(id) as CardRow[];
-    cards.sort((a, b) => a.column_id.localeCompare(b.column_id) || a.position - b.position);
+    const links = db
+      .query(
+        "SELECT ct.card_id, ct.tag_id FROM card_tags ct JOIN cards c ON c.id = ct.card_id WHERE c.board_id = ? ORDER BY ct.card_id, ct.tag_id",
+      )
+      .all(id) as { card_id: number; tag_id: number }[];
+    const tagMap = new Map<number, number[]>();
+    for (const l of links) {
+      const arr = tagMap.get(l.card_id) ?? [];
+      arr.push(l.tag_id);
+      tagMap.set(l.card_id, arr);
+    }
+    const cardsOut = cards.map((c) => ({ ...c, tag_ids: tagMap.get(c.id) ?? [] }));
+    cardsOut.sort((a, b) => a.column_id.localeCompare(b.column_id) || a.position - b.position);
     const tags = db
       .query(
-        `SELECT t.id, t.name, t.color, COUNT(c.id) AS count
-         FROM tags t LEFT JOIN cards c ON c.tag_id = t.id AND c.board_id = t.board_id
+        `SELECT t.id, t.name, t.color, COUNT(ct.card_id) AS count
+         FROM tags t LEFT JOIN card_tags ct ON ct.tag_id = t.id
          WHERE t.board_id = ?
          GROUP BY t.id ORDER BY t.name COLLATE NOCASE`,
       )
       .all(id);
-    return c.json({ board, columns: COLUMNS, cards, tags });
+    return c.json({ board, columns: COLUMNS, cards: cardsOut, tags });
   });
 
   app.post("/api/boards/:id/tags", async (c) => {
@@ -159,13 +232,15 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     if (!board) return c.text("Board not found", 404);
     const { name, color } = await c.req.json<{ name?: string; color?: string }>();
     if (!name || !name.trim()) return c.text("Tag name is required", 400);
+    const nextColor = color?.trim() ? color.trim() : paletteColor(name.trim());
+    if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
     const existing = db
       .query("SELECT id FROM tags WHERE board_id = ? AND name = ? COLLATE NOCASE")
       .get(boardId, name.trim());
     if (existing) return c.text("Tag already exists", 409);
     const info = db
       .query("INSERT INTO tags (board_id, name, color) VALUES (?, ?, ?)")
-      .run(boardId, name.trim(), color?.trim() || paletteColor(name.trim()));
+      .run(boardId, name.trim(), nextColor);
     const id = Number(info.lastInsertRowid);
     const tag = db.query("SELECT id, name, color FROM tags WHERE id = ?").get(id) as TagRow;
     return c.json(tag, 201);
@@ -179,33 +254,52 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     return c.json({ ok: true });
   });
 
+  app.patch("/api/tags/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const tag = db.query("SELECT * FROM tags WHERE id = ?").get(id) as TagRow | undefined;
+    if (!tag) return c.text("Tag not found", 404);
+    const { name, color } = await c.req.json<{ name?: string; color?: string }>();
+    const nextName = name !== undefined ? name.trim() : tag.name;
+    if (!nextName) return c.text("Tag name is required", 400);
+    if (nextName.toLowerCase() !== tag.name.toLowerCase()) {
+      const existing = db
+        .query("SELECT id FROM tags WHERE board_id = ? AND name = ? COLLATE NOCASE AND id != ?")
+        .get(tag.board_id, nextName, id);
+      if (existing) return c.text("Tag already exists", 409);
+    }
+    const nextColor = color?.trim() || tag.color;
+    if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
+    db.query("UPDATE tags SET name = ?, color = ? WHERE id = ?").run(nextName, nextColor, id);
+    const updated = db.query("SELECT id, name, color FROM tags WHERE id = ?").get(id) as TagRow;
+    return c.json(updated);
+  });
+
   app.post("/api/boards/:id/cards", async (c) => {
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { title, notes = "", column_id = "backlog", tag_id = null } = await c.req.json<{
+    const { title, notes = "", column_id = "backlog", tag_ids = [] } = await c.req.json<{
       title?: string;
       notes?: string;
       column_id?: string;
-      tag_id?: number | null;
+      tag_ids?: number[];
     }>();
     if (!title || !title.trim()) return c.text("Card title is required", 400);
     const column = VALID_COLUMNS.has(column_id) ? column_id : "backlog";
-    if (tag_id !== null && tag_id !== undefined) {
-      const tag = db
-        .query("SELECT id FROM tags WHERE id = ? AND board_id = ?")
-        .get(tag_id, boardId);
-      if (!tag) return c.text("Tag not found", 400);
-    }
+    const tagIds = validateTagIds(db, boardId, tag_ids);
+    if (tagIds === null) return c.text("Tag not found", 400);
+    if (tagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
     const { max } = db
       .query("SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ?")
       .get(boardId, column) as { max: number };
     const info = db
       .query(
-        "INSERT INTO cards (board_id, column_id, position, title, notes, tag_id) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(boardId, column, max + 1, title.trim(), notes, tag_id ?? null);
+      .run(boardId, column, max + 1, title.trim(), notes);
     const id = Number(info.lastInsertRowid);
+    const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
+    for (const t of tagIds) insertLink.run(id, t);
     return c.json(
       {
         id,
@@ -214,7 +308,7 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
         position: max + 1,
         title: title.trim(),
         notes,
-        tag_id: tag_id ?? null,
+        tag_ids: tagIds,
       },
       201,
     );
@@ -225,28 +319,22 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     const card = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow | undefined;
     if (!card) return c.text("Card not found", 404);
 
-    const { title, notes, column_id, tag_id } = await c.req.json<{
+    const { title, notes, column_id, tag_ids } = await c.req.json<{
       title?: string;
       notes?: string;
       column_id?: string;
-      tag_id?: number | null;
+      tag_ids?: number[];
     }>();
 
     const nextColumn = VALID_COLUMNS.has(column_id ?? "") ? column_id! : card.column_id;
     const nextTitle = title?.trim() ?? card.title;
     if (!nextTitle) return c.text("Card title is required", 400);
 
-    let nextTag: number | null = card.tag_id;
-    if (tag_id !== undefined) {
-      if (tag_id === null) {
-        nextTag = null;
-      } else {
-        const tag = db
-          .query("SELECT id FROM tags WHERE id = ? AND board_id = ?")
-          .get(tag_id, card.board_id);
-        if (!tag) return c.text("Tag not found", 400);
-        nextTag = tag_id;
-      }
+    let nextTagIds: number[] | null = null;
+    if (tag_ids !== undefined) {
+      nextTagIds = validateTagIds(db, card.board_id, tag_ids);
+      if (nextTagIds === null) return c.text("Tag not found", 400);
+      if (nextTagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
     }
 
     if (nextColumn !== card.column_id) {
@@ -256,16 +344,25 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
         )
         .get(card.board_id, nextColumn, id) as { max: number };
       db.query(
-        "UPDATE cards SET column_id = ?, position = ?, title = ?, notes = ?, tag_id = ?, updated_at = datetime('now') WHERE id = ?",
-      ).run(nextColumn, max + 1, nextTitle, notes ?? card.notes, nextTag, id);
+        "UPDATE cards SET column_id = ?, position = ?, title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
+      ).run(nextColumn, max + 1, nextTitle, notes ?? card.notes, id);
     } else {
       db.query(
-        "UPDATE cards SET title = ?, notes = ?, tag_id = ?, updated_at = datetime('now') WHERE id = ?",
-      ).run(nextTitle, notes ?? card.notes, nextTag, id);
+        "UPDATE cards SET title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
+      ).run(nextTitle, notes ?? card.notes, id);
     }
 
+    if (nextTagIds !== null) {
+      db.query("DELETE FROM card_tags WHERE card_id = ?").run(id);
+      const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
+      for (const t of nextTagIds) insertLink.run(id, t);
+    }
+
+    const tagRows = db
+      .query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id")
+      .all(id) as { tag_id: number }[];
     const updated = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow;
-    return c.json(updated);
+    return c.json({ ...updated, tag_ids: tagRows.map((r) => r.tag_id) });
   });
 
   app.post("/api/cards/:id/split", async (c) => {
@@ -284,18 +381,21 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     const column = VALID_COLUMNS.has(column_id ?? "") ? column_id! : epic.column_id;
 
     const result = db.transaction(() => {
-      let tagId = epic.tag_id;
-      if (tagId === null) {
+      const epicTags = db
+        .query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id")
+        .all(id) as { tag_id: number }[];
+      let tagIds = epicTags.map((r) => r.tag_id);
+      if (tagIds.length === 0) {
         const existing = db
           .query("SELECT id FROM tags WHERE board_id = ? AND name = ? COLLATE NOCASE")
           .get(epic.board_id, epic.title) as { id: number } | undefined;
         if (existing) {
-          tagId = existing.id;
+          tagIds = [existing.id];
         } else {
           const info = db
             .query("INSERT INTO tags (board_id, name, color) VALUES (?, ?, ?)")
             .run(epic.board_id, epic.title, paletteColor(epic.title));
-          tagId = Number(info.lastInsertRowid);
+          tagIds = [Number(info.lastInsertRowid)];
         }
       }
 
@@ -305,16 +405,21 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
         )
         .get(epic.board_id, column) as { max: number };
       const insert = db.query(
-        "INSERT INTO cards (board_id, column_id, position, title, notes, tag_id) VALUES (?, ?, ?, ?, '', ?)",
+        "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, '')",
       );
+      const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
       const created = titles.map((t, i) => {
-        const info = insert.run(epic.board_id, column, max + i + 1, t, tagId);
-        return { id: Number(info.lastInsertRowid), title: t };
+        const info = insert.run(epic.board_id, column, max + i + 1, t);
+        const cid = Number(info.lastInsertRowid);
+        for (const tagId of tagIds) insertLink.run(cid, tagId);
+        return { id: cid, title: t };
       });
 
       if (delete_epic) db.query("DELETE FROM cards WHERE id = ?").run(id);
-      const tag = db.query("SELECT id, name, color FROM tags WHERE id = ?").get(tagId);
-      return { tag, tasks: created };
+      const tags = tagIds.map((tid) =>
+        db.query("SELECT id, name, color FROM tags WHERE id = ?").get(tid),
+      );
+      return { tags, tasks: created };
     })();
 
     return c.json(result, 201);
@@ -328,18 +433,25 @@ export function createApp(db: Database, options: { seed?: boolean } = {}): Hono 
     return c.json({ ok: true });
   });
 
-  app.use("*", serveStatic({ root: "./public" }));
-  app.get("*", serveStatic({ path: "./public/index.html" }));
+  if (assets) {
+    app.get("/", (c) => c.html(assets.html));
+    app.get("/style.css", (c) =>
+      c.body(assets.css, 200, { "Content-Type": "text/css; charset=utf-8" }),
+    );
+    app.get("/index.js", (c) =>
+      c.body(assets.js, 200, { "Content-Type": "application/javascript; charset=utf-8" }),
+    );
+  } else {
+    app.use("*", serveStatic({ root: "./public" }));
+    app.get("*", serveStatic({ path: "./public/index.html" }));
+  }
   app.notFound((c) => c.text("Not found", 404));
+
+  app.onError((err, c) => {
+    log("error", err instanceof Error ? (err.stack ?? err.message) : String(err));
+    return c.text("Internal Server Error", 500);
+  });
 
   return app;
 }
 
-const db = import.meta.main
-  ? createDb(join(import.meta.dir, "..", "kanban.db"))
-  : undefined;
-const app = db ? createApp(db) : undefined;
-
-export default app
-  ? { port: Number(process.env.PORT ?? 4747), fetch: app.fetch }
-  : {};

@@ -2,11 +2,14 @@
   "name": "kanban",
   "version": "0.1.0",
   "private": true,
-  "module": "src/server.ts",
+  "module": "src/main.ts",
   "scripts": {
-    "build:client": "bun build src/client/index.ts --outdir public",
-    "dev": "bun run build:client && bun run --watch src/server.ts",
-    "start": "bun run src/server.ts",
+    "build:client": "bun build src/client/index.ts --outdir public && bun scripts/embed.ts",
+    "embed": "bun scripts/embed.ts",
+    "dev": "bun run build:client && bun run --watch src/main.ts",
+    "start": "bun run src/main.ts",
+    "bundle": "bun run build:client && bun build --compile src/main.ts --define KANBAN_COMPILED=true --outfile kanban",
+    "bundle:win": "bun run build:client && bun build --compile src/main.ts --target=bun-windows-x64 --define KANBAN_COMPILED=true --windows-hide-console --outfile kanban.exe",
     "test": "bun test"
   },
   "dependencies": {

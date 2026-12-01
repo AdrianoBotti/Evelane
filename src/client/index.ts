@@ -11,7 +11,7 @@ interface Card {
   position: number;
   title: string;
   notes: string;
-  tag_id: number | null;
+  tag_ids: number[];
 }
 interface Column {
   id: ColumnId;
@@ -50,18 +50,22 @@ const TAG_PALETTE = [
 
 let boards: Board[] = [];
 let current: BoardData | null = null;
-let currentFilter: number | null = null;
+const filterWith = new Set<number>();
+const filterWithout = new Set<number>();
 let draggingId: number | null = null;
 
 interface ModalState {
   mode: "edit" | "create";
   cardId: number | null;
   column: ColumnId | null;
-  tagId: number | null;
+  tagIds: number[];
   newTagColor: string;
 }
 let modalState: ModalState | null = null;
 let splitCard: Card | null = null;
+let dialogResolve: ((v: boolean) => void) | null = null;
+let editTag: Tag | null = null;
+let editTagColor = "";
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
@@ -77,6 +81,11 @@ function esc(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+function safeColor(c: string): string {
+  return HEX_COLOR_RE.test(c) ? c : "#5b8def";
+}
+
 const $ = <T extends HTMLElement>(sel: string): T => {
   const e = document.querySelector<T>(sel);
   if (!e) throw new Error(`Missing element: ${sel}`);
@@ -88,6 +97,35 @@ function show(el: HTMLElement) {
 }
 function hide(el: HTMLElement) {
   el.classList.add("hidden");
+}
+
+function makeRenameInput(
+  initial: string,
+  onSave: (name: string) => void,
+  onCancel: () => void,
+): HTMLInputElement {
+  const input = document.createElement("input");
+  input.className = "rename-input";
+  input.value = initial;
+  let finished = false;
+  const finish = (name: string | null) => {
+    if (finished) return;
+    finished = true;
+    if (name === null) return onCancel();
+    const t = name.trim();
+    if (!t || t === initial) return onCancel();
+    onSave(t);
+  };
+  input.addEventListener("blur", () => finish(input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(input.value);
+    } else if (e.key === "Escape") {
+      finish(null);
+    }
+  });
+  return input;
 }
 
 // ---------- Rendering ----------
@@ -103,8 +141,23 @@ function renderSidebar() {
     name.textContent = b.name;
     name.title = b.name;
     name.addEventListener("click", async () => {
-      currentFilter = null;
+      resetFilters();
       await loadBoard(b.id);
+    });
+    const rename = document.createElement("button");
+    rename.className = "board-rename";
+    rename.textContent = "✎";
+    rename.title = "Rename board";
+    rename.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const input = makeRenameInput(
+        b.name,
+        (newName) => void renameBoard(b.id, newName),
+        () => renderSidebar(),
+      );
+      li.replaceChild(input, name);
+      input.focus();
+      input.select();
     });
     const del = document.createElement("button");
     del.className = "board-delete";
@@ -112,15 +165,15 @@ function renderSidebar() {
     del.title = "Delete board";
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!confirm(`Delete board "${b.name}" and all its cards?`)) return;
+      if (!(await confirmDialog(`Delete board "${b.name}" and all its cards?`))) return;
       await api(`/api/boards/${b.id}`, { method: "DELETE" });
       await refreshBoards();
       if (current?.board.id === b.id) current = null;
-      currentFilter = null;
+      resetFilters();
       renderSidebar();
       renderBoard();
     });
-    li.append(name, del);
+    li.append(name, rename, del);
     list.appendChild(li);
   }
 }
@@ -128,20 +181,20 @@ function renderSidebar() {
 function renderBoard() {
   const main = $("#board-content");
   if (!current) {
+    $("#board-title").textContent = "";
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
     return;
   }
   const { board, cards, tags } = current;
-  const visible =
-    currentFilter === null ? cards : cards.filter((c) => c.tag_id === currentFilter);
+  $("#board-title").textContent = board.name;
+  const visible = cards.filter((c) => {
+    if (filterWith.size > 0 && !c.tag_ids.some((t) => filterWith.has(t))) return false;
+    for (const t of filterWithout) if (c.tag_ids.includes(t)) return false;
+    return true;
+  });
   main.innerHTML = `
-    <div class="board-header">
-      <h2>${esc(board.name)}</h2>
-    </div>
     <div class="tag-strip">
-      <button class="tag-chip ${currentFilter === null ? "active" : ""}" data-filter="all">
-        All <span class="tag-count">${cards.length}</span>
-      </button>
+      <button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>
       ${tags.map(tagChip).join("")}
     </div>
     <div class="columns">
@@ -149,13 +202,38 @@ function renderBoard() {
     </div>
   `;
 
-  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-filter]")) {
+  for (const b of document.querySelectorAll<HTMLElement>("[data-filter]")) {
     b.addEventListener("click", () => {
-      const raw = b.dataset.filter!;
-      currentFilter = raw === "all" ? null : Number(raw);
+      toggleFilter(Number(b.dataset.filter!));
       renderBoard();
     });
+    b.addEventListener("keydown", (e) => {
+      if (e.target !== b) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleFilter(Number(b.dataset.filter!));
+        renderBoard();
+      }
+    });
+    b.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const tag = current?.tags.find((t) => t.id === Number(b.dataset.filter!));
+      if (tag) openEditTag(tag);
+    });
   }
+
+  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tag-delete]")) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void deleteTag(Number(b.dataset.tagDelete!));
+    });
+  }
+
+  const resetBtn = document.querySelector<HTMLButtonElement>("[data-filter-reset]");
+  resetBtn?.addEventListener("click", () => {
+    resetFilters();
+    renderBoard();
+  });
 
   for (const col of COLUMNS) {
     const zone = document.querySelector<HTMLElement>(`[data-dropzone="${col.id}"]`)!;
@@ -184,14 +262,36 @@ function renderBoard() {
       elCard.classList.remove("dragging");
     });
     elCard.addEventListener("click", () => openModal({ card }));
+    const del = elCard.querySelector<HTMLButtonElement>("[data-delete]")!;
+    del.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void deleteCard(card);
+    });
+  }
+}
+
+function resetFilters() {
+  filterWith.clear();
+  filterWithout.clear();
+}
+
+function toggleFilter(id: number) {
+  if (filterWith.has(id)) {
+    filterWith.delete(id);
+    filterWithout.add(id);
+  } else if (filterWithout.has(id)) {
+    filterWithout.delete(id);
+  } else {
+    filterWith.add(id);
   }
 }
 
 function tagChip(tag: Tag): string {
-  const active = currentFilter === tag.id ? " active" : "";
-  return `<button class="tag-chip${active}" data-filter="${tag.id}" style="--chip-color:${tag.color}">
-    <span class="dot"></span>${esc(tag.name)} <span class="tag-count">${tag.count}</span>
-  </button>`;
+  const cls = filterWith.has(tag.id) ? " with" : filterWithout.has(tag.id) ? " without" : "";
+  return `<span class="tag-chip${cls}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}" tabindex="0" role="button">
+    <span class="dot"></span><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span>
+    <button class="tag-delete" data-tag-delete="${tag.id}" title="Delete tag">×</button>
+  </span>`;
 }
 
 function renderColumn(col: Column, cards: Card[]): string {
@@ -210,15 +310,17 @@ function renderColumn(col: Column, cards: Card[]): string {
 }
 
 function renderCard(card: Card): string {
-  const tag = current?.tags.find((t) => t.id === card.tag_id);
-  const chip = tag
-    ? `<span class="card-tag" style="--chip-color:${tag.color}">${esc(tag.name)}</span>`
-    : "";
+  const chips = card.tag_ids
+    .map((id) => current?.tags.find((t) => t.id === id))
+    .filter((t): t is Tag => Boolean(t))
+    .map((tag) => `<span class="card-tag" style="--chip-color:${safeColor(tag.color)}">${esc(tag.name)}</span>`)
+    .join("");
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
     <div class="card" draggable="true" data-card="${card.id}">
+      <button class="card-delete" data-delete="${card.id}" title="Delete card">×</button>
       <div class="card-title">${esc(card.title)}</div>
-      ${chip}
+      ${chips}
       ${notes}
     </div>
   `;
@@ -236,6 +338,37 @@ async function loadBoard(id: number) {
   renderBoard();
 }
 
+async function renameBoard(id: number, name: string) {
+  await api(`/api/boards/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  await refreshBoards();
+  if (current?.board.id === id) current.board.name = name;
+  renderSidebar();
+  renderBoard();
+}
+
+function editBoardTitle(board: Board) {
+  const titleEl = $("#board-title");
+  const input = makeRenameInput(
+    board.name,
+    (name) => {
+      void renameBoard(board.id, name).catch(() => {
+        titleEl.textContent = board.name;
+      });
+    },
+    () => {
+      titleEl.textContent = board.name;
+    },
+  );
+  titleEl.textContent = "";
+  titleEl.appendChild(input);
+  input.focus();
+  input.select();
+}
+
 async function moveCard(card: Card, columnId: ColumnId) {
   await api(`/api/cards/${card.id}`, {
     method: "PATCH",
@@ -245,40 +378,121 @@ async function moveCard(card: Card, columnId: ColumnId) {
   await loadBoard(card.board_id);
 }
 
+async function deleteCard(card: Card) {
+  if (!(await confirmDialog("Delete this card?"))) return;
+  await api(`/api/cards/${card.id}`, { method: "DELETE" });
+  await loadBoard(card.board_id);
+}
+
+async function deleteTag(id: number) {
+  const tag = current?.tags.find((t) => t.id === id);
+  if (!tag || !current) return;
+  if (!(await confirmDialog(`Delete tag "${tag.name}"? It will be removed from all cards.`))) return;
+  await api(`/api/tags/${id}`, { method: "DELETE" });
+  filterWith.delete(id);
+  filterWithout.delete(id);
+  await loadBoard(current.board.id);
+}
+
+function openEditTag(tag: Tag) {
+  editTag = tag;
+  editTagColor = tag.color;
+  $<HTMLInputElement>("#edit-tag-name").value = tag.name;
+  renderEditPalette();
+  show($("#tag-modal"));
+  $<HTMLInputElement>("#edit-tag-name").focus();
+}
+
+function renderEditPalette() {
+  const box = $("#edit-tag-palette");
+  box.innerHTML = "";
+  for (const color of TAG_PALETTE) {
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "swatch" + (editTagColor === color ? " selected" : "");
+    sw.style.background = color;
+    sw.addEventListener("click", () => {
+      editTagColor = color;
+      renderEditPalette();
+    });
+    box.appendChild(sw);
+  }
+}
+
+function closeEditTag() {
+  editTag = null;
+  hide($("#tag-modal"));
+}
+
+async function saveEditTag() {
+  if (!editTag || !current) return;
+  const name = $<HTMLInputElement>("#edit-tag-name").value.trim();
+  if (!name) return;
+  const r = await fetch(`/api/tags/${editTag.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, color: editTagColor }),
+  });
+  if (r.status === 409) {
+    await alertDialog(`Tag "${name}" already exists on this board.`);
+    return;
+  }
+  if (!r.ok) throw new Error(await r.text());
+  await loadBoard(current.board.id);
+  closeEditTag();
+}
+
 function openModal(state: { card: Card } | { column: ColumnId }) {
   const isEdit = "card" in state;
   modalState = {
     mode: isEdit ? "edit" : "create",
     cardId: isEdit ? state.card.id : null,
     column: isEdit ? null : state.column,
-    tagId: isEdit ? state.card.tag_id : null,
+    tagIds: isEdit ? [...state.card.tag_ids] : [],
     newTagColor: TAG_PALETTE[0],
   };
   $("#modal-heading").textContent = isEdit ? "Edit card" : "New card";
+  $("#modal-save").textContent = isEdit ? "Save" : "Create";
   $<HTMLInputElement>("#card-title").value = isEdit ? state.card.title : "";
   $<HTMLTextAreaElement>("#card-notes").value = isEdit ? state.card.notes : "";
   $("#modal-delete").style.display = isEdit ? "" : "none";
   $("#modal-split").style.display = isEdit ? "" : "none";
   $<HTMLInputElement>("#new-tag-name").value = "";
-  hide($("#new-tag"));
+  $<HTMLInputElement>("#tag-search").value = "";
   renderTagChips();
+  renderPalette();
   show($("#modal"));
   $<HTMLInputElement>("#card-title").focus();
 }
 
 function renderTagChips() {
   if (!modalState || !current) return;
+  const query = $<HTMLInputElement>("#tag-search").value.trim().toLowerCase();
   const box = $("#tag-chips");
   box.innerHTML = "";
-  for (const tag of current.tags) {
+  const tags = query
+    ? current.tags.filter((t) => t.name.toLowerCase().includes(query))
+    : current.tags;
+  for (const tag of tags) {
     const chip = document.createElement("button");
     chip.type = "button";
-    chip.className = "tag-chip" + (modalState.tagId === tag.id ? " active" : "");
+    const selected = modalState.tagIds.includes(tag.id);
+    chip.className = "tag-chip" + (selected ? " active" : "");
     chip.style.setProperty("--chip-color", tag.color);
     chip.innerHTML = `<span class="dot"></span>${esc(tag.name)}`;
-    chip.title = "Click again to untag";
+    chip.title = "Click to toggle";
     chip.addEventListener("click", () => {
-      modalState!.tagId = modalState!.tagId === tag.id ? null : tag.id;
+      const ids = modalState!.tagIds;
+      const i = ids.indexOf(tag.id);
+      if (i >= 0) {
+        ids.splice(i, 1);
+      } else {
+        if (ids.length >= 4) {
+          void alertDialog("A card can have at most 4 tags.");
+          return;
+        }
+        ids.push(tag.id);
+      }
       renderTagChips();
     });
     box.appendChild(chip);
@@ -312,16 +526,19 @@ async function createTagFromModal() {
     body: JSON.stringify({ name, color: modalState.newTagColor }),
   });
   if (r.status === 409) {
-    alert(`Tag "${name}" already exists on this board.`);
+    await alertDialog(`Tag "${name}" already exists on this board.`);
     return;
   }
   if (!r.ok) throw new Error(await r.text());
   const tag = (await r.json()) as Tag;
-  modalState.tagId = tag.id;
+  if (modalState.tagIds.length >= 4) {
+    await alertDialog("A card can have at most 4 tags.");
+  } else {
+    modalState.tagIds.push(tag.id);
+  }
   await loadBoard(current.board.id);
   renderTagChips();
   $<HTMLInputElement>("#new-tag-name").value = "";
-  hide($("#new-tag"));
 }
 
 function closeModal() {
@@ -338,7 +555,7 @@ async function saveModal() {
     await api(`/api/cards/${modalState.cardId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, notes, tag_id: modalState.tagId }),
+      body: JSON.stringify({ title, notes, tag_ids: modalState.tagIds }),
     });
   } else {
     await api(`/api/boards/${current.board.id}/cards`, {
@@ -348,7 +565,7 @@ async function saveModal() {
         title,
         notes,
         column_id: modalState.column,
-        tag_id: modalState.tagId,
+        tag_ids: modalState.tagIds,
       }),
     });
   }
@@ -358,16 +575,19 @@ async function saveModal() {
 
 async function deleteFromModal() {
   if (!modalState || modalState.mode !== "edit" || !current) return;
-  if (!confirm("Delete this card?")) return;
-  await api(`/api/cards/${modalState.cardId}`, { method: "DELETE" });
-  await loadBoard(current.board.id);
+  const state = modalState;
+  const card = current.cards.find((c) => c.id === state.cardId);
+  if (!card) return;
+  await deleteCard(card);
   closeModal();
 }
 
 function openSplit(card: Card) {
   splitCard = card;
-  const tag = current?.tags.find((t) => t.id === card.tag_id);
-  $("#split-tag-name").textContent = tag?.name ?? card.title;
+  const tagNames = card.tag_ids
+    .map((id) => current?.tags.find((t) => t.id === id)?.name)
+    .filter((n): n is string => Boolean(n));
+  $("#split-tag-name").textContent = tagNames.length > 0 ? tagNames.join(", ") : card.title;
   const sel = $<HTMLSelectElement>("#split-column");
   sel.innerHTML = COLUMNS.map(
     (c) =>
@@ -405,6 +625,58 @@ async function confirmSplit() {
   closeModal();
 }
 
+// ---------- Dialogs ----------
+
+interface DialogButton {
+  label: string;
+  value: boolean;
+  danger?: boolean;
+  primary?: boolean;
+}
+
+function openDialog(message: string, buttons: DialogButton[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    dialogResolve = resolve;
+    const msg = $("#dialog-message");
+    const actions = $("#dialog-actions");
+    msg.textContent = message;
+    actions.innerHTML = "";
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    actions.appendChild(spacer);
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = b.label;
+      if (b.danger) btn.classList.add("danger");
+      if (b.primary) btn.classList.add("primary");
+      btn.addEventListener("click", () => closeDialog(b.value));
+      actions.appendChild(btn);
+    }
+    show($("#dialog"));
+  });
+}
+
+function closeDialog(value: boolean) {
+  hide($("#dialog"));
+  if (dialogResolve) {
+    const r = dialogResolve;
+    dialogResolve = null;
+    r(value);
+  }
+}
+
+function confirmDialog(message: string, confirmLabel = "Delete"): Promise<boolean> {
+  return openDialog(message, [
+    { label: "Cancel", value: false },
+    { label: confirmLabel, value: true, danger: true },
+  ]);
+}
+
+function alertDialog(message: string): Promise<void> {
+  return openDialog(message, [{ label: "OK", value: true, primary: true }]).then(() => {});
+}
+
 // ---------- Wire-up ----------
 
 function wire() {
@@ -412,13 +684,11 @@ function wire() {
     $("#sidebar").classList.toggle("collapsed");
   });
 
-  const form = $("#new-board-form");
-  $("#new-board-toggle").addEventListener("click", () => {
-    form.classList.toggle("hidden");
-    if (!form.classList.contains("hidden")) {
-      $<HTMLInputElement>("#new-board-name").focus();
-    }
+  $("#board-title").addEventListener("click", () => {
+    if (current) editBoardTitle(current.board);
   });
+
+  const form = $("#new-board-form");
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -431,7 +701,6 @@ function wire() {
       body: JSON.stringify({ name }),
     });
     input.value = "";
-    form.classList.add("hidden");
     await refreshBoards();
     renderSidebar();
     await loadBoard(board.id);
@@ -439,6 +708,7 @@ function wire() {
 
   $("#modal-save").addEventListener("click", () => void saveModal());
   $("#modal-cancel").addEventListener("click", closeModal);
+  $("#modal-close").addEventListener("click", closeModal);
   $("#modal-delete").addEventListener("click", () => void deleteFromModal());
   $("#modal-split").addEventListener("click", () => {
     const state = modalState;
@@ -447,30 +717,31 @@ function wire() {
     if (card) openSplit(card);
   });
 
-  $("#tag-toggle").addEventListener("click", () => {
-    const box = $("#new-tag");
-    box.classList.toggle("hidden");
-    if (!box.classList.contains("hidden")) {
-      renderPalette();
-      $<HTMLInputElement>("#new-tag-name").focus();
-    }
-  });
+  $("#tag-search").addEventListener("input", () => renderTagChips());
   $("#new-tag-create").addEventListener("click", () => void createTagFromModal());
 
   $("#split-cancel").addEventListener("click", closeSplit);
   $("#split-confirm").addEventListener("click", () => void confirmSplit());
 
-  $("#modal").addEventListener("click", (e) => {
-    if (e.target === $("#modal")) closeModal();
-  });
+  $("#tag-modal-save").addEventListener("click", () => void saveEditTag());
+  $("#tag-modal-cancel").addEventListener("click", closeEditTag);
+
   $("#split-modal").addEventListener("click", (e) => {
     if (e.target === $("#split-modal")) closeSplit();
+  });
+  $("#tag-modal").addEventListener("click", (e) => {
+    if (e.target === $("#tag-modal")) closeEditTag();
+  });
+  $("#dialog").addEventListener("click", (e) => {
+    if (e.target === $("#dialog")) closeDialog(false);
   });
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (splitCard) closeSplit();
+    if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
+    else if (splitCard) closeSplit();
     else if (modalState) closeModal();
+    else if (editTag) closeEditTag();
   });
 }
 

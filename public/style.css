@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #16181d;
   --panel: #1e2128;
   --panel-2: #242833;
@@ -13,6 +14,34 @@
 
 * {
   box-sizing: border-box;
+}
+
+/* Scrollbars */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-dim);
+  background-clip: padding-box;
 }
 
 html,
@@ -106,7 +135,20 @@ body {
   transition: opacity 0.1s;
 }
 
-.board-item:hover .board-delete {
+.board-rename {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.board-item:hover .board-delete,
+.board-item:hover .board-rename {
   opacity: 1;
 }
 
@@ -114,33 +156,33 @@ body {
   color: var(--danger);
 }
 
-#new-board {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-#new-board-toggle {
-  text-align: left;
-  color: var(--muted);
-  background: none;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-  padding: 7px 10px;
-}
-
-#new-board-toggle:hover {
-  border-color: var(--accent);
+.board-rename:hover {
   color: var(--text);
+}
+
+.rename-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  min-width: 0;
+}
+
+.board-item .rename-input {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+#board-title .rename-input {
+  font-size: 18px;
 }
 
 #new-board-form {
   display: flex;
   gap: 6px;
-}
-
-#new-board-form.hidden {
-  display: none;
 }
 
 #new-board-form input {
@@ -158,17 +200,35 @@ body {
 }
 
 #board-toolbar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
   padding: 12px 20px 0;
   flex-shrink: 0;
 }
 
 #sidebar-toggle {
+  justify-self: start;
   background: none;
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--muted);
   padding: 5px 12px;
   font-size: 16px;
+}
+
+#board-title {
+  margin: 0;
+  font-size: 18px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+#board-title:hover {
+  color: var(--accent);
 }
 
 #sidebar-toggle:hover {
@@ -186,11 +246,6 @@ body {
   color: var(--muted);
   margin-top: 40px;
   text-align: center;
-}
-
-.board-header h2 {
-  margin: 0 0 12px;
-  font-size: 20px;
 }
 
 .tag-strip {
@@ -219,6 +274,55 @@ body {
 
 .tag-chip.active {
   border-color: var(--accent);
+}
+
+.tag-chip.with {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel-2));
+}
+
+.tag-chip.without {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--panel-2));
+}
+
+.tag-chip.without .tag-name {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.tag-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 1px;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.tag-delete:hover {
+  color: var(--danger);
+}
+
+.tag-reset {
+  align-self: center;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 3px 10px;
+}
+
+.tag-reset:hover {
+  color: var(--text);
+  border-color: var(--border);
 }
 
 .tag-chip .dot {
@@ -325,6 +429,7 @@ body {
 /* Cards */
 
 .card {
+  position: relative;
   background: color-mix(in srgb, var(--col-color, var(--border)) 9%, var(--panel-2));
   border: 1px solid color-mix(in srgb, var(--col-color, var(--border)) 35%, var(--border));
   border-left: 3px solid var(--col-color, var(--border));
@@ -338,6 +443,30 @@ body {
   border-color: var(--accent-dim);
 }
 
+.card-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.card:hover .card-delete {
+  opacity: 1;
+}
+
+.card-delete:hover {
+  color: var(--danger);
+}
+
 .card.dragging {
   opacity: 0.4;
 }
@@ -345,11 +474,13 @@ body {
 .card-title {
   font-weight: 600;
   word-wrap: break-word;
+  padding-right: 16px;
 }
 
 .card-tag {
   display: inline-block;
   margin-top: 6px;
+  margin-right: 4px;
   font-size: 11px;
   background: color-mix(in srgb, var(--chip-color) 20%, transparent);
   border: 1px solid color-mix(in srgb, var(--chip-color) 55%, transparent);
@@ -371,6 +502,24 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+#tag-search {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+#tag-search::placeholder {
+  color: var(--muted);
+}
+
+#tag-search:focus {
+  color: var(--text);
+  border-color: var(--accent-dim);
 }
 
 #tag-chips {
@@ -403,7 +552,14 @@ body {
   min-width: 0;
 }
 
-#color-palette {
+#new-tag-name,
+#new-tag-create {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+#color-palette,
+#edit-tag-palette {
   display: flex;
   gap: 8px;
 }
@@ -483,6 +639,7 @@ select:focus {
 }
 
 .modal-card {
+  position: relative;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -497,6 +654,36 @@ select:focus {
 .modal-card h2 {
   margin: 0;
   font-size: 16px;
+  padding-right: 24px;
+}
+
+.modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.modal-close:hover {
+  color: var(--text);
+}
+
+.dialog-card {
+  width: auto;
+  min-width: 300px;
+  max-width: 92vw;
+}
+
+#dialog-message {
+  margin: 0;
+  white-space: pre-wrap;
 }
 
 .modal-actions {
@@ -526,6 +713,22 @@ input:focus,
 textarea:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+/* Browser autofill paints a light background/foreground that can't be
+   overridden with `background`, so neutralize it with an inset shadow and
+   force the text color (needs !important to beat the internal styles). */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+input:-internal-autofill-selected,
+input:autofill {
+  -webkit-text-fill-color: var(--text) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--panel-2) inset !important;
+  box-shadow: 0 0 0 1000px var(--panel-2) inset !important;
+  caret-color: var(--text);
+  transition: background-color 9999s ease-in-out 0s;
 }
 
 textarea {
