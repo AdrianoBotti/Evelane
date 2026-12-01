@@ -1,8 +1,8 @@
 node_modules/
-kanban.db
-kanban.db-*
-kanban.log
+evelane.db
+evelane.db-*
+evelane.log
 public/index.js
 src/assets.ts
-kanban
-kanban.exe
+evelane
+evelane.exe

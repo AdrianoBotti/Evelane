@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "kanban",
+      "name": "evelane",
       "dependencies": {
         "hono": "^4.6.0",
       },

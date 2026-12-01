@@ -2,20 +2,20 @@ import { dirname, join } from "node:path";
 import { createApp, createDb } from "./server";
 import { INDEX_HTML, INDEX_JS, STYLE_CSS } from "./assets";
 
-// Set to true at build time via `--define KANBAN_COMPILED=true` (see the
+// Set to true at build time via `--define EVELANE_COMPILED=true` (see the
 // `bundle` / `bundle:win` scripts). When packaged, data and log files live
 // next to the executable and the client is served from the embedded strings.
-declare const KANBAN_COMPILED: boolean | undefined;
+declare const EVELANE_COMPILED: boolean | undefined;
 
-const IS_COMPILED = typeof KANBAN_COMPILED !== "undefined" && KANBAN_COMPILED === true;
+const IS_COMPILED = typeof EVELANE_COMPILED !== "undefined" && EVELANE_COMPILED === true;
 const DATA_DIR = IS_COMPILED ? dirname(process.execPath) : join(import.meta.dir, "..");
 
 const HOST = process.env.HOST ?? "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 4747);
 
-const db = createDb(join(DATA_DIR, "kanban.db"));
+const db = createDb(join(DATA_DIR, "evelane.db"));
 const app = createApp(db, {
-  logFile: join(DATA_DIR, "kanban.log"),
+  logFile: join(DATA_DIR, "evelane.log"),
   assets: IS_COMPILED ? { html: INDEX_HTML, css: STYLE_CSS, js: INDEX_JS } : undefined,
 });
 
@@ -33,7 +33,7 @@ function openBrowser(url: string) {
   }
 }
 
-if (IS_COMPILED && process.env.KANBAN_NO_OPEN !== "1") {
+if (IS_COMPILED && process.env.EVELANE_NO_OPEN !== "1") {
   setTimeout(() => openBrowser(`http://127.0.0.1:${PORT}`), 800);
 }
 

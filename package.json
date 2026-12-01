@@ -8,8 +8,8 @@
     "embed": "bun scripts/embed.ts",
     "dev": "bun run build:client && bun run --watch src/main.ts",
     "start": "bun run src/main.ts",
-    "bundle": "bun run build:client && bun build --compile src/main.ts --define KANBAN_COMPILED=true --outfile kanban",
-    "bundle:win": "bun run build:client && bun build --compile src/main.ts --target=bun-windows-x64 --define KANBAN_COMPILED=true --windows-hide-console --outfile kanban.exe",
+    "bundle": "bun run build:client && bun build --compile src/main.ts --define EVELANE_COMPILED=true --outfile evelane",
+    "bundle:win": "bun run build:client && bun build --compile src/main.ts --target=bun-windows-x64 --define EVELANE_COMPILED=true --windows-hide-console --outfile evelane.exe",
     "test": "bun test"
   },
   "dependencies": {

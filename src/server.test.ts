@@ -577,7 +577,7 @@ describe("split", () => {
 
 describe("persistence", () => {
   test("survives closing and reopening the database", async () => {
-    const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
 
     const db1 = createDb(file);
     const app1 = createApp(db1, { seed: false });
@@ -600,7 +600,7 @@ describe("persistence", () => {
   });
 
   test("seeds only once, when the database is empty", async () => {
-    const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
 
     const db1 = createDb(file);
     createApp(db1, { seed: true });
@@ -633,7 +633,7 @@ describe("persistence", () => {
   });
 
   test("migrates a pre-tags database without losing cards", async () => {
-    const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
     const legacy = new Database(file, { create: true });
     legacy.exec(`
       CREATE TABLE boards (
@@ -673,7 +673,7 @@ describe("persistence", () => {
   });
 
   test("migrates single-tag cards into card_tags", async () => {
-    const file = join(tmpdir(), `kanban-test-${crypto.randomUUID()}.db`);
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
     const legacy = new Database(file, { create: true });
     legacy.exec(`
       CREATE TABLE boards (
