@@ -197,7 +197,7 @@ function tagChip(tag: Tag): string {
 function renderColumn(col: Column, cards: Card[]): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
   return `
-    <div class="column">
+    <div class="column" data-col="${col.id}">
       <div class="column-header">
         <h3>${esc(col.title)} <span class="count">${inColumn.length}</span></h3>
         <button class="add-card" data-add="${col.id}" title="Add card">+</button>
