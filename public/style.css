@@ -348,14 +348,17 @@ body {
 }
 
 .columns {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  display: flex;
   gap: 12px;
-  align-items: start;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-bottom: 4px;
 }
 
 .column {
   --col-color: var(--border);
+  flex: 1 1 0;
+  min-width: 240px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-top: 3px solid var(--col-color);
@@ -364,20 +367,19 @@ body {
   min-height: 200px;
 }
 
-.column[data-col="backlog"] {
-  --col-color: #8b93a7;
+.add-column {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-left: auto;
+  white-space: nowrap;
+  background: none;
+  border: 1px dashed var(--border);
+  color: var(--muted);
 }
 
-.column[data-col="todo"] {
-  --col-color: #5b8def;
-}
-
-.column[data-col="doing"] {
-  --col-color: #e0a75c;
-}
-
-.column[data-col="done"] {
-  --col-color: #5cc48a;
+.add-column:hover {
+  color: var(--text);
+  border-color: var(--accent);
 }
 
 .column-header {
@@ -404,6 +406,20 @@ body {
   height: 9px;
   border-radius: 50%;
   background: var(--col-color);
+}
+
+.column-header h3[data-col-title] {
+  cursor: pointer;
+}
+
+.column-header h3[data-col-title]:hover {
+  color: var(--text);
+}
+
+.column-header .rename-input {
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: normal;
 }
 
 .count {
@@ -433,6 +449,33 @@ body {
 
 .add-card:hover {
   color: var(--accent);
+}
+
+.column-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.column-delete {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.column:hover .column-delete {
+  opacity: 1;
+}
+
+.column-delete:hover {
+  color: var(--danger);
 }
 
 /* Cards */
@@ -476,8 +519,12 @@ body {
   color: var(--danger);
 }
 
-.card.dragging {
-  opacity: 0.4;
+.card.ghost {
+  opacity: 0.45;
+  border-style: dashed;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+  cursor: grabbing;
 }
 
 .card-title {
@@ -568,7 +615,8 @@ body {
 }
 
 #color-palette,
-#edit-tag-palette {
+#edit-tag-palette,
+#column-palette {
   display: flex;
   gap: 8px;
 }

@@ -573,6 +573,325 @@ describe("split", () => {
   });
 });
 
+// ---------- Columns ----------
+
+describe("columns", () => {
+  test("seeds the four default columns on a new board", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.id)).toEqual(["backlog", "todo", "doing", "done"]);
+  });
+
+  test("creates a column appended to the end", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const r = await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "Review" });
+    expect(r.status).toBe(201);
+    const col = (await r.json()) as { id: string; title: string; position: number; color: string };
+    expect(col.title).toBe("Review");
+    expect(col.position).toBe(4);
+    expect(col.color).toMatch(/^#[0-9a-f]{6}$/);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.title)).toEqual([
+      "Backlog",
+      "To Do",
+      "In Progress",
+      "Done",
+      "Review",
+    ]);
+  });
+
+  test("creates a column at a given position", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const r = await req(app, "POST", `/api/boards/${board.id}/columns`, {
+      title: "Review",
+      position: 2,
+    });
+    expect(r.status).toBe(201);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.title)).toEqual([
+      "Backlog",
+      "To Do",
+      "Review",
+      "In Progress",
+      "Done",
+    ]);
+  });
+
+  test("rejects a duplicate column title", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect(
+      (await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "backlog" })).status,
+    ).toBe(409);
+  });
+
+  test("rejects an empty column title", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect(
+      (await req(app, "POST", `/api/boards/${board.id}/columns`, { title: " " })).status,
+    ).toBe(400);
+  });
+
+  test("renames a column", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const r = await req(app, "PATCH", `/api/boards/${board.id}/columns/todo`, {
+      title: "Working",
+    });
+    expect(r.status).toBe(200);
+    const updated = (await r.json()) as { id: string; title: string };
+    expect(updated.id).toBe("todo");
+    expect(updated.title).toBe("Working");
+  });
+
+  test("creates a column with a chosen color", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const r = await req(app, "POST", `/api/boards/${board.id}/columns`, {
+      title: "Review",
+      color: "#123456",
+    });
+    expect(r.status).toBe(201);
+    const col = (await r.json()) as { color: string };
+    expect(col.color).toBe("#123456");
+  });
+
+  test("edits a column's color", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const r = await req(app, "PATCH", `/api/boards/${board.id}/columns/todo`, {
+      color: "#ff0000",
+    });
+    expect(r.status).toBe(200);
+    const updated = (await r.json()) as { id: string; title: string; color: string };
+    expect(updated.color).toBe("#ff0000");
+    expect(updated.title).toBe("To Do");
+  });
+
+  test("rejects an invalid color on column create and edit", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect(
+      (await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "X", color: "red" }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await req(app, "PATCH", `/api/boards/${board.id}/columns/todo`, { color: "nope" })).status,
+    ).toBe(400);
+  });
+
+  test("rejects a duplicate title on rename", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect(
+      (await req(app, "PATCH", `/api/boards/${board.id}/columns/todo`, { title: "backlog" }))
+        .status,
+    ).toBe(409);
+  });
+
+  test("deletes an empty column", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const col = (await (
+      await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "Review" })
+    ).json()) as { id: string };
+    expect((await req(app, "DELETE", `/api/boards/${board.id}/columns/${col.id}`)).status).toBe(
+      200,
+    );
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.title)).toEqual(["Backlog", "To Do", "In Progress", "Done"]);
+  });
+
+  test("refuses to delete a non-empty column", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await createCard(app, board.id, { title: "In backlog" });
+    expect((await req(app, "DELETE", `/api/boards/${board.id}/columns/backlog`)).status).toBe(409);
+  });
+
+  test("reorders columns via position", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const r = await req(app, "PATCH", `/api/boards/${board.id}/columns/done`, { position: 0 });
+    expect(r.status).toBe(200);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.id)).toEqual(["done", "backlog", "todo", "doing"]);
+  });
+
+  test("returns 404 for column endpoints on an unknown board", async () => {
+    const { app } = fresh();
+    expect(
+      (await req(app, "POST", "/api/boards/999/columns", { title: "X" })).status,
+    ).toBe(404);
+    expect(
+      (await req(app, "PATCH", "/api/boards/999/columns/backlog", { title: "X" })).status,
+    ).toBe(404);
+    expect((await req(app, "DELETE", "/api/boards/999/columns/backlog")).status).toBe(404);
+  });
+
+  test("returns 404 for an unknown column on a real board", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect(
+      (await req(app, "PATCH", `/api/boards/${board.id}/columns/nope`, { title: "X" })).status,
+    ).toBe(404);
+    expect((await req(app, "DELETE", `/api/boards/${board.id}/columns/nope`)).status).toBe(404);
+  });
+
+  test("refuses to delete the last column of a board", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    for (const id of ["backlog", "todo", "doing"]) {
+      expect((await req(app, "DELETE", `/api/boards/${board.id}/columns/${id}`)).status).toBe(200);
+    }
+    const r = await req(app, "DELETE", `/api/boards/${board.id}/columns/done`);
+    expect(r.status).toBe(409);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.id)).toEqual(["done"]);
+  });
+
+  test("renumbers positions after a delete", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await req(app, "DELETE", `/api/boards/${board.id}/columns/todo`);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as {
+      columns: { id: string; position: number }[];
+    };
+    expect(data.columns.map((c) => [c.id, c.position])).toEqual([
+      ["backlog", 0],
+      ["doing", 1],
+      ["done", 2],
+    ]);
+  });
+
+  test("new cards default to the first column after reordering", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await req(app, "PATCH", `/api/boards/${board.id}/columns/done`, { position: 0 });
+    const card = await createCard(app, board.id, { title: "X" });
+    expect(card.column_id).toBe("done");
+  });
+
+  test("creates, moves and splits cards into a custom column", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const col = (await (
+      await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "Review" })
+    ).json()) as { id: string };
+
+    const created = await createCard(app, board.id, { title: "A", column_id: col.id });
+    expect(created.column_id).toBe(col.id);
+
+    const other = await createCard(app, board.id, { title: "B" });
+    const moved = (await (
+      await req(app, "PATCH", `/api/cards/${other.id}`, { column_id: col.id })
+    ).json()) as Card;
+    expect(moved.column_id).toBe(col.id);
+
+    const epic = await createCard(app, board.id, { title: "Epic" });
+    const split = await req(app, "POST", `/api/cards/${epic.id}/split`, {
+      tasks: ["T1"],
+      column_id: col.id,
+    });
+    expect(split.status).toBe(201);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards.find((c) => c.title === "T1")?.column_id).toBe(col.id);
+  });
+
+  test("columns are scoped to their board", async () => {
+    const { app } = fresh();
+    const a = await createBoard(app, "A");
+    const b = await createBoard(app, "B");
+    const col = (await (
+      await req(app, "POST", `/api/boards/${a.id}/columns`, { title: "Only on A" })
+    ).json()) as { id: string };
+    const card = await createCard(app, b.id, { title: "X", column_id: col.id });
+    expect(card.column_id).toBe("backlog");
+    const data = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.title)).not.toContain("Only on A");
+  });
+
+  test("deleting a board removes its columns", async () => {
+    const { app, db } = fresh();
+    const board = await createBoard(app);
+    await req(app, "DELETE", `/api/boards/${board.id}`);
+    const { n } = db
+      .query("SELECT COUNT(*) AS n FROM columns WHERE board_id = ?")
+      .get(board.id) as { n: number };
+    expect(n).toBe(0);
+  });
+});
+
+// ---------- Card reorder ----------
+
+describe("reorder", () => {
+  test("moves a card within a column by position", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createCard(app, board.id, { title: "A" });
+    const b = await createCard(app, board.id, { title: "B" });
+    const c = await createCard(app, board.id, { title: "C" });
+    const r = await req(app, "PATCH", `/api/cards/${a.id}`, { position: 2 });
+    expect(r.status).toBe(200);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    const backlog = data.cards.filter((x) => x.column_id === "backlog");
+    expect(backlog.map((x) => x.title)).toEqual(["B", "C", "A"]);
+    expect(backlog.map((x) => x.position)).toEqual([0, 1, 2]);
+  });
+
+  test("moves a card to the top of a column", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createCard(app, board.id, { title: "A" });
+    const b = await createCard(app, board.id, { title: "B" });
+    const c = await createCard(app, board.id, { title: "C" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { position: 0 });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards.map((x) => x.title)).toEqual(["C", "A", "B"]);
+  });
+
+  test("moves a card across columns at a position", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createCard(app, board.id, { title: "A" });
+    await createCard(app, board.id, { title: "D1", column_id: "done" });
+    await createCard(app, board.id, { title: "D2", column_id: "done" });
+    const r = await req(app, "PATCH", `/api/cards/${a.id}`, { column_id: "done", position: 1 });
+    expect(r.status).toBe(200);
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    const done = data.cards.filter((x) => x.column_id === "done");
+    expect(done.map((x) => x.title)).toEqual(["D1", "A", "D2"]);
+  });
+
+  test("clamps an out-of-range position to the end", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createCard(app, board.id, { title: "A" });
+    const b = await createCard(app, board.id, { title: "B" });
+    await req(app, "PATCH", `/api/cards/${a.id}`, { position: 99 });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards.map((x) => x.title)).toEqual(["B", "A"]);
+  });
+
+  test("reorders cards inside a custom column", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const col = (await (
+      await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "Review" })
+    ).json()) as { id: string };
+    const a = await createCard(app, board.id, { title: "A", column_id: col.id });
+    const b = await createCard(app, board.id, { title: "B", column_id: col.id });
+    await req(app, "PATCH", `/api/cards/${b.id}`, { position: 0 });
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    const review = data.cards.filter((x) => x.column_id === col.id);
+    expect(review.map((x) => x.title)).toEqual(["B", "A"]);
+  });
+});
+
 // ---------- Persistence ----------
 
 describe("persistence", () => {
@@ -667,6 +986,43 @@ describe("persistence", () => {
       await req(app, "PATCH", `/api/cards/${data.cards[0].id}`, { tag_ids: [tag.id] })
     ).json()) as Card;
     expect(tagged.tag_ids).toEqual([tag.id]);
+    db.close();
+
+    unlinkSync(file);
+  });
+
+  test("backfills default columns for boards created before columns existed", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const legacy = new Database(file, { create: true });
+    legacy.exec(`
+      CREATE TABLE boards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        column_id TEXT NOT NULL,
+        position REAL NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO boards (name) VALUES ('Legacy');
+      INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (1, 'doing', 0, 'Old card', '');
+    `);
+    legacy.close();
+
+    const db1 = createDb(file);
+    db1.close();
+    // Reopening must not duplicate the backfilled columns.
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
+    expect(data.columns.map((c) => c.id)).toEqual(["backlog", "todo", "doing", "done"]);
+    expect(data.cards[0].column_id).toBe("doing");
     db.close();
 
     unlinkSync(file);

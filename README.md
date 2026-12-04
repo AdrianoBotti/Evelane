@@ -1,10 +1,11 @@
 # Evelane
 
-A self-hosted Kanban board. One board per project, four columns, drag-and-drop cards, tags, and filters — all served from a single binary.
+A self-hosted Kanban board. One board per project, customizable columns, drag-and-drop cards, tags, and filters — all served from a single binary.
 
 ## Features
 
-- Four columns (Backlog, To Do, In Progress, Done) with drag-and-drop
+- Customizable columns per board: add, rename, recolor, and delete (new boards start with Backlog, To Do, In Progress, Done)
+- Drag-and-drop cards between columns and reorder them within a column
 - Cards with up to four tags; filter by "with" / "without"
 - Boards, cards, and tags: create, rename, and delete
 - Split a card into subtasks
@@ -73,7 +74,7 @@ Requests and errors are written to `evelane.log` (next to the database) and to s
 
 ## Data
 
-Boards and cards live in `evelane.db`. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
+Boards, columns, cards, and tags live in `evelane.db`. Databases from earlier versions are migrated on startup: existing boards get the four default columns. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
 
 ## License
 

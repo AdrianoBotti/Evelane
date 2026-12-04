@@ -3,27 +3,57 @@ import { serveStatic } from "hono/bun";
 import { Database } from "bun:sqlite";
 import { appendFileSync } from "node:fs";
 
-const COLUMNS = [
-  { id: "backlog", title: "Backlog" },
-  { id: "todo", title: "To Do" },
-  { id: "doing", title: "In Progress" },
-  { id: "done", title: "Done" },
+const DEFAULT_COLUMNS = [
+  { id: "backlog", title: "Backlog", color: "#8b93a7" },
+  { id: "todo", title: "To Do", color: "#5b8def" },
+  { id: "doing", title: "In Progress", color: "#e0a75c" },
+  { id: "done", title: "Done", color: "#5cc48a" },
 ] as const;
-type ColumnId = (typeof COLUMNS)[number]["id"];
-
-const VALID_COLUMNS = new Set<string>(COLUMNS.map((c) => c.id));
 
 interface BoardRow {
   id: number;
   name: string;
 }
+interface ColumnRow {
+  id: string;
+  board_id: number;
+  title: string;
+  position: number;
+  color: string;
+}
 interface CardRow {
   id: number;
   board_id: number;
-  column_id: ColumnId;
+  column_id: string;
   position: number;
   title: string;
   notes: string;
+}
+
+function boardColumns(db: Database, boardId: number): ColumnRow[] {
+  return db
+    .query(
+      "SELECT id, board_id, title, position, color FROM columns WHERE board_id = ? ORDER BY position, id",
+    )
+    .all(boardId) as ColumnRow[];
+}
+
+function firstColumnId(db: Database, boardId: number): string {
+  const row = db
+    .query("SELECT id FROM columns WHERE board_id = ? ORDER BY position, id LIMIT 1")
+    .get(boardId) as { id: string } | undefined;
+  return row?.id ?? "backlog";
+}
+
+function newColumnId(existing: ColumnRow[]): string {
+  const used = new Set(existing.map((c) => c.id));
+  let n = 0;
+  let id: string;
+  do {
+    id = `col${n === 0 ? "" : n}`;
+    n++;
+  } while (used.has(id));
+  return id;
 }
 interface TagRow {
   id: number;
@@ -90,6 +120,14 @@ export function createDb(path: string): Database {
       color TEXT NOT NULL,
       UNIQUE(board_id, name)
     );
+    CREATE TABLE IF NOT EXISTS columns (
+      id TEXT NOT NULL,
+      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      color TEXT NOT NULL,
+      PRIMARY KEY (board_id, id)
+    );
     CREATE TABLE IF NOT EXISTS cards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
@@ -113,6 +151,20 @@ export function createDb(path: string): Database {
     );
     db.exec("ALTER TABLE cards DROP COLUMN tag_id");
   }
+
+  // Backfill the default columns for boards created before columns existed.
+  const insertColumn = db.query(
+    "INSERT INTO columns (id, board_id, title, position, color) VALUES (?, ?, ?, ?, ?)",
+  );
+  const boardIds = db.query("SELECT id FROM boards").all() as { id: number }[];
+  for (const b of boardIds) {
+    const { n } = db
+      .query("SELECT COUNT(*) AS n FROM columns WHERE board_id = ?")
+      .get(b.id) as { n: number };
+    if (n === 0) {
+      DEFAULT_COLUMNS.forEach((col, i) => insertColumn.run(col.id, b.id, col.title, i, col.color));
+    }
+  }
   return db;
 }
 
@@ -120,7 +172,7 @@ export function seed(db: Database) {
   const { n } = db.query("SELECT COUNT(*) AS n FROM boards").get() as { n: number };
   if (n > 0) return;
 
-  const examples: { column: ColumnId; title: string; notes: string }[] = [
+  const examples: { column: string; title: string; notes: string }[] = [
     { column: "done", title: "Welcome to Kanban", notes: "Click a card to edit its title and notes." },
     { column: "doing", title: "Drag cards between columns", notes: "Click and drag a card to move it." },
     { column: "todo", title: "Filter with tags", notes: "Click a tag to show or hide matching cards." },
@@ -129,6 +181,10 @@ export function seed(db: Database) {
 
   const info = db.query("INSERT INTO boards (name) VALUES (?)").run("Example Board");
   const boardId = Number(info.lastInsertRowid);
+  const insertColumn = db.query(
+    "INSERT INTO columns (id, board_id, title, position, color) VALUES (?, ?, ?, ?, ?)",
+  );
+  DEFAULT_COLUMNS.forEach((col, i) => insertColumn.run(col.id, boardId, col.title, i, col.color));
   const insert = db.query(
     "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
   );
@@ -169,6 +225,10 @@ export function createApp(
     if (!name || !name.trim()) return c.text("Board name is required", 400);
     const info = db.query("INSERT INTO boards (name) VALUES (?)").run(name.trim());
     const id = Number(info.lastInsertRowid);
+    const insertColumn = db.query(
+      "INSERT INTO columns (id, board_id, title, position, color) VALUES (?, ?, ?, ?, ?)",
+    );
+    DEFAULT_COLUMNS.forEach((col, i) => insertColumn.run(col.id, id, col.title, i, col.color));
     return c.json({ id, name: name.trim() }, 201);
   });
 
@@ -189,6 +249,115 @@ export function createApp(
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
     if (!board) return c.text("Board not found", 404);
     db.query("DELETE FROM boards WHERE id = ?").run(id);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/boards/:id/columns", async (c) => {
+    const boardId = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
+    if (!board) return c.text("Board not found", 404);
+    const { title, position, color } = await c.req.json<{
+      title?: string;
+      position?: number;
+      color?: string;
+    }>();
+    if (!title || !title.trim()) return c.text("Column title is required", 400);
+    const existing = boardColumns(db, boardId);
+    if (existing.some((col) => col.title.toLowerCase() === title.trim().toLowerCase())) {
+      return c.text("Column already exists", 409);
+    }
+    const nextColor = color?.trim() ? color.trim() : paletteColor(title.trim());
+    if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
+    const id = newColumnId(existing);
+    let pos = existing.length;
+    if (position !== undefined && Number.isInteger(position)) {
+      pos = Math.max(0, Math.min(position, existing.length));
+    }
+    const ordered = existing.map((col) => col.id);
+    ordered.splice(pos, 0, id);
+    db.transaction(() => {
+      db.query("INSERT INTO columns (id, board_id, title, position, color) VALUES (?, ?, ?, ?, ?)").run(
+        id,
+        boardId,
+        title.trim(),
+        pos,
+        nextColor,
+      );
+      const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
+      ordered.forEach((cid, i) => setPos.run(i, cid, boardId));
+    })();
+    const col = db
+      .query("SELECT id, title, position, color FROM columns WHERE board_id = ? AND id = ?")
+      .get(boardId, id) as { id: string; title: string; position: number; color: string };
+    return c.json(col, 201);
+  });
+
+  app.patch("/api/boards/:id/columns/:colId", async (c) => {
+    const boardId = Number(c.req.param("id"));
+    const colId = c.req.param("colId");
+    const col = db
+      .query("SELECT * FROM columns WHERE board_id = ? AND id = ?")
+      .get(boardId, colId) as ColumnRow | undefined;
+    if (!col) return c.text("Column not found", 404);
+    const { title, position, color } = await c.req.json<{
+      title?: string;
+      position?: number;
+      color?: string;
+    }>();
+    const nextTitle = title !== undefined ? title.trim() : col.title;
+    if (!nextTitle) return c.text("Column title is required", 400);
+    const nextColor = color?.trim() || col.color;
+    if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
+    if (nextTitle.toLowerCase() !== col.title.toLowerCase()) {
+      const dup = db
+        .query("SELECT id FROM columns WHERE board_id = ? AND title = ? COLLATE NOCASE AND id != ?")
+        .get(boardId, nextTitle, colId);
+      if (dup) return c.text("Column already exists", 409);
+    }
+    db.transaction(() => {
+      db.query("UPDATE columns SET title = ?, color = ? WHERE board_id = ? AND id = ?").run(
+        nextTitle,
+        nextColor,
+        boardId,
+        colId,
+      );
+      if (position !== undefined && Number.isInteger(position)) {
+        const ordered = boardColumns(db, boardId).map((c) => c.id);
+        const from = ordered.indexOf(colId);
+        if (from >= 0) {
+          ordered.splice(from, 1);
+          const to = Math.max(0, Math.min(position, ordered.length));
+          ordered.splice(to, 0, colId);
+          const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
+          ordered.forEach((cid, i) => setPos.run(i, cid, boardId));
+        }
+      }
+    })();
+    const updated = db
+      .query("SELECT id, title, position, color FROM columns WHERE board_id = ? AND id = ?")
+      .get(boardId, colId) as { id: string; title: string; position: number; color: string };
+    return c.json(updated);
+  });
+
+  app.delete("/api/boards/:id/columns/:colId", (c) => {
+    const boardId = Number(c.req.param("id"));
+    const colId = c.req.param("colId");
+    const col = db
+      .query("SELECT * FROM columns WHERE board_id = ? AND id = ?")
+      .get(boardId, colId) as ColumnRow | undefined;
+    if (!col) return c.text("Column not found", 404);
+    if (boardColumns(db, boardId).length <= 1) {
+      return c.text("A board needs at least one column", 409);
+    }
+    const { n } = db
+      .query("SELECT COUNT(*) AS n FROM cards WHERE board_id = ? AND column_id = ?")
+      .get(boardId, colId) as { n: number };
+    if (n > 0) return c.text("Column must be empty before it can be deleted", 409);
+    db.transaction(() => {
+      db.query("DELETE FROM columns WHERE board_id = ? AND id = ?").run(boardId, colId);
+      const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
+      boardColumns(db, boardId).forEach((c, i) => setPos.run(i, c.id, boardId));
+    })();
     return c.json({ ok: true });
   });
 
@@ -215,7 +384,13 @@ export function createApp(
       tagMap.set(l.card_id, arr);
     }
     const cardsOut = cards.map((c) => ({ ...c, tag_ids: tagMap.get(c.id) ?? [] }));
-    cardsOut.sort((a, b) => a.column_id.localeCompare(b.column_id) || a.position - b.position);
+    const columns = boardColumns(db, id);
+    const colOrder = new Map(columns.map((col, i) => [col.id, i]));
+    cardsOut.sort(
+      (a, b) =>
+        (colOrder.get(a.column_id) ?? 0) - (colOrder.get(b.column_id) ?? 0) ||
+        a.position - b.position,
+    );
     const tags = db
       .query(
         `SELECT t.id, t.name, t.color, COUNT(ct.card_id) AS count
@@ -224,7 +399,12 @@ export function createApp(
          GROUP BY t.id ORDER BY t.name COLLATE NOCASE`,
       )
       .all(id);
-    return c.json({ board, columns: COLUMNS, cards: cardsOut, tags });
+    return c.json({
+      board,
+      columns: columns.map(({ id: cid, title, position, color }) => ({ id: cid, title, position, color })),
+      cards: cardsOut,
+      tags,
+    });
   });
 
   app.post("/api/boards/:id/tags", async (c) => {
@@ -279,14 +459,15 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { title, notes = "", column_id = "backlog", tag_ids = [] } = await c.req.json<{
+    const { title, notes = "", column_id, tag_ids = [] } = await c.req.json<{
       title?: string;
       notes?: string;
       column_id?: string;
       tag_ids?: number[];
     }>();
     if (!title || !title.trim()) return c.text("Card title is required", 400);
-    const column = VALID_COLUMNS.has(column_id) ? column_id : "backlog";
+    const columns = boardColumns(db, boardId);
+    const column = columns.some((col) => col.id === column_id) ? column_id! : firstColumnId(db, boardId);
     const tagIds = validateTagIds(db, boardId, tag_ids);
     if (tagIds === null) return c.text("Tag not found", 400);
     if (tagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
@@ -320,14 +501,14 @@ export function createApp(
     const card = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow | undefined;
     if (!card) return c.text("Card not found", 404);
 
-    const { title, notes, column_id, tag_ids } = await c.req.json<{
+    const { title, notes, column_id, tag_ids, position } = await c.req.json<{
       title?: string;
       notes?: string;
       column_id?: string;
       tag_ids?: number[];
+      position?: number;
     }>();
 
-    const nextColumn = VALID_COLUMNS.has(column_id ?? "") ? column_id! : card.column_id;
     const nextTitle = title?.trim() ?? card.title;
     if (!nextTitle) return c.text("Card title is required", 400);
 
@@ -338,26 +519,52 @@ export function createApp(
       if (nextTagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
     }
 
-    if (nextColumn !== card.column_id) {
-      const { max } = db
-        .query(
-          "SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ? AND id != ?",
-        )
-        .get(card.board_id, nextColumn, id) as { max: number };
-      db.query(
-        "UPDATE cards SET column_id = ?, position = ?, title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
-      ).run(nextColumn, max + 1, nextTitle, notes ?? card.notes, id);
-    } else {
-      db.query(
-        "UPDATE cards SET title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
-      ).run(nextTitle, notes ?? card.notes, id);
-    }
+    const columns = boardColumns(db, card.board_id);
+    const targetColumn =
+      column_id !== undefined && columns.some((col) => col.id === column_id)
+        ? column_id
+        : card.column_id;
+    const moving = column_id !== undefined || position !== undefined;
 
-    if (nextTagIds !== null) {
-      db.query("DELETE FROM card_tags WHERE card_id = ?").run(id);
-      const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
-      for (const t of nextTagIds) insertLink.run(id, t);
-    }
+    db.transaction(() => {
+      if (moving) {
+        // `position` is the 0-based index among the *other* cards in the target
+        // column; the card is inserted there and the column is renumbered.
+        const others = db
+          .query(
+            "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? ORDER BY position, id",
+          )
+          .all(card.board_id, targetColumn, id) as { id: number }[];
+        let idx = others.length;
+        if (position !== undefined && Number.isInteger(position)) {
+          idx = Math.max(0, Math.min(position, others.length));
+        }
+        others.splice(idx, 0, { id });
+        const setPos = db.query("UPDATE cards SET position = ? WHERE id = ?");
+        others.forEach((r, i) => setPos.run(i, r.id));
+        if (targetColumn !== card.column_id) {
+          const oldOthers = db
+            .query(
+              "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? ORDER BY position, id",
+            )
+            .all(card.board_id, card.column_id, id) as { id: number }[];
+          oldOthers.forEach((r, i) => setPos.run(i, r.id));
+        }
+        db.query(
+          "UPDATE cards SET column_id = ?, title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
+        ).run(targetColumn, nextTitle, notes ?? card.notes, id);
+      } else {
+        db.query(
+          "UPDATE cards SET title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
+        ).run(nextTitle, notes ?? card.notes, id);
+      }
+
+      if (nextTagIds !== null) {
+        db.query("DELETE FROM card_tags WHERE card_id = ?").run(id);
+        const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
+        for (const t of nextTagIds) insertLink.run(id, t);
+      }
+    })();
 
     const tagRows = db
       .query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id")
@@ -379,7 +586,8 @@ export function createApp(
 
     const titles = (tasks ?? []).map((t) => String(t).trim()).filter(Boolean);
     if (titles.length === 0) return c.text("At least one task is required", 400);
-    const column = VALID_COLUMNS.has(column_id ?? "") ? column_id! : epic.column_id;
+    const columns = boardColumns(db, epic.board_id);
+    const column = columns.some((col) => col.id === column_id) ? column_id! : epic.column_id;
 
     const result = db.transaction(() => {
       const epicTags = db

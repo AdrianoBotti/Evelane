@@ -1,5 +1,3 @@
-type ColumnId = "backlog" | "todo" | "doing" | "done";
-
 interface Board {
   id: number;
   name: string;
@@ -7,15 +5,16 @@ interface Board {
 interface Card {
   id: number;
   board_id: number;
-  column_id: ColumnId;
+  column_id: string;
   position: number;
   title: string;
   notes: string;
   tag_ids: number[];
 }
 interface Column {
-  id: ColumnId;
+  id: string;
   title: string;
+  color: string;
 }
 interface Tag {
   id: number;
@@ -29,13 +28,6 @@ interface BoardData {
   cards: Card[];
   tags: Tag[];
 }
-
-const COLUMNS: Column[] = [
-  { id: "backlog", title: "Backlog" },
-  { id: "todo", title: "To Do" },
-  { id: "doing", title: "In Progress" },
-  { id: "done", title: "Done" },
-];
 
 const TAG_PALETTE = [
   "#5b8def",
@@ -53,11 +45,24 @@ let current: BoardData | null = null;
 const filterWith = new Set<number>();
 const filterWithout = new Set<number>();
 let draggingId: number | null = null;
+let draggingEl: HTMLElement | null = null;
+
+const COLUMN_PALETTE = [
+  "#8b93a7",
+  "#5b8def",
+  "#e0a75c",
+  "#5cc48a",
+  "#b07ce0",
+  "#e07cc8",
+  "#e05c5c",
+  "#4fc3c0",
+  "#c0a35c",
+];
 
 interface ModalState {
   mode: "edit" | "create";
   cardId: number | null;
-  column: ColumnId | null;
+  column: string | null;
   tagIds: number[];
   newTagColor: string;
 }
@@ -66,6 +71,9 @@ let splitCard: Card | null = null;
 let dialogResolve: ((v: boolean) => void) | null = null;
 let editTag: Tag | null = null;
 let editTagColor = "";
+let editColumn: Column | null = null;
+let editColumnColor = "";
+let creatingColumn = false;
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
@@ -196,9 +204,10 @@ function renderBoard() {
     <div class="tag-strip">
       <button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>
       ${tags.map(tagChip).join("")}
+      <button class="add-column" data-add-column title="Add column">+ Column</button>
     </div>
     <div class="columns">
-      ${COLUMNS.map((col) => renderColumn(col, visible)).join("")}
+      ${current.columns.map((col) => renderColumn(col, visible)).join("")}
     </div>
   `;
 
@@ -235,31 +244,50 @@ function renderBoard() {
     renderBoard();
   });
 
-  for (const col of COLUMNS) {
+  for (const col of current.columns) {
     const zone = document.querySelector<HTMLElement>(`[data-dropzone="${col.id}"]`)!;
-    zone.addEventListener("dragover", (e) => e.preventDefault());
+    zone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (draggingId === null) return;
+      const idx = dropIndex(zone, e.clientY, draggingId);
+      moveGhost(zone, idx);
+    });
     zone.addEventListener("drop", (e) => {
       e.preventDefault();
       if (draggingId === null) return;
       const card = cards.find((c) => c.id === draggingId);
-      draggingId = null;
-      if (!card || card.column_id === col.id) return;
-      void moveCard(card, col.id);
+      const idx = dropIndex(zone, e.clientY, draggingId);
+      const sameSpot = !!card && card.column_id === col.id && idx === ghostIndexInZone(zone);
+      endDrag();
+      if (!card) return;
+      if (sameSpot) return;
+      void moveCard(card, col.id, idx);
     });
     const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${col.id}"]`)!;
     addBtn.addEventListener("click", () => openModal({ column: col.id }));
+    const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${col.id}"]`)!;
+    titleEl.addEventListener("click", () => openEditColumn(col));
+    const delBtn = document.querySelector<HTMLButtonElement>(`[data-col-delete="${col.id}"]`);
+    delBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void deleteColumn(col);
+    });
   }
+  const addColumnBtn = document.querySelector<HTMLButtonElement>("[data-add-column]");
+  addColumnBtn?.addEventListener("click", () => openCreateColumn());
 
   for (const card of visible) {
     const elCard = document.querySelector<HTMLElement>(`[data-card="${card.id}"]`)!;
     elCard.addEventListener("dragstart", (e) => {
       draggingId = card.id;
+      draggingEl = elCard;
       e.dataTransfer!.effectAllowed = "move";
-      elCard.classList.add("dragging");
+      elCard.classList.add("ghost");
     });
     elCard.addEventListener("dragend", () => {
-      draggingId = null;
-      elCard.classList.remove("dragging");
+      const cancelled = draggingId !== null;
+      endDrag();
+      if (cancelled && current) void loadBoard(current.board.id);
     });
     elCard.addEventListener("click", () => openModal({ card }));
     const del = elCard.querySelector<HTMLButtonElement>("[data-delete]")!;
@@ -297,10 +325,13 @@ function tagChip(tag: Tag): string {
 function renderColumn(col: Column, cards: Card[]): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
   return `
-    <div class="column" data-col="${col.id}">
+    <div class="column" data-col="${col.id}" style="--col-color:${safeColor(col.color)}">
       <div class="column-header">
-        <h3>${esc(col.title)} <span class="count">${inColumn.length}</span></h3>
-        <button class="add-card" data-add="${col.id}" title="Add card">+</button>
+        <h3 data-col-title="${col.id}" title="Rename column">${esc(col.title)} <span class="count">${inColumn.length}</span></h3>
+        <div class="column-actions">
+          <button class="add-card" data-add="${col.id}" title="Add card">+</button>
+          <button class="column-delete" data-col-delete="${col.id}" title="Delete column">×</button>
+        </div>
       </div>
       <div class="dropzone" data-dropzone="${col.id}">
         ${inColumn.map(renderCard).join("")}
@@ -369,13 +400,149 @@ function editBoardTitle(board: Board) {
   input.select();
 }
 
-async function moveCard(card: Card, columnId: ColumnId) {
+async function moveCard(card: Card, columnId: string, position?: number) {
   await api(`/api/cards/${card.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ column_id: columnId }),
+    body: JSON.stringify(
+      position === undefined ? { column_id: columnId } : { column_id: columnId, position },
+    ),
   });
   await loadBoard(card.board_id);
+}
+
+// Fraction of a card's height the pointer must enter — from the top edge when
+// dragging down, or the bottom edge when dragging up — before the projected
+// card swaps past it. Lower = the flip triggers with less drag movement.
+const FLIP_THRESHOLD = 0.3;
+
+function dropIndex(zone: HTMLElement, clientY: number, excludeId: number): number {
+  const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")].filter(
+    (el) => Number(el.dataset.card) !== excludeId,
+  );
+  const rects = els.map((el) => el.getBoundingClientRect());
+  const n = els.length;
+  if (n === 0) return 0;
+  let cur = ghostIndexInZone(zone);
+  if (cur < 0) cur = 0;
+  // Swap down past the cards below once the pointer enters their top band.
+  while (cur < n && clientY > rects[cur].top + rects[cur].height * FLIP_THRESHOLD) cur++;
+  // Swap up past the cards above once the pointer enters their bottom band.
+  while (cur > 0) {
+    const r = rects[cur - 1];
+    if (clientY > r.bottom - r.height * FLIP_THRESHOLD && clientY < r.bottom) cur--;
+    else break;
+  }
+  return cur;
+}
+
+function moveGhost(zone: HTMLElement, idx: number) {
+  if (!draggingEl) return;
+  const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")].filter(
+    (el) => Number(el.dataset.card) !== draggingId,
+  );
+  const anchor = els[idx] ?? null;
+  if (anchor) zone.insertBefore(draggingEl, anchor);
+  else zone.appendChild(draggingEl);
+}
+
+function ghostIndexInZone(zone: HTMLElement): number {
+  if (!draggingEl) return -1;
+  const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")];
+  return els.indexOf(draggingEl);
+}
+
+function endDrag() {
+  draggingEl?.classList.remove("ghost");
+  draggingEl = null;
+  draggingId = null;
+}
+
+function openCreateColumn() {
+  creatingColumn = true;
+  editColumn = null;
+  editColumnColor = COLUMN_PALETTE[0];
+  $<HTMLInputElement>("#column-name").value = "";
+  $("#column-modal-heading").textContent = "New column";
+  renderColumnPalette();
+  show($("#column-modal"));
+  $<HTMLInputElement>("#column-name").focus();
+}
+
+function openEditColumn(col: Column) {
+  creatingColumn = false;
+  editColumn = col;
+  editColumnColor = col.color;
+  $<HTMLInputElement>("#column-name").value = col.title;
+  $("#column-modal-heading").textContent = "Edit column";
+  renderColumnPalette();
+  show($("#column-modal"));
+  $<HTMLInputElement>("#column-name").focus();
+}
+
+function renderColumnPalette() {
+  const box = $("#column-palette");
+  box.innerHTML = "";
+  for (const color of COLUMN_PALETTE) {
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "swatch" + (editColumnColor === color ? " selected" : "");
+    sw.style.background = color;
+    sw.addEventListener("click", () => {
+      editColumnColor = color;
+      renderColumnPalette();
+    });
+    box.appendChild(sw);
+  }
+}
+
+function closeColumnModal() {
+  editColumn = null;
+  creatingColumn = false;
+  hide($("#column-modal"));
+}
+
+async function saveColumnModal() {
+  if (!current) return;
+  const title = $<HTMLInputElement>("#column-name").value.trim();
+  if (!title) return;
+  let r: Response;
+  if (creatingColumn) {
+    r = await fetch(`/api/boards/${current.board.id}/columns`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, color: editColumnColor }),
+    });
+  } else if (editColumn) {
+    r = await fetch(`/api/boards/${current.board.id}/columns/${editColumn.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, color: editColumnColor }),
+    });
+  } else {
+    return;
+  }
+  if (r.status === 409) {
+    await alertDialog(`Column "${title}" already exists on this board.`);
+    return;
+  }
+  if (!r.ok) throw new Error(await r.text());
+  await loadBoard(current.board.id);
+  closeColumnModal();
+}
+
+async function deleteColumn(col: Column) {
+  if (!current) return;
+  if (!(await confirmDialog(`Delete column "${col.title}"? It must be empty.`))) return;
+  const r = await fetch(`/api/boards/${current.board.id}/columns/${col.id}`, {
+    method: "DELETE",
+  });
+  if (r.status === 409) {
+    await alertDialog(await r.text());
+    return;
+  }
+  if (!r.ok) throw new Error(await r.text());
+  await loadBoard(current.board.id);
 }
 
 async function deleteCard(card: Card) {
@@ -442,7 +609,7 @@ async function saveEditTag() {
   closeEditTag();
 }
 
-function openModal(state: { card: Card } | { column: ColumnId }) {
+function openModal(state: { card: Card } | { column: string }) {
   const isEdit = "card" in state;
   modalState = {
     mode: isEdit ? "edit" : "create",
@@ -589,7 +756,7 @@ function openSplit(card: Card) {
     .filter((n): n is string => Boolean(n));
   $("#split-tag-name").textContent = tagNames.length > 0 ? tagNames.join(", ") : card.title;
   const sel = $<HTMLSelectElement>("#split-column");
-  sel.innerHTML = COLUMNS.map(
+  sel.innerHTML = (current?.columns ?? []).map(
     (c) =>
       `<option value="${c.id}"${c.id === card.column_id ? " selected" : ""}>${esc(c.title)}</option>`,
   ).join("");
@@ -726,11 +893,17 @@ function wire() {
   $("#tag-modal-save").addEventListener("click", () => void saveEditTag());
   $("#tag-modal-cancel").addEventListener("click", closeEditTag);
 
+  $("#column-modal-save").addEventListener("click", () => void saveColumnModal());
+  $("#column-modal-cancel").addEventListener("click", closeColumnModal);
+
   $("#split-modal").addEventListener("click", (e) => {
     if (e.target === $("#split-modal")) closeSplit();
   });
   $("#tag-modal").addEventListener("click", (e) => {
     if (e.target === $("#tag-modal")) closeEditTag();
+  });
+  $("#column-modal").addEventListener("click", (e) => {
+    if (e.target === $("#column-modal")) closeColumnModal();
   });
   $("#dialog").addEventListener("click", (e) => {
     if (e.target === $("#dialog")) closeDialog(false);
@@ -742,6 +915,7 @@ function wire() {
     else if (splitCard) closeSplit();
     else if (modalState) closeModal();
     else if (editTag) closeEditTag();
+    else if (editColumn || creatingColumn) closeColumnModal();
   });
 }
 
