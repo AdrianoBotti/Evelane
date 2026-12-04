@@ -8,7 +8,7 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 - `bun run check` — typecheck and tests; must pass before reporting work as done
 - `bun test` — tests only
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
-- `bun run install-skill` — symlink `skills/` into local agent tools' skill folders
+- `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
 
 ## Running server
@@ -28,6 +28,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/SKILL.md` — the agent skill: how to use the board over HTTP
+- `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them
 
 ## Invariants
 
@@ -39,7 +40,11 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 ## Provider neutrality
 
-This repo works with any agent tool and model. Instructions live in this file, not in tool-specific files (no `CLAUDE.md`, `.cursorrules`, etc.). Shared agent assets such as skills live in `skills/` as plain `SKILL.md` folders and must not depend on one tool.
+This repo works with any agent tool and model. Instructions live in this file, not in tool-specific files (no `CLAUDE.md`, `.cursorrules`, etc.). Shared agent assets live in `skills/` (plain `SKILL.md` folders) and `agents/` (neutral subagent definitions) and must not depend on one tool. Tool-specific formats are generated at install time, outside the repo.
+
+## Review
+
+Call the `reviewer` subagent **only when the user asks for a review**, never on your own initiative. When asked: make sure `bun run check` passes, then hand off the intent of the change, the files touched, known risks, and the round number ("round 1 of 2"). Fix findings or reject them with a reason. After round 2, report anything unresolved to the user.
 
 ## Board tracking
 
