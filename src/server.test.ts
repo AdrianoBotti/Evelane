@@ -1205,6 +1205,8 @@ interface CardEvent {
   created_at: string;
   edited_at: string | null;
   edited_by: string | null;
+  on_behalf_of: string | null;
+  edited_on_behalf_of: string | null;
 }
 
 async function events(app: Fresh["app"], cardId: number, all = true): Promise<CardEvent[]> {
@@ -1459,6 +1461,113 @@ describe("card log", () => {
     expect((await req(app, "POST", "/api/cards/1/events", { text: "now logged" })).status).toBe(201);
     await req(app, "PATCH", "/api/cards/1", { title: "Renamed" });
     expect((await events(app, 1)).map((e) => e.kind)).toEqual(["note", "title"]);
+    db.close();
+    unlinkSync(file);
+  });
+
+  function behalfReq(app: Fresh["app"], method: string, path: string, body?: unknown, client?: string) {
+    const headers: Record<string, string> = { "Content-Type": "application/json", "X-Evelane-On-Behalf": "user" };
+    if (client) headers["X-Evelane-Client"] = client;
+    return app.request(path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+  }
+
+  test("an agent acting on the user's instruction is logged as Agent, for You", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A", column_id: "todo" });
+    expect((await behalfReq(app, "PATCH", `/api/cards/${card.id}`, { column_id: "done" })).status).toBe(200);
+    const r = await behalfReq(app, "POST", `/api/cards/${card.id}/events`, { text: "approved" });
+    expect(r.status).toBe(201);
+    const log = await events(app, card.id);
+    expect(log.map((e) => [e.kind, e.author, e.on_behalf_of])).toEqual([
+      ["created", "Agent", null],
+      ["moved", "Agent", "You"],
+      ["note", "Agent", "You"],
+    ]);
+  });
+
+  test("the on-behalf header is case-insensitive and applies to every logged change", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await app.request(`/api/boards/${b.id}/cards`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Evelane-On-Behalf": " User " },
+      body: JSON.stringify({ title: "Epic" }),
+    });
+    const epic = (await r.json()) as Card;
+    await behalfReq(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["T"], delete_epic: false });
+    const data = await (await req(app, "GET", `/api/boards/${b.id}`)).json();
+    const task = data.cards.find((c: Card) => c.title === "T");
+    expect((await events(app, epic.id))[0].on_behalf_of).toBe("You");
+    expect((await events(app, task.id)).map((e) => e.on_behalf_of)).toEqual(["You"]);
+  });
+
+  test("the web UI's own changes ignore the on-behalf header", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    await behalfReq(app, "PATCH", `/api/cards/${card.id}`, { title: "B" }, "web");
+    const last = (await events(app, card.id)).at(-1)!;
+    expect([last.author, last.on_behalf_of]).toEqual(["You", null]);
+  });
+
+  test("rejects an unknown on-behalf value without changing anything", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const r = await app.request(`/api/cards/${card.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-Evelane-On-Behalf": "admin" },
+      body: JSON.stringify({ title: "B" }),
+    });
+    expect(r.status).toBe(400);
+    expect(await r.text()).toContain("X-Evelane-On-Behalf");
+    const empty = await app.request(`/api/cards/${card.id}/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Evelane-On-Behalf": "" },
+      body: JSON.stringify({ text: "x" }),
+    });
+    expect(empty.status).toBe(400);
+    const read = await app.request(`/api/boards/${b.id}`, { headers: { "X-Evelane-On-Behalf": "you" } });
+    expect(read.status).toBe(400);
+    const data = await (await req(app, "GET", `/api/boards/${b.id}`)).json();
+    expect(data.cards[0].title).toBe("A");
+    expect((await events(app, card.id)).length).toBe(1);
+  });
+
+  test("an edit on the user's behalf is marked as such; the entry keeps its own author", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const note = (await (await webReq(app, "POST", `/api/cards/${card.id}/events`, { text: "x" })).json()) as CardEvent;
+    const r = await behalfReq(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: "y" });
+    const edited = (await r.json()) as CardEvent;
+    expect([edited.author, edited.on_behalf_of]).toEqual(["You", null]);
+    expect([edited.edited_by, edited.edited_on_behalf_of]).toEqual(["Agent", "You"]);
+    const again = (await (
+      await req(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: "z" })
+    ).json()) as CardEvent;
+    expect([again.edited_by, again.edited_on_behalf_of]).toEqual(["Agent", null]);
+  });
+
+  test("adds the on-behalf columns to a log created before them", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const old = createDb(file);
+    old.exec("ALTER TABLE card_events DROP COLUMN on_behalf_of");
+    old.exec("ALTER TABLE card_events DROP COLUMN edited_on_behalf_of");
+    old.exec("INSERT INTO boards (name) VALUES ('Old')");
+    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Card')");
+    old.exec("INSERT INTO card_events (card_id, kind, text, author) VALUES (1, 'note', 'old', 'Agent')");
+    old.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const [entry] = await events(app, 1);
+    expect([entry.on_behalf_of, entry.edited_on_behalf_of]).toEqual([null, null]);
+    const r = await behalfReq(app, "PATCH", `/api/cards/1/events/${entry.id}`, { text: "new" });
+    expect(((await r.json()) as CardEvent).edited_on_behalf_of).toBe("You");
+    await behalfReq(app, "PATCH", "/api/cards/1", { title: "Renamed" });
+    expect((await events(app, 1)).at(-1)!.on_behalf_of).toBe("You");
     db.close();
     unlinkSync(file);
   });

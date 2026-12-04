@@ -609,6 +609,23 @@ test.describe("card log", () => {
     await expect(entries(page)).toHaveCount(1);
   });
 
+  test("changes an agent made on the user's instruction show as Agent, for You", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const behalf = { "X-Evelane-On-Behalf": "user" };
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { column_id: "done" }, headers: behalf });
+    const note = await (
+      await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "approved" } })
+    ).json();
+    await request.patch(`/api/cards/${f.cards.A}/events/${note.id}`, { data: { text: "approved!" }, headers: behalf });
+    await open(page, f.boardId);
+    await card(page, "done", "A").click();
+    await expect(entries(page).locator(".log-author")).toHaveText("Agent");
+    await expect(entries(page).locator(".log-edited")).toContainText("Edited by Agent, for You");
+    await page.check("#log-details");
+    await expect(page.locator('#log-list .log-entry[data-kind="moved"] .log-author')).toHaveText("Agent, for You");
+    await expect(page.locator('#log-list .log-entry[data-kind="created"] .log-author')).toHaveText("Agent");
+  });
+
   test("deletes a manual entry", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
     await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "gone soon" } });

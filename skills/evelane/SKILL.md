@@ -48,12 +48,22 @@ Cards
 - `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
 
 Card log (oldest first; not included in the board response)
-- `GET /api/cards/:id/events` — the card's manual entries; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, created_at, edited_at, edited_by}`; `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags` or `split`; `created_at` and `edited_at` are UTC ISO 8601; `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited
+- `GET /api/cards/:id/events` — the card's manual entries; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of}`; `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags` or `split`; `created_at` and `edited_at` are UTC ISO 8601; `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf (see below), else null
 - `POST /api/cards/:id/events` — add a manual entry `{text}` (plain text) → the entry, 201
 - `PATCH /api/cards/:id/events/:eventId` — edit a manual entry's text `{text}`; the entry keeps its author and `created_at` and gets `edited_at` and `edited_by` (unchanged text is not an edit); automatic events cannot be edited (409)
 - `DELETE /api/cards/:id/events/:eventId` — delete a manual entry; automatic events are permanent (409)
 
 The server records automatic events itself: card created, moved to another column, title edited, notes edited (never the text itself), tags changed, created by a split. Reordering within a column is not logged. Deleting a card deletes its log. `author` is set by the server, never by the request: `You` for the web UI, `Agent` for any other client (including you).
+
+### Acting on the user's instruction
+
+When a change is the user's decision and you only carry it out (the user approves and you move the card to the done column, the user tells you to add a log entry or retag a card), send the header `X-Evelane-On-Behalf: user` with that request. The log then shows the change as `Agent, for You` (`on_behalf_of: "You"`), so it can be told apart from your own decisions. Don't send it for changes you decide yourself (moving a card to in-progress when you start work, your own progress notes). The header works on every request that writes to the log; any other value, empty included, is rejected (400) on every `/api` request, reads too.
+
+```sh
+curl -s -X PATCH http://localhost:4747/api/cards/<card-id> \
+  -H 'Content-Type: application/json' -H 'X-Evelane-On-Behalf: user' \
+  -d '{"column_id":"<done-column-id>"}'
+```
 
 Tags (per board, at most 4 per card)
 - `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
@@ -65,7 +75,7 @@ Tags (per board, at most 4 per card)
 A convention that works well for agent-driven development. The project's instructions decide what applies; follow them where they differ.
 
 1. Starting a task: move its card to the board's in-progress column, and leave it there until the user approves the work.
-2. Never move a card to the done column on your own judgment. When the user approves, in any words, move the approved cards there yourself in the same turn, without asking again.
+2. Never move a card to the done column on your own judgment. When the user approves, in any words, move the approved cards there yourself in the same turn, without asking again, with the `X-Evelane-On-Behalf: user` header.
 3. A feedback round reuses the existing card instead of creating a new one.
 4. A genuinely new task gets a new card, tagged however fits (area, phase).
 5. Large tasks: create an epic card, then split it into tasks.

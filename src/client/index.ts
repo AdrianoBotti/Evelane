@@ -28,9 +28,16 @@ interface CardEvent {
   kind: string;
   text: string;
   author: "You" | "Agent";
+  on_behalf_of: "You" | null; // an agent acting on the user's instruction
   created_at: string;
   edited_at: string | null;
   edited_by: "You" | "Agent" | null; // null for edits made before it was recorded
+  edited_on_behalf_of: "You" | null;
+}
+
+// "Agent, for You" when an agent acted on the user's instruction.
+function actorLabel(author: string, onBehalfOf: string | null): string {
+  return onBehalfOf ? `${author}, for ${onBehalfOf}` : author;
 }
 interface BoardData {
   board: Board;
@@ -1153,13 +1160,13 @@ function renderLog() {
     item.dataset.kind = ev.kind;
     item.innerHTML = `
       <div class="log-meta">
-        <span class="log-author">${esc(ev.author)}</span>
+        <span class="log-author">${esc(actorLabel(ev.author, ev.on_behalf_of))}</span>
         <time datetime="${esc(ev.created_at)}">${esc(formatTime(ev.created_at))}</time>
       </div>
       <div class="log-text"></div>
       ${
         ev.edited_at
-          ? `<div class="log-edited">Edited${ev.edited_by ? ` by ${esc(ev.edited_by)}` : ""} · <time datetime="${esc(ev.edited_at)}">${esc(formatTime(ev.edited_at))}</time></div>`
+          ? `<div class="log-edited">Edited${ev.edited_by ? ` by ${esc(actorLabel(ev.edited_by, ev.edited_on_behalf_of))}` : ""} · <time datetime="${esc(ev.edited_at)}">${esc(formatTime(ev.edited_at))}</time></div>`
           : ""
       }`;
     item.querySelector(".log-text")!.textContent = ev.text;

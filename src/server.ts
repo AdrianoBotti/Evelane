@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { serveStatic } from "hono/bun";
 import { Database } from "bun:sqlite";
 import { appendFileSync } from "node:fs";
@@ -40,25 +40,49 @@ interface EventRow {
   kind: EventKind;
   text: string;
   author: Author;
+  // "You" when an agent made the change on the user's instruction, else null.
+  on_behalf_of: "You" | null;
   created_at: string;
   // When and by whom a manual entry's text was last changed; null if never edited.
   edited_at: string | null;
   edited_by: Author | null;
+  edited_on_behalf_of: "You" | null;
 }
 
-const EVENT_COLUMNS = "id, card_id, kind, text, author, created_at, edited_at, edited_by";
+const EVENT_COLUMNS =
+  "id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of";
 const NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
 // The web UI identifies itself with this header; any other client is an agent.
 export const CLIENT_HEADER = "X-Evelane-Client";
-function authorOf(header: string | undefined): Author {
-  return header?.trim().toLowerCase() === "web" ? "You" : "Agent";
+// An agent sends `X-Evelane-On-Behalf: user` when the user told it to make
+// the change (e.g. "approved, move it to Done"). The server still decides the
+// author, so an agent can't pose as You; the web UI's own changes ignore it.
+export const ON_BEHALF_HEADER = "X-Evelane-On-Behalf";
+
+interface Actor {
+  author: Author;
+  onBehalfOf: "You" | null;
 }
 
-function addEvent(db: Database, cardId: number, kind: EventKind, text: string, author: Author): EventRow {
+function isOnBehalfOfUser(header: string | undefined): boolean {
+  return header?.trim().toLowerCase() === "user";
+}
+
+function badOnBehalf(header: string | undefined): boolean {
+  return header !== undefined && !isOnBehalfOfUser(header);
+}
+
+function actorOf(c: Context): Actor {
+  const author: Author = c.req.header(CLIENT_HEADER)?.trim().toLowerCase() === "web" ? "You" : "Agent";
+  const forUser = author === "Agent" && isOnBehalfOfUser(c.req.header(ON_BEHALF_HEADER));
+  return { author, onBehalfOf: forUser ? "You" : null };
+}
+
+function addEvent(db: Database, cardId: number, kind: EventKind, text: string, actor: Actor): EventRow {
   const info = db
-    .query("INSERT INTO card_events (card_id, kind, text, author) VALUES (?, ?, ?, ?)")
-    .run(cardId, kind, text, author);
+    .query("INSERT INTO card_events (card_id, kind, text, author, on_behalf_of) VALUES (?, ?, ?, ?, ?)")
+    .run(cardId, kind, text, actor.author, actor.onBehalfOf);
   return db
     .query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ?`)
     .get(Number(info.lastInsertRowid)) as EventRow;
@@ -217,9 +241,11 @@ export function createDb(path: string): Database {
       kind TEXT NOT NULL,
       text TEXT NOT NULL,
       author TEXT NOT NULL CHECK (author IN ('You', 'Agent')),
+      on_behalf_of TEXT CHECK (on_behalf_of IN ('You')),
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
       edited_at TEXT,
-      edited_by TEXT CHECK (edited_by IN ('You', 'Agent'))
+      edited_by TEXT CHECK (edited_by IN ('You', 'Agent')),
+      edited_on_behalf_of TEXT CHECK (edited_on_behalf_of IN ('You'))
     );
     CREATE INDEX IF NOT EXISTS card_events_card ON card_events(card_id, id);
   `);
@@ -236,6 +262,14 @@ export function createDb(path: string): Database {
   }
   if (!eventCols.some((c) => c.name === "edited_by")) {
     db.exec("ALTER TABLE card_events ADD COLUMN edited_by TEXT CHECK (edited_by IN ('You', 'Agent'))");
+  }
+  if (!eventCols.some((c) => c.name === "on_behalf_of")) {
+    db.exec("ALTER TABLE card_events ADD COLUMN on_behalf_of TEXT CHECK (on_behalf_of IN ('You'))");
+  }
+  if (!eventCols.some((c) => c.name === "edited_on_behalf_of")) {
+    db.exec(
+      "ALTER TABLE card_events ADD COLUMN edited_on_behalf_of TEXT CHECK (edited_on_behalf_of IN ('You'))",
+    );
   }
 
   // Backfill the default columns for boards created before columns existed.
@@ -302,6 +336,13 @@ export function createApp(
     await next();
     const ms = Math.round(performance.now() - start);
     log("http", `${c.req.method} ${c.req.path} ${c.res.status} ${ms}ms`);
+  });
+
+  app.use("/api/*", async (c, next) => {
+    if (badOnBehalf(c.req.header(ON_BEHALF_HEADER))) {
+      return c.text(`${ON_BEHALF_HEADER} must be "user"`, 400);
+    }
+    await next();
   });
 
   app.get("/api/boards", (c) => {
@@ -593,7 +634,7 @@ export function createApp(
     const tagIds = validateTagIds(db, boardId, tag_ids);
     if (tagIds === null) return c.text("Tag not found", 400);
     if (tagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
-    const author = authorOf(c.req.header(CLIENT_HEADER));
+    const actor = actorOf(c);
     const { max } = db
       .query("SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ?")
       .get(boardId, column) as { max: number };
@@ -606,7 +647,7 @@ export function createApp(
       const id = Number(info.lastInsertRowid);
       const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
       for (const t of tagIds) insertLink.run(id, t);
-      addEvent(db, id, "created", `Created in ${columnTitle(db, boardId, column)}`, author);
+      addEvent(db, id, "created", `Created in ${columnTitle(db, boardId, column)}`, actor);
       return id;
     })();
     return c.json(
@@ -652,7 +693,7 @@ export function createApp(
         ? column_id
         : card.column_id;
     const moving = column_id !== undefined || position !== undefined;
-    const author = authorOf(c.req.header(CLIENT_HEADER));
+    const actor = actorOf(c);
     const nextNotes = notes ?? card.notes;
     const oldTagIds = (
       db.query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id").all(id) as {
@@ -704,17 +745,17 @@ export function createApp(
       if (targetColumn !== card.column_id) {
         const from = columnTitle(db, card.board_id, card.column_id);
         const to = columnTitle(db, card.board_id, targetColumn);
-        addEvent(db, id, "moved", `Moved from ${from} to ${to}`, author);
+        addEvent(db, id, "moved", `Moved from ${from} to ${to}`, actor);
       }
-      if (nextTitle !== card.title) addEvent(db, id, "title", "Title edited", author);
-      if (nextNotes !== card.notes) addEvent(db, id, "notes", "Notes edited", author);
+      if (nextTitle !== card.title) addEvent(db, id, "title", "Title edited", actor);
+      if (nextNotes !== card.notes) addEvent(db, id, "notes", "Notes edited", actor);
       if (nextTagIds !== null) {
         const added = nextTagIds.filter((t) => !oldTagIds.includes(t));
         const removed = oldTagIds.filter((t) => !nextTagIds!.includes(t));
         const parts: string[] = [];
         if (added.length > 0) parts.push(`added ${tagNames(db, added).join(", ")}`);
         if (removed.length > 0) parts.push(`removed ${tagNames(db, removed).join(", ")}`);
-        if (parts.length > 0) addEvent(db, id, "tags", `Tags changed: ${parts.join("; ")}`, author);
+        if (parts.length > 0) addEvent(db, id, "tags", `Tags changed: ${parts.join("; ")}`, actor);
       }
     })();
 
@@ -740,7 +781,7 @@ export function createApp(
     if (titles.length === 0) return c.text("At least one task is required", 400);
     const columns = boardColumns(db, epic.board_id);
     const column = columns.some((col) => col.id === column_id) ? column_id! : epic.column_id;
-    const author = authorOf(c.req.header(CLIENT_HEADER));
+    const actor = actorOf(c);
 
     const result = db.transaction(() => {
       const epicTags = db
@@ -774,7 +815,7 @@ export function createApp(
         const info = insert.run(epic.board_id, column, max + i + 1, t);
         const cid = Number(info.lastInsertRowid);
         for (const tagId of tagIds) insertLink.run(cid, tagId);
-        addEvent(db, cid, "split", `Created by split from #${epic.id} (${epic.title})`, author);
+        addEvent(db, cid, "split", `Created by split from #${epic.id} (${epic.title})`, actor);
         return { id: cid, title: t };
       });
 
@@ -808,7 +849,7 @@ export function createApp(
     if (!card) return c.text("Card not found", 404);
     const { text } = await c.req.json<{ text?: unknown }>();
     if (typeof text !== "string" || !text.trim()) return c.text("Entry text is required", 400);
-    const event = addEvent(db, id, "note", text.trim(), authorOf(c.req.header(CLIENT_HEADER)));
+    const event = addEvent(db, id, "note", text.trim(), actorOf(c));
     return c.json(event, 201);
   });
 
@@ -825,11 +866,10 @@ export function createApp(
     const { text } = await c.req.json<{ text?: unknown }>();
     if (typeof text !== "string" || !text.trim()) return c.text("Entry text is required", 400);
     if (text.trim() === event.text) return c.json(event);
-    db.query(`UPDATE card_events SET text = ?, edited_at = ${NOW_ISO}, edited_by = ? WHERE id = ?`).run(
-      text.trim(),
-      authorOf(c.req.header(CLIENT_HEADER)),
-      eventId,
-    );
+    const editor = actorOf(c);
+    db.query(
+      `UPDATE card_events SET text = ?, edited_at = ${NOW_ISO}, edited_by = ?, edited_on_behalf_of = ? WHERE id = ?`,
+    ).run(text.trim(), editor.author, editor.onBehalfOf, eventId);
     return c.json(db.query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ?`).get(eventId));
   });
 
