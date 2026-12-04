@@ -46,6 +46,8 @@ const filterWith = new Set<number>();
 const filterWithout = new Set<number>();
 let draggingId: number | null = null;
 let draggingEl: HTMLElement | null = null;
+let draggingColId: string | null = null;
+let draggingColEl: HTMLElement | null = null;
 
 const COLUMN_PALETTE = [
   "#8b93a7",
@@ -257,11 +259,16 @@ function renderBoard() {
       if (draggingId === null) return;
       const card = cards.find((c) => c.id === draggingId);
       const idx = dropIndex(zone, e.clientY, draggingId);
-      const sameSpot = !!card && card.column_id === col.id && idx === ghostIndexInZone(zone);
+      const position = card ? columnPosition(zone, idx, card.id, col.id) : undefined;
       endDrag();
       if (!card) return;
-      if (sameSpot) return;
-      void moveCard(card, col.id, idx);
+      // Compare with where the card was before the drag, not with the ghost:
+      // dragover has already moved the ghost to the drop index.
+      const original = cards.filter((c) => c.column_id === col.id).findIndex((c) => c.id === card.id);
+      // Same column with no visible neighbors (filter hides the rest): nothing
+      // to position against, so leave the card where it is.
+      if (card.column_id === col.id && (position === undefined || position === original)) return;
+      void moveCard(card, col.id, position);
     });
     const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${col.id}"]`)!;
     addBtn.addEventListener("click", () => openModal({ column: col.id }));
@@ -275,6 +282,7 @@ function renderBoard() {
   }
   const addColumnBtn = document.querySelector<HTMLButtonElement>("[data-add-column]");
   addColumnBtn?.addEventListener("click", () => openCreateColumn());
+  wireColumnDrag();
 
   for (const card of visible) {
     const elCard = document.querySelector<HTMLElement>(`[data-card="${card.id}"]`)!;
@@ -326,7 +334,7 @@ function renderColumn(col: Column, cards: Card[]): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
   return `
     <div class="column" data-col="${col.id}" style="--col-color:${safeColor(col.color)}">
-      <div class="column-header">
+      <div class="column-header" draggable="true" data-col-drag="${col.id}" title="Drag to move column">
         <h3 data-col-title="${col.id}" title="Rename column">${esc(col.title)} <span class="count">${inColumn.length}</span></h3>
         <div class="column-actions">
           <button class="add-card" data-add="${col.id}" title="Add card">+</button>
@@ -363,8 +371,29 @@ async function refreshBoards() {
   boards = await api<Board[]>("/api/boards");
 }
 
+// UI preferences kept across reloads.
+const PREF_BOARD = "evelane.board";
+const PREF_SIDEBAR_OPEN = "evelane.sidebarOpen";
+
+function getPref(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function setPref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // storage unavailable (private mode, quota): preferences just don't persist
+  }
+}
+
 async function loadBoard(id: number) {
   current = await api<BoardData>(`/api/boards/${id}`);
+  setPref(PREF_BOARD, String(id));
   renderSidebar();
   renderBoard();
 }
@@ -401,14 +430,18 @@ function editBoardTitle(board: Board) {
 }
 
 async function moveCard(card: Card, columnId: string, position?: number) {
-  await api(`/api/cards/${card.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(
-      position === undefined ? { column_id: columnId } : { column_id: columnId, position },
-    ),
-  });
-  await loadBoard(card.board_id);
+  try {
+    await api(`/api/cards/${card.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        position === undefined ? { column_id: columnId } : { column_id: columnId, position },
+      ),
+    });
+  } finally {
+    // Reload even on failure so the board matches the server, not the drag.
+    await loadBoard(card.board_id);
+  }
 }
 
 // Fraction of a card's height the pointer must enter — from the top edge when
@@ -436,6 +469,29 @@ function dropIndex(zone: HTMLElement, clientY: number, excludeId: number): numbe
   return cur;
 }
 
+// The drop index counts only the cards shown in the zone, but a tag filter can
+// hide some. The server expects an index among *all* other cards of the column,
+// so translate via the visible neighbor the card was dropped next to.
+function columnPosition(
+  zone: HTMLElement,
+  idx: number,
+  draggedId: number,
+  columnId: string,
+): number | undefined {
+  if (!current) return idx;
+  const others = current.cards
+    .filter((c) => c.column_id === columnId && c.id !== draggedId)
+    .map((c) => c.id);
+  const shown = [...zone.querySelectorAll<HTMLElement>("[data-card]")]
+    .map((el) => Number(el.dataset.card))
+    .filter((id) => id !== draggedId);
+  const after = shown[idx];
+  if (after !== undefined) return Math.max(0, others.indexOf(after));
+  const before = shown[idx - 1];
+  if (before !== undefined) return others.indexOf(before) + 1;
+  return undefined; // no visible neighbors: append to the column
+}
+
 function moveGhost(zone: HTMLElement, idx: number) {
   if (!draggingEl) return;
   const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")].filter(
@@ -450,6 +506,78 @@ function ghostIndexInZone(zone: HTMLElement): number {
   if (!draggingEl) return -1;
   const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")];
   return els.indexOf(draggingEl);
+}
+
+// Columns are dragged by their header. The column element itself moves in the
+// DOM as a placeholder; on drop its new index is sent as the column position.
+// Cards stay with their column because they reference it by id.
+function wireColumnDrag() {
+  if (!current) return;
+  const container = document.querySelector<HTMLElement>(".columns");
+  if (!container) return;
+  const columnEls = () => [...container.querySelectorAll<HTMLElement>(":scope > .column")];
+
+  for (const header of container.querySelectorAll<HTMLElement>("[data-col-drag]")) {
+    header.addEventListener("dragstart", (e) => {
+      if (draggingId !== null) return; // a card drag is in progress
+      draggingColId = header.dataset.colDrag!;
+      draggingColEl = header.closest<HTMLElement>(".column");
+      e.dataTransfer!.effectAllowed = "move";
+      e.dataTransfer!.setData("text/plain", draggingColId);
+      draggingColEl?.classList.add("ghost");
+    });
+    header.addEventListener("dragend", () => {
+      const cancelled = draggingColId !== null;
+      endColumnDrag();
+      if (cancelled && current) void loadBoard(current.board.id);
+    });
+  }
+
+  container.addEventListener("dragover", (e) => {
+    if (draggingColId === null || !draggingColEl) return;
+    e.preventDefault();
+    const others = columnEls().filter((el) => el !== draggingColEl);
+    const anchor = others.find((el) => {
+      const r = el.getBoundingClientRect();
+      return e.clientX < r.left + r.width / 2;
+    });
+    if (anchor) {
+      if (draggingColEl.nextElementSibling !== anchor) container.insertBefore(draggingColEl, anchor);
+    } else if (container.lastElementChild !== draggingColEl) {
+      container.appendChild(draggingColEl);
+    }
+  });
+
+  container.addEventListener("drop", (e) => {
+    if (draggingColId === null || !draggingColEl || !current) return;
+    e.preventDefault();
+    const colId = draggingColId;
+    const position = columnEls().indexOf(draggingColEl);
+    const from = current.columns.findIndex((c) => c.id === colId);
+    endColumnDrag();
+    if (position < 0 || position === from) return;
+    void moveColumn(colId, position);
+  });
+}
+
+function endColumnDrag() {
+  draggingColEl?.classList.remove("ghost");
+  draggingColEl = null;
+  draggingColId = null;
+}
+
+async function moveColumn(colId: string, position: number) {
+  if (!current) return;
+  const boardId = current.board.id;
+  try {
+    await api(`/api/boards/${boardId}/columns/${encodeURIComponent(colId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ position }),
+    });
+  } finally {
+    await loadBoard(boardId);
+  }
 }
 
 function endDrag() {
@@ -848,7 +976,8 @@ function alertDialog(message: string): Promise<void> {
 
 function wire() {
   $("#sidebar-toggle").addEventListener("click", () => {
-    $("#sidebar").classList.toggle("collapsed");
+    const collapsed = $("#sidebar").classList.toggle("collapsed");
+    setPref(PREF_SIDEBAR_OPEN, collapsed ? "0" : "1");
   });
 
   $("#board-title").addEventListener("click", () => {
@@ -921,10 +1050,13 @@ function wire() {
 
 async function init() {
   wire();
+  if (getPref(PREF_SIDEBAR_OPEN) === "1") $("#sidebar").classList.remove("collapsed");
   await refreshBoards();
   renderSidebar();
   if (boards.length > 0) {
-    await loadBoard(boards[0].id);
+    const saved = Number(getPref(PREF_BOARD));
+    const board = boards.find((b) => b.id === saved) ?? boards[0];
+    await loadBoard(board.id);
   } else {
     renderBoard();
   }
