@@ -1055,6 +1055,10 @@ describe("persistence", () => {
     const data = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
     expect(data.columns.map((c) => c.id)).toEqual(["backlog", "todo", "doing", "done"]);
     expect(data.cards[0].column_id).toBe("doing");
+    // board_filters did not exist either: empty filter, and saving one works.
+    expect((data as unknown as { filters: unknown }).filters).toEqual({ with: [], without: [] });
+    const tag = await createTag(app, 1, { name: "t" });
+    expect((await req(app, "PUT", "/api/boards/1/filters", { with: [tag.id] })).status).toBe(200);
     db.close();
 
     unlinkSync(file);
@@ -1103,6 +1107,90 @@ describe("persistence", () => {
     db.close();
 
     unlinkSync(file);
+  });
+});
+
+// ---------- Board filters ----------
+
+describe("board filters", () => {
+  type Filters = { with: number[]; without: number[] };
+  const getFilters = async (app: Fresh["app"], id: number) =>
+    ((await (await req(app, "GET", `/api/boards/${id}`)).json()) as { filters: Filters }).filters;
+
+  test("a new board has an empty filter", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [] });
+  });
+
+  test("saves the filter and returns it with the board", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createTag(app, board.id, { name: "a" });
+    const b = await createTag(app, board.id, { name: "b" });
+    const r = await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id], without: [b.id] });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ with: [a.id], without: [b.id] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [a.id], without: [b.id] });
+  });
+
+  test("a save replaces the previous filter; missing lists mean empty", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createTag(app, board.id, { name: "a" });
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id] });
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, { without: [a.id] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [a.id] });
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, {});
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [] });
+  });
+
+  test("filters are kept per board", async () => {
+    const { app } = fresh();
+    const b1 = await createBoard(app, "One");
+    const b2 = await createBoard(app, "Two");
+    const t1 = await createTag(app, b1.id, { name: "t" });
+    await req(app, "PUT", `/api/boards/${b1.id}/filters`, { with: [t1.id] });
+    expect(await getFilters(app, b2.id)).toEqual({ with: [], without: [] });
+  });
+
+  test("rejects unknown tags, other boards' tags, overlaps and non-arrays", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app, "One");
+    const other = await createBoard(app, "Two");
+    const a = await createTag(app, board.id, { name: "a" });
+    const foreign = await createTag(app, other.id, { name: "f" });
+    const put = (body: unknown) => req(app, "PUT", `/api/boards/${board.id}/filters`, body);
+    expect((await put({ with: [9999] })).status).toBe(400);
+    expect((await put({ with: [foreign.id] })).status).toBe(400);
+    expect((await put({ with: [a.id], without: [a.id] })).status).toBe(400);
+    expect((await put({ with: "a" })).status).toBe(400);
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [] });
+  });
+
+  test("returns 404 for an unknown board", async () => {
+    const { app } = fresh();
+    expect((await req(app, "PUT", "/api/boards/999/filters", { with: [] })).status).toBe(404);
+  });
+
+  test("deleting a tag removes it from the filter", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createTag(app, board.id, { name: "a" });
+    const b = await createTag(app, board.id, { name: "b" });
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id], without: [b.id] });
+    await req(app, "DELETE", `/api/tags/${a.id}`);
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [b.id] });
+  });
+
+  test("deleting a board removes its filter rows", async () => {
+    const { app, db } = fresh();
+    const board = await createBoard(app);
+    const a = await createTag(app, board.id, { name: "a" });
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id] });
+    await req(app, "DELETE", `/api/boards/${board.id}`);
+    const { n } = db.query("SELECT COUNT(*) AS n FROM board_filters").get() as { n: number };
+    expect(n).toBe(0);
   });
 });
 

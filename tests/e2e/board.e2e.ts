@@ -212,3 +212,83 @@ test.describe("preferences", () => {
     await expect(page.locator("#board-title")).toHaveText(boards[0].name);
   });
 });
+
+test.describe("filters", () => {
+  const chip = (page: Page, tagId: number) => page.locator(`.tag-chip[data-filter="${tagId}"]`);
+
+  test("tag filters survive a reload", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo", tagged: true },
+      { title: "B", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    await chip(page, f.tagId).click(); // "with"
+    await expect(card(page, "todo", "B")).toHaveCount(0);
+    await page.reload();
+    await expect(chip(page, f.tagId)).toHaveClass(/\bwith\b/);
+    await expect(card(page, "todo", "B")).toHaveCount(0);
+    await expect(card(page, "todo", "A")).toHaveCount(1);
+  });
+
+  test("each board keeps its own filters when switching", async ({ page, request }) => {
+    const a = await setup(request, [
+      { title: "A1", column: "todo", tagged: true },
+      { title: "A2", column: "todo" },
+    ]);
+    const b = await setup(request, [{ title: "B1", column: "todo", tagged: true }]);
+    const nameOf = async (id: number) => (await (await request.get(`/api/boards/${id}`)).json()).board.name;
+    await open(page, a.boardId, { sidebarOpen: true });
+    await chip(page, a.tagId).click();
+    await chip(page, a.tagId).click(); // "without"
+    await expect(card(page, "todo", "A1")).toHaveCount(0);
+
+    await page.locator(".board-name", { hasText: await nameOf(b.boardId) }).click();
+    await expect(page.locator("#board-title")).toHaveText(await nameOf(b.boardId));
+    await expect(chip(page, b.tagId)).not.toHaveClass(/\b(with|without)\b/);
+    await expect(card(page, "todo", "B1")).toHaveCount(1);
+
+    await page.locator(".board-name", { hasText: await nameOf(a.boardId) }).click();
+    await expect(chip(page, a.tagId)).toHaveClass(/\bwithout\b/);
+    await expect(card(page, "todo", "A1")).toHaveCount(0);
+    await expect(card(page, "todo", "A2")).toHaveCount(1);
+  });
+
+  test("Reset clears the saved filters", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "B", column: "todo" }]);
+    await open(page, f.boardId);
+    await chip(page, f.tagId).click();
+    await expect(card(page, "todo", "B")).toHaveCount(0);
+    await page.click(".tag-reset");
+    await page.reload();
+    await expect(card(page, "todo", "B")).toHaveCount(1);
+  });
+
+  test("the filter is stored on the server, not in the browser", async ({ page, browser, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo", tagged: true },
+      { title: "B", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    await chip(page, f.tagId).click();
+    await expect
+      .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters)
+      .toEqual({ with: [f.tagId], without: [] });
+    // A fresh browser context shares no storage with the first one.
+    const other = await browser.newContext();
+    const page2 = await other.newPage();
+    await open(page2, f.boardId);
+    await expect(chip(page2, f.tagId)).toHaveClass(/\bwith\b/);
+    await expect(card(page2, "todo", "B")).toHaveCount(0);
+    await other.close();
+  });
+
+  test("a saved filter on a deleted tag is ignored", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "B", column: "todo" }]);
+    await open(page, f.boardId);
+    await chip(page, f.tagId).click();
+    await expect(card(page, "todo", "B")).toHaveCount(0);
+    await request.delete(`/api/tags/${f.tagId}`);
+    await page.reload();
+    await expect(card(page, "todo", "B")).toHaveCount(1);
+  });
+});

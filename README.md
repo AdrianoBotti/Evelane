@@ -88,7 +88,7 @@ Requests and errors are written to `evelane.log` (next to the database) and to s
 
 ## Data
 
-Boards, columns, cards, and tags live in `evelane.db`. Databases from earlier versions are migrated on startup: existing boards get the four default columns. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
+Boards, columns, cards, tags, and each board's tag filter live in `evelane.db`. UI layout preferences (open board, sidebar) stay in the browser. Databases from earlier versions are migrated on startup: existing boards get the four default columns. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
 
 ## License
 

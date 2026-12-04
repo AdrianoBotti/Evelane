@@ -27,6 +27,7 @@ interface BoardData {
   columns: Column[];
   cards: Card[];
   tags: Tag[];
+  filters: { with: number[]; without: number[] };
 }
 
 const TAG_PALETTE = [
@@ -150,10 +151,7 @@ function renderSidebar() {
     name.className = "board-name";
     name.textContent = b.name;
     name.title = b.name;
-    name.addEventListener("click", async () => {
-      resetFilters();
-      await loadBoard(b.id);
-    });
+    name.addEventListener("click", () => void loadBoard(b.id));
     const rename = document.createElement("button");
     rename.className = "board-rename";
     rename.textContent = "✎";
@@ -178,8 +176,10 @@ function renderSidebar() {
       if (!(await confirmDialog(`Delete board "${b.name}" and all its cards?`))) return;
       await api(`/api/boards/${b.id}`, { method: "DELETE" });
       await refreshBoards();
-      if (current?.board.id === b.id) current = null;
-      resetFilters();
+      if (current?.board.id === b.id) {
+        current = null;
+        resetFilters();
+      }
       renderSidebar();
       renderBoard();
     });
@@ -243,6 +243,7 @@ function renderBoard() {
   const resetBtn = document.querySelector<HTMLButtonElement>("[data-filter-reset]");
   resetBtn?.addEventListener("click", () => {
     resetFilters();
+    saveFilters();
     renderBoard();
   });
 
@@ -320,6 +321,33 @@ function toggleFilter(id: number) {
   } else {
     filterWith.add(id);
   }
+  saveFilters();
+}
+
+// The tag filter is saved per board on the server. Saves are chained so rapid
+// toggles reach the server in order; on failure the board is reloaded from it.
+let filterSave: Promise<unknown> = Promise.resolve();
+function saveFilters() {
+  if (!current) return;
+  const boardId = current.board.id;
+  const body = JSON.stringify({ with: [...filterWith], without: [...filterWithout] });
+  filterSave = filterSave
+    .then(() =>
+      api(`/api/boards/${boardId}/filters`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body,
+      }),
+    )
+    .catch(() => {
+      if (current?.board.id === boardId) void loadBoard(boardId);
+    });
+}
+
+function applyFilters(board: BoardData) {
+  resetFilters();
+  for (const id of board.filters.with) filterWith.add(id);
+  for (const id of board.filters.without) filterWithout.add(id);
 }
 
 function tagChip(tag: Tag): string {
@@ -392,7 +420,10 @@ function setPref(key: string, value: string) {
 }
 
 async function loadBoard(id: number) {
-  current = await api<BoardData>(`/api/boards/${id}`);
+  await filterSave; // a pending filter save must land before we read it back
+  const data = await api<BoardData>(`/api/boards/${id}`);
+  current = data;
+  applyFilters(data);
   setPref(PREF_BOARD, String(id));
   renderSidebar();
   renderBoard();

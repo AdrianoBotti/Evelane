@@ -31,7 +31,8 @@ Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`
 Boards
 - `GET /api/boards` — list boards `[{id, name}]`; optional `?name=` filter (see above)
 - `POST /api/boards` — create `{name}` → `{id, name}`; the board gets the starter columns
-- `GET /api/boards/:id` — `{board, columns, cards, tags}`; cards are ordered by column, then position, and each has `tag_ids`
+- `GET /api/boards/:id` — `{board, columns, cards, tags, filters}`; cards are ordered by column, then position, and each has `tag_ids`; `filters` is the board's saved tag filter `{with, without}` (tag ids)
+- `PUT /api/boards/:id/filters` — replace the saved tag filter `{with?: number[], without?: number[]}`; the UI shows cards having any `with` tag and hides cards having a `without` tag. It is a view setting: the API always returns every card
 - `PATCH /api/boards/:id` — rename `{name}`
 - `DELETE /api/boards/:id` — delete the board with its columns, cards and tags
 

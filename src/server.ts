@@ -45,6 +45,16 @@ function firstColumnId(db: Database, boardId: number): string {
   return row?.id ?? "backlog";
 }
 
+function boardFilters(db: Database, boardId: number): { with: number[]; without: number[] } {
+  const rows = db
+    .query("SELECT tag_id, mode FROM board_filters WHERE board_id = ? ORDER BY tag_id")
+    .all(boardId) as { tag_id: number; mode: "with" | "without" }[];
+  return {
+    with: rows.filter((r) => r.mode === "with").map((r) => r.tag_id),
+    without: rows.filter((r) => r.mode === "without").map((r) => r.tag_id),
+  };
+}
+
 function newColumnId(existing: ColumnRow[]): string {
   const used = new Set(existing.map((c) => c.id));
   let n = 0;
@@ -142,6 +152,14 @@ export function createDb(path: string): Database {
       card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
       tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
       PRIMARY KEY (card_id, tag_id)
+    );
+    -- The board's saved tag filter: show cards "with" any of these tags,
+    -- hide cards "without" them. Deleting a tag or board drops its rows.
+    CREATE TABLE IF NOT EXISTS board_filters (
+      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL CHECK (mode IN ('with', 'without')),
+      PRIMARY KEY (board_id, tag_id)
     );
   `);
   const cardCols = db.query("PRAGMA table_info(cards)").all() as { name: string }[];
@@ -416,7 +434,31 @@ export function createApp(
       columns: columns.map(({ id: cid, title, position, color }) => ({ id: cid, title, position, color })),
       cards: cardsOut,
       tags,
+      filters: boardFilters(db, id),
     });
+  });
+
+  app.put("/api/boards/:id/filters", async (c) => {
+    const boardId = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
+    if (!board) return c.text("Board not found", 404);
+    const body = await c.req.json<{ with?: unknown; without?: unknown }>();
+    for (const v of [body.with, body.without]) {
+      if (v !== undefined && !Array.isArray(v)) return c.text("with and without must be arrays", 400);
+    }
+    const withIds = validateTagIds(db, boardId, body.with ?? []);
+    const withoutIds = validateTagIds(db, boardId, body.without ?? []);
+    if (withIds === null || withoutIds === null) return c.text("Tag not found", 400);
+    if (withIds.some((t) => withoutIds.includes(t))) {
+      return c.text("A tag cannot be in both with and without", 400);
+    }
+    db.transaction(() => {
+      db.query("DELETE FROM board_filters WHERE board_id = ?").run(boardId);
+      const insert = db.query("INSERT INTO board_filters (board_id, tag_id, mode) VALUES (?, ?, ?)");
+      for (const t of withIds) insert.run(boardId, t, "with");
+      for (const t of withoutIds) insert.run(boardId, t, "without");
+    })();
+    return c.json(boardFilters(db, boardId));
   });
 
   app.post("/api/boards/:id/tags", async (c) => {
