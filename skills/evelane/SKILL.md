@@ -64,13 +64,12 @@ Tags (per board, at most 4 per card)
 
 A convention that works well for agent-driven development. The project's instructions decide what applies; follow them where they differ.
 
-1. Starting a task: move its card to the board's in-progress column.
-2. Leave it there until the user approves the work. Don't move cards to the done column on your own.
+1. Starting a task: move its card to the board's in-progress column, and leave it there until the user approves the work.
+2. Never move a card to the done column on your own judgment. When the user approves, in any words, move the approved cards there yourself in the same turn, without asking again.
 3. A feedback round reuses the existing card instead of creating a new one.
-4. A genuinely new task gets a new card, tagged with its phase or area.
+4. A genuinely new task gets a new card, tagged however fits (area, phase).
 5. Large tasks: create an epic card, then split it into tasks.
-6. Each phase ends with a gate card "Phase N — final approval" that only the user closes.
-7. Update the board before reporting work as done.
+6. Update the board before reporting work as done, and end the report with one line listing the cards waiting for approval (`#id title`), so the user can approve several at once.
 
 ## Examples
 

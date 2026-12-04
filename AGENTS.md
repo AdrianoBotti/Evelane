@@ -53,10 +53,11 @@ Call the `reviewer` subagent **only when the user asks for a review**, never on 
 
 Track work on the **Evelane** board using the `evelane` skill (`skills/evelane/SKILL.md`). Find it with `GET /api/boards?name=Evelane`.
 
-- Starting a task: move its card to the **In Progress** column. Leave it there until the user approves; never move a card to **Done** yourself.
-- Feedback rounds reuse the existing card. Genuinely new tasks get a new card tagged with their phase.
-- Each phase ends with a gate card "Phase N — final approval" in **In Progress**; only the user closes it.
-- Update the board before reporting work as done.
+- Starting a task: move its card to the **In Progress** column, and leave it there until the user approves.
+- Approval is the user's words; the move is yours. Never move a card to **Done** on your own judgment. When the user approves, in any words ("ok", "approved", "good, commit"), move the approved cards to **Done** in the same turn, without asking again.
+- Feedback rounds reuse the existing card. Genuinely new tasks get a new card, tagged however fits (area, or phase if the user is running one).
+- No gate cards and no "awaiting approval" text in notes: a card in **In Progress** is already waiting for the user.
+- Update the board before reporting work as done, and end the report with one line listing the cards waiting in **In Progress** (`#id title`), so the user can approve several at once.
 
 ## Dogfooding
 
