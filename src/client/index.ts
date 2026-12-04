@@ -62,14 +62,24 @@ const COLUMN_PALETTE = [
   "#c0a35c",
 ];
 
-interface ModalState {
+// The card drawer. In "create" mode the card doesn't exist yet: it is created
+// when a title is entered. In "edit" mode every change is saved as it happens.
+interface DrawerState {
   mode: "edit" | "create";
   cardId: number | null;
-  column: string | null;
+  column: string;
   tagIds: number[];
   newTagColor: string;
+  // Last values known to be saved, to skip no-op saves.
+  savedTitle: string;
+  savedNotes: string;
+  saveFailed: boolean;
 }
-let modalState: ModalState | null = null;
+let drawer: DrawerState | null = null;
+let notesTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSaves = 0;
+const NOTES_SAVE_DELAY = 800;
+let creating = false;
 let splitCard: Card | null = null;
 let dialogResolve: ((v: boolean) => void) | null = null;
 let editTag: Tag | null = null;
@@ -272,7 +282,7 @@ function renderBoard() {
       void moveCard(card, col.id, position);
     });
     const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${col.id}"]`)!;
-    addBtn.addEventListener("click", () => openModal({ column: col.id }));
+    addBtn.addEventListener("click", () => void openDrawer({ column: col.id }));
     const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${col.id}"]`)!;
     titleEl.addEventListener("click", () => openEditColumn(col));
     const delBtn = document.querySelector<HTMLButtonElement>(`[data-col-delete="${col.id}"]`);
@@ -298,7 +308,7 @@ function renderBoard() {
       endDrag();
       if (cancelled && current) void loadBoard(current.board.id);
     });
-    elCard.addEventListener("click", () => openModal({ card }));
+    elCard.addEventListener("click", () => void openDrawer({ card }));
     const del = elCard.querySelector<HTMLButtonElement>("[data-delete]")!;
     del.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -384,7 +394,7 @@ function renderCard(card: Card): string {
     .join("");
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
-    <div class="card" draggable="true" data-card="${card.id}">
+    <div class="card${drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}">
       <button class="card-delete" data-delete="${card.id}" title="Delete card">×</button>
       <div class="card-title">${esc(card.title)}</div>
       ${chips}
@@ -420,13 +430,34 @@ function setPref(key: string, value: string) {
 }
 
 async function loadBoard(id: number) {
+  if (drawer && current && current.board.id !== id) {
+    await flushDrawer();
+    dropDrawer();
+  }
   await filterSave; // a pending filter save must land before we read it back
   const data = await api<BoardData>(`/api/boards/${id}`);
   current = data;
   applyFilters(data);
   setPref(PREF_BOARD, String(id));
+  syncDrawer();
   renderSidebar();
   renderBoard();
+}
+
+// After a board reload: close the drawer if its card is gone, otherwise pick up
+// changes made elsewhere (column moves, tags) without touching typed text.
+function syncDrawer() {
+  if (!drawer || drawer.mode !== "edit" || !current) return;
+  const card = current.cards.find((c) => c.id === drawer!.cardId);
+  if (!card) {
+    dropDrawer();
+    return;
+  }
+  drawer.column = card.column_id;
+  if (pendingSaves === 0) drawer.tagIds = [...card.tag_ids];
+  renderDrawerChrome();
+  renderCardTags();
+  renderTagChips();
 }
 
 async function renameBoard(id: number, name: string) {
@@ -706,6 +737,7 @@ async function deleteColumn(col: Column) {
 
 async function deleteCard(card: Card) {
   if (!(await confirmDialog("Delete this card?"))) return;
+  if (drawer?.cardId === card.id) dropDrawer();
   await api(`/api/cards/${card.id}`, { method: "DELETE" });
   await loadBoard(card.board_id);
 }
@@ -768,31 +800,216 @@ async function saveEditTag() {
   closeEditTag();
 }
 
-function openModal(state: { card: Card } | { column: string }) {
-  const isEdit = "card" in state;
-  modalState = {
+async function openDrawer(target: { card: Card } | { column: string }) {
+  await flushDrawer();
+  const isEdit = "card" in target;
+  drawer = {
     mode: isEdit ? "edit" : "create",
-    cardId: isEdit ? state.card.id : null,
-    column: isEdit ? null : state.column,
-    tagIds: isEdit ? [...state.card.tag_ids] : [],
+    cardId: isEdit ? target.card.id : null,
+    column: isEdit ? target.card.column_id : target.column,
+    tagIds: isEdit ? [...target.card.tag_ids] : [],
     newTagColor: TAG_PALETTE[0],
+    savedTitle: isEdit ? target.card.title : "",
+    savedNotes: isEdit ? target.card.notes : "",
+    saveFailed: false,
   };
-  $("#modal-heading").textContent = isEdit ? "Edit card" : "New card";
-  $("#modal-save").textContent = isEdit ? "Save" : "Create";
-  $<HTMLInputElement>("#card-title").value = isEdit ? state.card.title : "";
-  $<HTMLTextAreaElement>("#card-notes").value = isEdit ? state.card.notes : "";
-  $("#modal-delete").style.display = isEdit ? "" : "none";
-  $("#modal-split").style.display = isEdit ? "" : "none";
+  $<HTMLTextAreaElement>("#card-title").value = drawer.savedTitle;
+  $<HTMLTextAreaElement>("#card-notes").value = drawer.savedNotes;
   $<HTMLInputElement>("#new-tag-name").value = "";
   $<HTMLInputElement>("#tag-search").value = "";
+  hide($("#tag-picker"));
+  refreshDrawerStatus();
+  renderDrawerChrome();
+  renderCardTags();
   renderTagChips();
   renderPalette();
-  show($("#modal"));
-  $<HTMLInputElement>("#card-title").focus();
+  show($("#drawer"));
+  autoGrow($<HTMLTextAreaElement>("#card-title"));
+  autoGrow($<HTMLTextAreaElement>("#card-notes"));
+  if (!isEdit) $<HTMLTextAreaElement>("#card-title").focus();
+  renderBoard(); // highlight the open card
 }
 
+// Parts of the drawer that depend on the mode and the card's column.
+function renderDrawerChrome() {
+  if (!drawer || !current) return;
+  const col = current.columns.find((c) => c.id === drawer!.column);
+  const colEl = $("#drawer-column");
+  colEl.textContent = col ? col.title : "";
+  colEl.style.setProperty("--col-color", safeColor(col?.color ?? ""));
+  const isEdit = drawer.mode === "edit";
+  $("#drawer-create-hint").style.display = isEdit ? "none" : "";
+  $("#drawer-split").style.display = isEdit ? "" : "none";
+  $("#drawer-delete").style.display = isEdit ? "" : "none";
+  $("#drawer-create").style.display = isEdit ? "none" : "";
+  updateCreateButton();
+}
+
+function updateCreateButton() {
+  const title = $<HTMLTextAreaElement>("#card-title").value.trim();
+  $<HTMLButtonElement>("#drawer-create").disabled = drawer?.mode !== "create" || !title;
+}
+
+// Create the card from the drawer (Enter in the title or the Create button).
+function submitCreate() {
+  if (drawer?.mode !== "create" || creating) return;
+  const text = $<HTMLTextAreaElement>("#card-title").value.replace(/\s*\n\s*/g, " ").trim();
+  if (!text) return;
+  creating = true;
+  void createFromDrawer(text).finally(() => (creating = false));
+}
+
+// The status always describes the card's content as shown, so an empty or
+// missing status never has to be interpreted.
+function refreshDrawerStatus() {
+  if (!drawer) return;
+  const el = $("#drawer-status");
+  let text: string;
+  if (drawer.mode === "create") text = "Not created";
+  else if (pendingSaves > 0) text = "Saving…";
+  else if (drawer.saveFailed) text = "Save failed";
+  else if (drawerDirty()) text = "Unsaved changes";
+  else text = "Saved ✓";
+  el.textContent = text;
+  el.classList.toggle("error", drawer.saveFailed && pendingSaves === 0);
+}
+
+function drawerDirty(): boolean {
+  if (!drawer || drawer.mode !== "edit") return false;
+  const title = $<HTMLTextAreaElement>("#card-title").value.replace(/\s*\n\s*/g, " ").trim();
+  const notes = $<HTMLTextAreaElement>("#card-notes").value;
+  return (title !== "" && title !== drawer.savedTitle) || notes !== drawer.savedNotes;
+}
+
+function autoGrow(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight + 2}px`;
+}
+
+// Saves a partial card update. The drawer's fields are never overwritten from
+// the server afterwards, so typing during a save is safe.
+async function saveCard(patch: { title?: string; notes?: string; tag_ids?: number[] }) {
+  if (!drawer || drawer.mode !== "edit" || !current) return;
+  const cardId = drawer.cardId!;
+  const boardId = current.board.id;
+  pendingSaves++;
+  refreshDrawerStatus();
+  try {
+    await api(`/api/cards/${cardId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (drawer?.cardId === cardId) {
+      if (patch.title !== undefined) drawer.savedTitle = patch.title;
+      if (patch.notes !== undefined) drawer.savedNotes = patch.notes;
+      drawer.saveFailed = false;
+    }
+  } catch {
+    if (drawer?.cardId === cardId) drawer.saveFailed = true;
+  }
+  pendingSaves--;
+  if (drawer?.cardId === cardId) refreshDrawerStatus();
+  if (current?.board.id === boardId) await loadBoard(boardId);
+}
+
+async function saveTitle() {
+  if (!drawer || drawer.mode !== "edit") return;
+  const input = $<HTMLTextAreaElement>("#card-title");
+  const title = input.value.replace(/\s*\n\s*/g, " ").trim();
+  if (!title) {
+    input.value = drawer.savedTitle; // a card always has a title
+    autoGrow(input);
+    return;
+  }
+  if (title !== drawer.savedTitle) await saveCard({ title });
+}
+
+async function saveNotes() {
+  if (notesTimer) {
+    clearTimeout(notesTimer);
+    notesTimer = null;
+  }
+  if (!drawer || drawer.mode !== "edit") return;
+  const notes = $<HTMLTextAreaElement>("#card-notes").value;
+  if (notes !== drawer.savedNotes) await saveCard({ notes });
+}
+
+// Save whatever is still unsaved (before switching card, closing, or leaving).
+async function flushDrawer() {
+  if (!drawer || drawer.mode !== "edit") return;
+  await saveTitle();
+  await saveNotes();
+}
+
+async function createFromDrawer(title: string) {
+  if (!drawer || !current) return;
+  const state = drawer;
+  const card = await api<Card>(`/api/boards/${current.board.id}/cards`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title,
+      notes: $<HTMLTextAreaElement>("#card-notes").value,
+      column_id: state.column,
+      tag_ids: state.tagIds,
+    }),
+  });
+  if (drawer !== state) return;
+  drawer.mode = "edit";
+  drawer.cardId = card.id;
+  drawer.column = card.column_id;
+  drawer.savedTitle = card.title;
+  drawer.savedNotes = card.notes;
+  refreshDrawerStatus();
+  renderDrawerChrome();
+  await loadBoard(current.board.id);
+}
+
+async function toggleCardTag(tagId: number) {
+  if (!drawer) return;
+  const ids = drawer.tagIds;
+  const i = ids.indexOf(tagId);
+  if (i >= 0) {
+    ids.splice(i, 1);
+  } else {
+    if (ids.length >= 4) {
+      await alertDialog("A card can have at most 4 tags.");
+      return;
+    }
+    ids.push(tagId);
+  }
+  renderCardTags();
+  renderTagChips();
+  await saveCard({ tag_ids: [...ids] });
+}
+
+// The card's own tags, each removable.
+function renderCardTags() {
+  if (!drawer || !current) return;
+  const box = $("#card-tags");
+  box.innerHTML = "";
+  for (const id of drawer.tagIds) {
+    const tag = current.tags.find((t) => t.id === id);
+    if (!tag) continue;
+    const chip = document.createElement("span");
+    chip.className = "tag-chip active";
+    chip.style.setProperty("--chip-color", safeColor(tag.color));
+    chip.innerHTML = `<span class="dot"></span><span class="tag-name">${esc(tag.name)}</span>`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "tag-remove";
+    remove.title = "Remove tag";
+    remove.textContent = "×";
+    remove.addEventListener("click", () => void toggleCardTag(tag.id));
+    chip.appendChild(remove);
+    box.appendChild(chip);
+  }
+}
+
+// The picker: every board tag, toggled on click.
 function renderTagChips() {
-  if (!modalState || !current) return;
+  if (!drawer || !current) return;
   const query = $<HTMLInputElement>("#tag-search").value.trim().toLowerCase();
   const box = $("#tag-chips");
   box.innerHTML = "";
@@ -802,54 +1019,41 @@ function renderTagChips() {
   for (const tag of tags) {
     const chip = document.createElement("button");
     chip.type = "button";
-    const selected = modalState.tagIds.includes(tag.id);
+    const selected = drawer.tagIds.includes(tag.id);
     chip.className = "tag-chip" + (selected ? " active" : "");
-    chip.style.setProperty("--chip-color", tag.color);
+    chip.style.setProperty("--chip-color", safeColor(tag.color));
     chip.innerHTML = `<span class="dot"></span>${esc(tag.name)}`;
-    chip.title = "Click to toggle";
-    chip.addEventListener("click", () => {
-      const ids = modalState!.tagIds;
-      const i = ids.indexOf(tag.id);
-      if (i >= 0) {
-        ids.splice(i, 1);
-      } else {
-        if (ids.length >= 4) {
-          void alertDialog("A card can have at most 4 tags.");
-          return;
-        }
-        ids.push(tag.id);
-      }
-      renderTagChips();
-    });
+    chip.title = selected ? "Remove from card" : "Add to card";
+    chip.addEventListener("click", () => void toggleCardTag(tag.id));
     box.appendChild(chip);
   }
 }
 
 function renderPalette() {
-  if (!modalState) return;
+  if (!drawer) return;
   const box = $("#color-palette");
   box.innerHTML = "";
   for (const color of TAG_PALETTE) {
     const sw = document.createElement("button");
     sw.type = "button";
-    sw.className = "swatch" + (modalState.newTagColor === color ? " selected" : "");
+    sw.className = "swatch" + (drawer.newTagColor === color ? " selected" : "");
     sw.style.background = color;
     sw.addEventListener("click", () => {
-      modalState!.newTagColor = color;
+      drawer!.newTagColor = color;
       renderPalette();
     });
     box.appendChild(sw);
   }
 }
 
-async function createTagFromModal() {
-  if (!modalState || !current) return;
+async function createTagFromDrawer() {
+  if (!drawer || !current) return;
   const name = $<HTMLInputElement>("#new-tag-name").value.trim();
   if (!name) return;
   const r = await fetch(`/api/boards/${current.board.id}/tags`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, color: modalState.newTagColor }),
+    body: JSON.stringify({ name, color: drawer.newTagColor }),
   });
   if (r.status === 409) {
     await alertDialog(`Tag "${name}" already exists on this board.`);
@@ -857,55 +1061,35 @@ async function createTagFromModal() {
   }
   if (!r.ok) throw new Error(await r.text());
   const tag = (await r.json()) as Tag;
-  if (modalState.tagIds.length >= 4) {
-    await alertDialog("A card can have at most 4 tags.");
-  } else {
-    modalState.tagIds.push(tag.id);
-  }
-  await loadBoard(current.board.id);
-  renderTagChips();
   $<HTMLInputElement>("#new-tag-name").value = "";
-}
-
-function closeModal() {
-  modalState = null;
-  hide($("#modal"));
-}
-
-async function saveModal() {
-  if (!modalState || !current) return;
-  const title = $<HTMLInputElement>("#card-title").value.trim();
-  if (!title) return;
-  const notes = $<HTMLTextAreaElement>("#card-notes").value;
-  if (modalState.mode === "edit") {
-    await api(`/api/cards/${modalState.cardId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, notes, tag_ids: modalState.tagIds }),
-    });
-  } else {
-    await api(`/api/boards/${current.board.id}/cards`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title,
-        notes,
-        column_id: modalState.column,
-        tag_ids: modalState.tagIds,
-      }),
-    });
-  }
   await loadBoard(current.board.id);
-  closeModal();
+  await toggleCardTag(tag.id);
 }
 
-async function deleteFromModal() {
-  if (!modalState || modalState.mode !== "edit" || !current) return;
-  const state = modalState;
-  const card = current.cards.find((c) => c.id === state.cardId);
+async function closeDrawer() {
+  if (!drawer) return;
+  await flushDrawer();
+  drawer = null;
+  hide($("#drawer"));
+  renderBoard();
+}
+
+// Close without saving: the card is gone (deleted, split, or another board).
+function dropDrawer() {
+  if (notesTimer) clearTimeout(notesTimer);
+  notesTimer = null;
+  drawer = null;
+  hide($("#drawer"));
+}
+
+async function deleteFromDrawer() {
+  if (!drawer || drawer.mode !== "edit" || !current) return;
+  const card = current.cards.find((c) => c.id === drawer!.cardId);
   if (!card) return;
-  await deleteCard(card);
-  closeModal();
+  if (!(await confirmDialog("Delete this card?"))) return;
+  dropDrawer();
+  await api(`/api/cards/${card.id}`, { method: "DELETE" });
+  await loadBoard(card.board_id);
 }
 
 function openSplit(card: Card) {
@@ -946,9 +1130,8 @@ async function confirmSplit() {
       delete_epic: $<HTMLInputElement>("#split-delete").checked,
     }),
   });
-  await loadBoard(current.board.id);
+  await loadBoard(current.board.id); // closes the drawer if the epic was deleted
   closeSplit();
-  closeModal();
 }
 
 // ---------- Dialogs ----------
@@ -1005,6 +1188,71 @@ function alertDialog(message: string): Promise<void> {
 
 // ---------- Wire-up ----------
 
+function wireDrawer() {
+  const title = $<HTMLTextAreaElement>("#card-title");
+  const notes = $<HTMLTextAreaElement>("#card-notes");
+  title.addEventListener("input", () => {
+    autoGrow(title);
+    refreshDrawerStatus();
+    updateCreateButton();
+  });
+  title.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault(); // titles are one line
+    if (drawer?.mode === "create") {
+      submitCreate();
+    } else {
+      title.blur();
+    }
+  });
+  // In create mode only Enter creates the card; leaving the field doesn't.
+  title.addEventListener("blur", () => {
+    if (drawer?.mode === "edit") void saveTitle();
+  });
+  notes.addEventListener("input", () => {
+    autoGrow(notes);
+    refreshDrawerStatus();
+    if (notesTimer) clearTimeout(notesTimer);
+    notesTimer = setTimeout(() => void saveNotes(), NOTES_SAVE_DELAY);
+  });
+  notes.addEventListener("blur", () => void saveNotes());
+
+  $("#drawer-close").addEventListener("click", () => void closeDrawer());
+  $("#drawer-create").addEventListener("click", () => submitCreate());
+  $("#drawer-delete").addEventListener("click", () => void deleteFromDrawer());
+  $("#drawer-split").addEventListener("click", async () => {
+    if (!drawer || drawer.mode !== "edit" || !current) return;
+    await flushDrawer();
+    const card = current.cards.find((c) => c.id === drawer?.cardId);
+    if (card) openSplit(card);
+  });
+  $("#tag-toggle").addEventListener("click", () => {
+    const picker = $("#tag-picker");
+    if (picker.classList.toggle("hidden")) return;
+    $<HTMLInputElement>("#tag-search").focus();
+  });
+  $("#new-tag-create").addEventListener("click", () => void createTagFromDrawer());
+  $<HTMLInputElement>("#new-tag-name").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void createTagFromDrawer();
+  });
+
+  // Leaving the page with unsaved text: send it with a request that outlives it.
+  window.addEventListener("pagehide", () => {
+    if (!drawer || drawer.mode !== "edit") return;
+    const patch: { title?: string; notes?: string } = {};
+    const t = title.value.replace(/\s*\n\s*/g, " ").trim();
+    if (t && t !== drawer.savedTitle) patch.title = t;
+    if (notes.value !== drawer.savedNotes) patch.notes = notes.value;
+    if (Object.keys(patch).length === 0) return;
+    void fetch(`/api/cards/${drawer.cardId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+      keepalive: true,
+    });
+  });
+}
+
 function wire() {
   $("#sidebar-toggle").addEventListener("click", () => {
     const collapsed = $("#sidebar").classList.toggle("collapsed");
@@ -1033,19 +1281,9 @@ function wire() {
     await loadBoard(board.id);
   });
 
-  $("#modal-save").addEventListener("click", () => void saveModal());
-  $("#modal-cancel").addEventListener("click", closeModal);
-  $("#modal-close").addEventListener("click", closeModal);
-  $("#modal-delete").addEventListener("click", () => void deleteFromModal());
-  $("#modal-split").addEventListener("click", () => {
-    const state = modalState;
-    if (!state || state.mode !== "edit" || !current) return;
-    const card = current.cards.find((c) => c.id === state.cardId);
-    if (card) openSplit(card);
-  });
+  wireDrawer();
 
   $("#tag-search").addEventListener("input", () => renderTagChips());
-  $("#new-tag-create").addEventListener("click", () => void createTagFromModal());
 
   $("#split-cancel").addEventListener("click", closeSplit);
   $("#split-confirm").addEventListener("click", () => void confirmSplit());
@@ -1073,9 +1311,9 @@ function wire() {
     if (e.key !== "Escape") return;
     if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
     else if (splitCard) closeSplit();
-    else if (modalState) closeModal();
     else if (editTag) closeEditTag();
     else if (editColumn || creatingColumn) closeColumnModal();
+    else if (drawer) void closeDrawer();
   });
 }
 

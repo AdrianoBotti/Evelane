@@ -34,32 +34,46 @@
       </main>
     </div>
 
-    <div id="modal" class="modal hidden">
-      <div class="modal-card">
-        <button id="modal-close" class="modal-close" type="button" title="Close">×</button>
-        <h2 id="modal-heading">Card</h2>
-        <input id="card-title" placeholder="Title" />
-        <textarea id="card-notes" rows="4" placeholder="Notes..."></textarea>
-        <div id="tag-picker">
-          <input id="tag-search" placeholder="Search tags..." />
-          <div id="tag-chips"></div>
-          <div id="new-tag">
-            <div class="new-tag-row">
-              <input id="new-tag-name" placeholder="New Tag" />
-              <button id="new-tag-create" type="button" class="primary">Apply</button>
-            </div>
-            <div id="color-palette"></div>
+    <aside id="drawer" class="drawer hidden" aria-label="Card">
+      <header class="drawer-header">
+        <span id="drawer-column" class="drawer-column"></span>
+        <span class="spacer"></span>
+        <span id="drawer-status" class="drawer-status" aria-live="polite"></span>
+        <button id="drawer-close" class="drawer-close" type="button" title="Close (Esc)">×</button>
+      </header>
+      <div class="drawer-body">
+        <textarea id="card-title" class="drawer-title" rows="1" placeholder="Card title"></textarea>
+        <p id="drawer-create-hint" class="hint">Type a title, then press Enter or Create.</p>
+        <section class="drawer-section">
+          <h4>Notes</h4>
+          <textarea id="card-notes" class="drawer-notes" placeholder="Add notes…"></textarea>
+        </section>
+        <section class="drawer-section">
+          <h4>Tags</h4>
+          <div class="drawer-tags">
+            <div id="card-tags" class="card-tags"></div>
+            <button id="tag-toggle" type="button">+ Tag</button>
           </div>
-        </div>
-        <div class="modal-actions">
-          <button id="modal-split" class="danger">Split</button>
-          <button id="modal-delete" class="danger">Delete</button>
-          <span class="spacer"></span>
-          <button id="modal-cancel">Cancel</button>
-          <button id="modal-save" class="primary">Save</button>
-        </div>
+          <div id="tag-picker" class="hidden">
+            <input id="tag-search" placeholder="Search tags..." />
+            <div id="tag-chips"></div>
+            <div id="new-tag">
+              <div class="new-tag-row">
+                <input id="new-tag-name" placeholder="New tag" />
+                <button id="new-tag-create" type="button" class="primary">Create</button>
+              </div>
+              <div id="color-palette"></div>
+            </div>
+          </div>
+        </section>
       </div>
-    </div>
+      <footer class="drawer-footer">
+        <button id="drawer-split" class="danger" type="button">Split</button>
+        <button id="drawer-delete" class="danger" type="button">Delete</button>
+        <span class="spacer"></span>
+        <button id="drawer-create" class="primary" type="button">Create</button>
+      </footer>
+    </aside>
 
     <div id="split-modal" class="modal hidden">
       <div class="modal-card">

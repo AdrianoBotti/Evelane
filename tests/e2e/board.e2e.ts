@@ -58,6 +58,25 @@ async function cardOrder(request: APIRequestContext, boardId: number, column: st
     .join("");
 }
 
+async function cardData(request: APIRequestContext, cardId: number) {
+  const boards = await (await request.get("/api/boards")).json();
+  for (const b of boards) {
+    const d = await (await request.get(`/api/boards/${b.id}`)).json();
+    const c = d.cards.find((x: { id: number }) => x.id === cardId);
+    if (c) return c as { id: number; title: string; notes: string; column_id: string; tag_ids: number[] };
+  }
+  throw new Error(`card ${cardId} not found`);
+}
+
+async function cardExists(request: APIRequestContext, cardId: number) {
+  try {
+    await cardData(request, cardId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const card = (page: Page, column: string, title: string) =>
   page.locator(`[data-dropzone="${column}"] .card`).filter({
     has: page.locator(".card-title", { hasText: new RegExp(`^${title}$`) }),
@@ -107,8 +126,9 @@ test.describe("cards", () => {
 
     await card(page, "todo", "B").click();
     await page.fill("#card-notes", "edited");
-    await page.click("#modal-save");
-    await expect(page.locator("#modal")).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeHidden();
+    await expect.poll(async () => (await cardData(request, f.cards.B)).notes).toBe("edited");
     await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("CAB");
     await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["C", "A", "B"]);
   });
@@ -290,5 +310,219 @@ test.describe("filters", () => {
     await request.delete(`/api/tags/${f.tagId}`);
     await page.reload();
     await expect(card(page, "todo", "B")).toHaveCount(1);
+  });
+});
+
+test.describe("card drawer", () => {
+  const drawer = (page: Page) => page.locator("#drawer");
+
+  test("opens beside the board and switches card on click", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "backlog" },
+    ]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await expect(drawer(page)).toBeVisible();
+    await expect(page.locator("#card-title")).toHaveValue("A");
+    await expect(page.locator("#drawer-column")).toHaveText("To Do");
+    await expect(card(page, "todo", "A")).toHaveClass(/\bopen\b/);
+    // The board is not covered by a backdrop: another card is still clickable.
+    await card(page, "backlog", "B").click();
+    await expect(page.locator("#card-title")).toHaveValue("B");
+    await expect(card(page, "backlog", "B")).toHaveClass(/\bopen\b/);
+    await expect(card(page, "todo", "A")).not.toHaveClass(/\bopen\b/);
+    await page.click("#drawer-close");
+    await expect(drawer(page)).toBeHidden();
+  });
+
+  test("save status always says whether the shown content is stored", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const status = page.locator("#drawer-status");
+    await card(page, "todo", "A").click();
+    await expect(status).toHaveText("Saved ✓"); // nothing changed yet
+    await page.locator("#card-notes").pressSequentially("x");
+    await expect(status).toHaveText("Unsaved changes");
+    await expect(status).toHaveText("Saved ✓", { timeout: 3000 });
+    // Typing the same text back is not a change.
+    await page.locator("#card-title").fill("A");
+    await expect(status).toHaveText("Saved ✓");
+
+    // A failed save is reported and stays visible.
+    await page.route("**/api/cards/*", (route) =>
+      route.request().method() === "PATCH" ? route.abort() : route.continue(),
+    );
+    await page.locator("#card-notes").pressSequentially("y");
+    await expect(status).toHaveText("Save failed", { timeout: 3000 });
+    await expect(status).toHaveClass(/\berror\b/);
+    await page.unroute("**/api/cards/*");
+    await page.locator("#card-notes").pressSequentially("z");
+    await expect(status).toHaveText("Saved ✓", { timeout: 3000 });
+    await expect(status).not.toHaveClass(/\berror\b/);
+  });
+
+  test("a new card shows Not created until Enter", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click('[data-add="todo"]');
+    await expect(page.locator("#drawer-status")).toHaveText("Not created");
+    await page.fill("#card-title", "N");
+    await page.locator("#card-title").press("Enter");
+    await expect(page.locator("#drawer-status")).toHaveText("Saved ✓");
+  });
+
+  test("title saves when leaving the field; an empty title is reverted", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.fill("#card-title", "Renamed");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await cardData(request, f.cards.A)).title).toBe("Renamed");
+    await expect(page.locator("#drawer-status")).toHaveText("Saved ✓");
+    await page.fill("#card-title", "   ");
+    await page.click("#card-notes");
+    await expect(page.locator("#card-title")).toHaveValue("Renamed");
+    expect((await cardData(request, f.cards.A)).title).toBe("Renamed");
+  });
+
+  test("notes save while typing, on switching card, and on reload", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.locator("#card-notes").pressSequentially("typed");
+    await expect.poll(async () => (await cardData(request, f.cards.A)).notes, { timeout: 3000 }).toBe("typed");
+
+    await page.locator("#card-notes").pressSequentially(" more");
+    await card(page, "todo", "B").click(); // switch before the typing delay
+    await expect.poll(async () => (await cardData(request, f.cards.A)).notes).toBe("typed more");
+
+    await page.locator("#card-notes").fill("before reload");
+    await page.reload();
+    await expect.poll(async () => (await cardData(request, f.cards.B)).notes).toBe("before reload");
+  });
+
+  test("tags are added and removed immediately, at most 4", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const extra = [];
+    for (const n of ["t1", "t2", "t3", "t4"]) {
+      extra.push(await (await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: n } })).json());
+    }
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#tag-toggle");
+    for (const t of extra) await page.locator("#tag-chips .tag-chip", { hasText: t.name }).click();
+    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(4);
+    await page.locator("#tag-chips .tag-chip", { hasText: /^x$/ }).click();
+    await expect(page.locator("#dialog-message")).toHaveText("A card can have at most 4 tags.");
+    await page.keyboard.press("Escape");
+    await page.locator("#card-tags .tag-chip", { hasText: "t1" }).locator(".tag-remove").click();
+    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(3);
+    await expect(drawer(page)).toBeVisible(); // Escape closed only the dialog
+  });
+
+  test("creates a tag from the drawer and assigns it", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#tag-toggle");
+    await page.fill("#new-tag-name", "fresh");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#card-tags .tag-chip", { hasText: "fresh" })).toBeVisible();
+    const d = await (await request.get(`/api/boards/${f.boardId}`)).json();
+    const tag = d.tags.find((t: { name: string }) => t.name === "fresh");
+    expect((await cardData(request, f.cards.A)).tag_ids).toEqual([tag.id]);
+  });
+
+  test("new card: created on Enter in the column, with tags chosen before", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click('[data-add="doing"]');
+    await expect(page.locator("#drawer-create-hint")).toBeVisible();
+    await expect(page.locator("#drawer-delete")).toBeHidden();
+    await page.click("#tag-toggle");
+    await page.locator("#tag-chips .tag-chip", { hasText: /^x$/ }).click();
+    await page.fill("#card-notes", "some notes");
+    await page.fill("#card-title", "New one");
+    await page.locator("#card-title").press("Enter");
+    await expect(page.locator("#drawer-delete")).toBeVisible();
+    await expect.poll(() => cardOrder(request, f.boardId, "doing")).toBe("New one");
+    const d = await (await request.get(`/api/boards/${f.boardId}`)).json();
+    expect(d.cards[0].notes).toBe("some notes");
+    expect(d.cards[0].tag_ids).toEqual([f.tagId]);
+    // Further edits go to the created card.
+    await page.fill("#card-notes", "changed");
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await cardData(request, d.cards[0].id)).notes).toBe("changed");
+  });
+
+  test("new card: the Create button is enabled by a title and creates the card", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click('[data-add="todo"]');
+    const create = page.locator("#drawer-create");
+    await expect(create).toBeVisible();
+    await expect(create).toBeDisabled();
+    await page.fill("#card-title", "   ");
+    await expect(create).toBeDisabled();
+    await page.fill("#card-title", "Via button");
+    await expect(create).toBeEnabled();
+    await create.click();
+    await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("Via button");
+    await expect(create).toBeHidden(); // the drawer is now editing the card
+    await expect(page.locator("#drawer-delete")).toBeVisible();
+    await expect(page.locator("#drawer-create-hint")).toBeHidden();
+  });
+
+  test("the Create button is not shown when editing", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await expect(page.locator("#drawer-create")).toBeHidden();
+  });
+
+  test("new card: closing without Enter creates nothing", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click('[data-add="todo"]');
+    await page.fill("#card-title", "Abandoned");
+    await page.click("#drawer-close");
+    await expect(drawer(page)).toBeHidden();
+    expect((await (await request.get(`/api/boards/${f.boardId}`)).json()).cards).toEqual([]);
+  });
+
+  test("delete from the drawer closes it", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#drawer-delete");
+    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(drawer(page)).toBeHidden();
+    await expect.poll(() => cardExists(request, f.cards.A)).toBe(false);
+  });
+
+  test("splitting with delete closes the drawer; the tasks appear", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Epic", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "Epic").click();
+    await page.click("#drawer-split");
+    await page.fill("#split-tasks", "T1\nT2");
+    await page.click("#split-confirm");
+    await expect(drawer(page)).toBeHidden();
+    await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("T1T2");
+  });
+
+  test("a card moved by drag updates the open drawer's column", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { column_id: "backlog" } });
+    // Any reload of the board picks it up; trigger one through a tag toggle.
+    await page.click("#tag-toggle");
+    await page.locator("#tag-chips .tag-chip", { hasText: /^x$/ }).click();
+    await expect(page.locator("#drawer-column")).toHaveText("Backlog");
   });
 });
