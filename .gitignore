@@ -4,5 +4,5 @@ evelane.db-*
 evelane.log
 public/index.js
 src/assets.ts
-evelane
-evelane.exe
+/evelane
+/evelane.exe

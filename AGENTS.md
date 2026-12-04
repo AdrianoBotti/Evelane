@@ -1,0 +1,55 @@
+# Evelane
+
+Self-hosted Kanban board: one board per project, per-board columns, cards with tags, single binary. Bun + Hono + SQLite backend, vanilla TypeScript frontend. Evelane tracks its own development on its board named **Evelane** (currently id 6).
+
+## Commands
+
+- `bun run dev` — build the client and run the server with hot reload (http://localhost:4747)
+- `bun run check` — typecheck and tests; must pass before reporting work as done
+- `bun test` — tests only
+- `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
+- `bun run install-skill` — symlink `skills/` into local agent tools' skill folders
+- `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
+
+## Running server
+
+The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with `evelane.db` in the repo root. Manage it yourself; don't ask the user to start or restart it.
+
+- Not running (e.g. the board API doesn't answer): `bun run server start`.
+- After changing server or client code, once `bun run check` passes: `bun run server restart`. It rebuilds the binary from source and restarts it; the data is kept.
+- `bun run dev` serves the same `evelane.db` on the same port, so stop the binary first if you need the dev server, and start it again when done.
+
+## Map
+
+- `src/server.ts` — schema, migrations (`createDb`), seed data, all HTTP routes (`createApp`)
+- `src/server.test.ts` — API tests, including migrations and the skill drift test
+- `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
+- `public/` — `index.html`, `style.css`, icons
+- `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
+- `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
+- `skills/evelane/SKILL.md` — the agent skill: how to use the board over HTTP
+
+## Invariants
+
+- Every API route has tests in `src/server.test.ts`.
+- A schema change needs a migration in `createDb` that upgrades existing databases, plus a test that opens a database in the old shape.
+- An API change updates `skills/evelane/SKILL.md` in the same commit. A test fails if a route is not documented there.
+- Column names and ids are data, not code: nothing outside a board's own seed may assume them.
+- Never edit `evelane.db` by hand; use the API.
+
+## Provider neutrality
+
+This repo works with any agent tool and model. Instructions live in this file, not in tool-specific files (no `CLAUDE.md`, `.cursorrules`, etc.). Shared agent assets such as skills live in `skills/` as plain `SKILL.md` folders and must not depend on one tool.
+
+## Board tracking
+
+Track work on the **Evelane** board using the `evelane` skill (`skills/evelane/SKILL.md`). Find it with `GET /api/boards?name=Evelane`.
+
+- Starting a task: move its card to the **In Progress** column. Leave it there until the user approves; never move a card to **Done** yourself.
+- Feedback rounds reuse the existing card. Genuinely new tasks get a new card tagged with their phase.
+- Each phase ends with a gate card "Phase N — final approval" in **In Progress**; only the user closes it.
+- Update the board before reporting work as done.
+
+## Dogfooding
+
+You use Evelane while developing it. When an idea comes up for improving the board from a user's point of view (friction, a missing feature, a confusing behavior), add a card to the **Backlog** column of the Evelane board tagged **AI Suggestion**, with a short note on what you hit and why it matters. Don't implement it unless asked.

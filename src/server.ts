@@ -218,7 +218,19 @@ export function createApp(
     log("http", `${c.req.method} ${c.req.path} ${c.res.status} ${ms}ms`);
   });
 
-  app.get("/api/boards", (c) => c.json(db.query("SELECT id, name FROM boards ORDER BY id").all()));
+  app.get("/api/boards", (c) => {
+    // Optional `?name=` filter: case-insensitive exact match. Names are not
+    // unique, so the result is always an array.
+    const name = c.req.query("name");
+    if (name !== undefined) {
+      return c.json(
+        db
+          .query("SELECT id, name FROM boards WHERE name = ? COLLATE NOCASE ORDER BY id")
+          .all(name.trim()),
+      );
+    }
+    return c.json(db.query("SELECT id, name FROM boards ORDER BY id").all());
+  });
 
   app.post("/api/boards", async (c) => {
     const { name } = await c.req.json<{ name?: string }>();

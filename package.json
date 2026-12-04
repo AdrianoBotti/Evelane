@@ -10,12 +10,16 @@
     "start": "bun run src/main.ts",
     "bundle": "bun run build:client && bun build --compile src/main.ts --define EVELANE_COMPILED=true --outfile evelane",
     "bundle:win": "bun run build:client && bun build --compile src/main.ts --target=bun-windows-x64 --define EVELANE_COMPILED=true --windows-hide-console --outfile evelane.exe",
-    "test": "bun test"
+    "test": "bun test",
+    "check": "tsc --noEmit && bun test",
+    "install-skill": "bun scripts/install-skill.ts",
+    "server": "bash scripts/server.sh"
   },
   "dependencies": {
     "hono": "^4.6.0"
   },
   "devDependencies": {
-    "@types/bun": "^1.2.0"
+    "@types/bun": "^1.2.0",
+    "typescript": "^7.0.2"
   }
 }

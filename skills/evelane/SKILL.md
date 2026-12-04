@@ -1,0 +1,87 @@
+---
+name: evelane
+description: Use the Evelane Kanban board over its HTTP API — find a project's board, read its columns, and create, move, reorder, split and tag cards. Load when a project tracks its work on Evelane or the user mentions its board.
+---
+
+# Evelane board
+
+Evelane is a local, self-hosted Kanban board. Each project usually has its own board. The board is a tool: how a project uses it (which columns, which workflow) is up to that project and its user.
+
+- Server: `http://localhost:4747` by default (`PORT` / `HOST` env vars). If it doesn't answer, start it yourself: this skill folder lives in the Evelane repo (it is usually installed as a symlink), so resolve the folder's real path and run `scripts/server.sh start` from the repo root two levels up. Ask the user only if that fails.
+- Data: `evelane.db` next to the server. Never edit it directly; always go through the API.
+- Requests and responses are JSON. Errors come back as plain text with status 400 (invalid input), 404 (not found) or 409 (conflict).
+
+## Finding the board
+
+A project names its board in its own instructions (AGENTS.md or similar). Look it up by name:
+
+- `GET /api/boards?name=<name>` → array of `{id, name}`; case-insensitive exact match. Names are not unique: if more than one board matches, ask the user which one.
+- If the project gives a board id instead, use it directly.
+
+If no board exists and the user wants one, create it with `POST /api/boards`.
+
+## Columns are per board
+
+Do **not** assume column names or ids. Every board defines its own columns, and users rename, add, reorder and delete them. New boards get a starter set, but nothing should depend on it.
+
+Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`. Each has an `id` (opaque string — use it in `column_id` fields), a `title` and a `color`. Pick a column by the role the project describes ("the in-progress column", "the review column"), matching on `title`. If the right column is unclear, ask.
+
+## Endpoints
+
+Boards
+- `GET /api/boards` — list boards `[{id, name}]`; optional `?name=` filter (see above)
+- `POST /api/boards` — create `{name}` → `{id, name}`; the board gets the starter columns
+- `GET /api/boards/:id` — `{board, columns, cards, tags}`; cards are ordered by column, then position, and each has `tag_ids`
+- `PATCH /api/boards/:id` — rename `{name}`
+- `DELETE /api/boards/:id` — delete the board with its columns, cards and tags
+
+Columns
+- `POST /api/boards/:id/columns` — create `{title, color?, position?}`; titles are unique per board (case-insensitive, 409); `color` is hex `#rrggbb`; `position` is a 0-based index, default last
+- `PATCH /api/boards/:id/columns/:colId` — `{title?, color?, position?}`; `position` moves the column
+- `DELETE /api/boards/:id/columns/:colId` — only when the column is empty and is not the board's last column (409 otherwise)
+
+Cards
+- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}`; without a valid `column_id` the card goes to the board's first column; appended at the end
+- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?}`; `position` is the 0-based index among the other cards of the target column (clamped); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list
+- `DELETE /api/cards/:id`
+- `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
+
+Tags (per board, at most 4 per card)
+- `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
+- `PATCH /api/tags/:id` — `{name?, color?}`
+- `DELETE /api/tags/:id` — also removes it from every card
+
+## Suggested workflow
+
+A convention that works well for agent-driven development. The project's instructions decide what applies; follow them where they differ.
+
+1. Starting a task: move its card to the board's in-progress column.
+2. Leave it there until the user approves the work. Don't move cards to the done column on your own.
+3. A feedback round reuses the existing card instead of creating a new one.
+4. A genuinely new task gets a new card, tagged with its phase or area.
+5. Large tasks: create an epic card, then split it into tasks.
+6. Each phase ends with a gate card "Phase N — final approval" that only the user closes.
+7. Update the board before reporting work as done.
+
+## Examples
+
+```sh
+# Find the board
+curl -s 'http://localhost:4747/api/boards?name=MyProject'
+
+# Read its columns, cards and tags
+curl -s http://localhost:4747/api/boards/<board-id>
+
+# Move a card to a column (id from `columns`), at the top
+curl -s -X PATCH http://localhost:4747/api/cards/<card-id> \
+  -H 'Content-Type: application/json' -d '{"column_id":"<column-id>","position":0}'
+
+# Create a tagged card
+curl -s -X POST http://localhost:4747/api/boards/<board-id>/cards \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Task","column_id":"<column-id>","tag_ids":[<tag-id>]}'
+
+# Split an epic into tasks
+curl -s -X POST http://localhost:4747/api/cards/<card-id>/split \
+  -H 'Content-Type: application/json' -d '{"tasks":["A","B"]}'
+```

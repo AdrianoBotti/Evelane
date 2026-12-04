@@ -83,6 +83,38 @@ async function createTag(
 // ---------- Boards ----------
 
 describe("boards", () => {
+  test("finds boards by name, case-insensitively", async () => {
+    const { app } = fresh();
+    const a = await createBoard(app, "Evelane");
+    await createBoard(app, "Other");
+    const r = await req(app, "GET", "/api/boards?name=evelane");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual([{ id: a.id, name: "Evelane" }]);
+  });
+
+  test("name filter returns every match and an empty array for none", async () => {
+    const { app } = fresh();
+    const a = await createBoard(app, "Dup");
+    const b = await createBoard(app, "dup");
+    const all = (await (await req(app, "GET", "/api/boards?name=DUP")).json()) as Board[];
+    expect(all.map((x) => x.id)).toEqual([a.id, b.id]);
+    expect(await (await req(app, "GET", "/api/boards?name=missing")).json()).toEqual([]);
+  });
+
+  test("name filter does not match partial names", async () => {
+    const { app } = fresh();
+    await createBoard(app, "Evelane");
+    expect(await (await req(app, "GET", "/api/boards?name=Eve")).json()).toEqual([]);
+  });
+
+  test("lists all boards without a name filter", async () => {
+    const { app } = fresh();
+    await createBoard(app, "A");
+    await createBoard(app, "B");
+    const all = (await (await req(app, "GET", "/api/boards")).json()) as Board[];
+    expect(all.map((x) => x.name)).toEqual(["A", "B"]);
+  });
+
   test("creates a board and trims its name", async () => {
     const { app } = fresh();
     const board = await createBoard(app, "  Test Board  ");
@@ -1071,5 +1103,20 @@ describe("persistence", () => {
     db.close();
 
     unlinkSync(file);
+  });
+});
+
+// ---------- Agent skill ----------
+
+describe("evelane skill", () => {
+  test("documents every API route", async () => {
+    const { app } = fresh();
+    const skill = await Bun.file(join(import.meta.dir, "..", "skills", "evelane", "SKILL.md")).text();
+    const routes = app.routes
+      .filter((r) => r.path.startsWith("/api/") && r.method !== "ALL")
+      .map((r) => `${r.method} ${r.path}`);
+    expect(routes.length).toBeGreaterThan(0);
+    const missing = [...new Set(routes)].filter((r) => !skill.includes(`\`${r}`));
+    expect(missing).toEqual([]);
   });
 });

@@ -42,8 +42,21 @@ Open http://localhost:4747.
 | `bun run start` | Run the server in production style |
 | `bun run build:client` | Build the frontend |
 | `bun test` | Run the test suite |
+| `bun run check` | Typecheck and run the tests |
+| `bun run install-skill` | Symlink the agent skill into local agent tools |
 | `bun run bundle` | Build a single Linux executable (`./evelane`) |
 | `bun run bundle:win` | Cross-compile a single Windows executable (`./evelane.exe`) |
+
+## Using Evelane from AI agents
+
+Evelane ships an agent skill, [`skills/evelane/SKILL.md`](skills/evelane/SKILL.md), that documents the HTTP API and a suggested workflow. It's a plain `SKILL.md` folder, so it works with any agent tool that reads skills.
+
+1. Run `bun run install-skill` to symlink it into the skill folders of local agent tools (`~/.config/opencode/skills`, `~/.claude/skills`). Pass other folders as arguments to link there instead.
+2. In each project that should use the board, name its board in the project's agent instructions (for example `AGENTS.md`): "Track work on the Evelane board named *MyProject*". Add which columns mean what and any workflow rules you want; the skill doesn't assume column names.
+
+Agents find a board with `GET /api/boards?name=<name>` (case-insensitive exact match; returns an array).
+
+Contributor guidelines for agents working on Evelane itself are in [`AGENTS.md`](AGENTS.md).
 
 ## Configuration
 
