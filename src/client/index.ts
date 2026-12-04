@@ -421,6 +421,7 @@ function renderCard(card: Card): string {
       <div class="card-title">${esc(card.title)}</div>
       ${chips}
       ${notes}
+      <div class="card-id">#${card.id}</div>
     </div>
   `;
 }
@@ -866,6 +867,7 @@ function renderDrawerChrome() {
   colEl.textContent = col ? col.title : "";
   colEl.style.setProperty("--col-color", safeColor(col?.color ?? ""));
   const isEdit = drawer.mode === "edit";
+  $("#drawer-card-id").textContent = isEdit ? `#${drawer.cardId}` : "";
   $("#drawer-create-hint").style.display = isEdit ? "none" : "";
   $("#drawer-split").style.display = isEdit ? "" : "none";
   $("#drawer-delete").style.display = isEdit ? "" : "none";

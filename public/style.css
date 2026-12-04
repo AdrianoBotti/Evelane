@@ -543,6 +543,15 @@ body {
   padding-right: 16px;
 }
 
+.card-id {
+  margin: 4px -4px -4px 0;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
 .card-tag {
   display: inline-block;
   margin-top: 6px;
@@ -881,6 +890,17 @@ button.danger {
   height: 9px;
   border-radius: 50%;
   background: var(--col-color);
+}
+
+.drawer-card-id {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  user-select: all;
+}
+
+.drawer-card-id:empty {
+  display: none;
 }
 
 .drawer-status {
