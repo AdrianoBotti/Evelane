@@ -41,7 +41,8 @@ Open http://localhost:4747.
 | `bun run dev` | Build the client and run the server with hot reload |
 | `bun run start` | Run the server in production style |
 | `bun run build:client` | Build the frontend |
-| `bun test` | Run the test suite |
+| `bun test` | Run the server/API tests |
+| `bun run e2e` | Run the Playwright UI tests (headless Chromium) |
 | `bun run check` | Typecheck and run the tests |
 | `bun run install-agent-assets` | Install the agent skill and subagents into local agent tools |
 | `bun run bundle` | Build a single Linux executable (`./evelane`) |

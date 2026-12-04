@@ -1,0 +1,214 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+// Each test builds its own board through the API, then opens it in the UI by
+// presetting the saved-board preference.
+
+interface Fixture {
+  boardId: number;
+  tagId: number;
+  cards: Record<string, number>;
+}
+
+let seq = 0;
+
+async function setup(
+  request: APIRequestContext,
+  cards: { title: string; column: string; tagged?: boolean }[],
+): Promise<Fixture> {
+  const board = await (
+    await request.post("/api/boards", { data: { name: `e2e ${Date.now()}-${seq++}` } })
+  ).json();
+  const tag = await (await request.post(`/api/boards/${board.id}/tags`, { data: { name: "x" } })).json();
+  const ids: Record<string, number> = {};
+  for (const c of cards) {
+    const card = await (
+      await request.post(`/api/boards/${board.id}/cards`, {
+        data: { title: c.title, column_id: c.column, tag_ids: c.tagged ? [tag.id] : [] },
+      })
+    ).json();
+    ids[c.title] = card.id;
+  }
+  return { boardId: board.id, tagId: tag.id, cards: ids };
+}
+
+async function open(page: Page, boardId: number, opts: { sidebarOpen?: boolean } = {}) {
+  await page.addInitScript(
+    ([id, sidebar]) => {
+      if (sessionStorage.getItem("e2e-init")) return; // only on the first load
+      sessionStorage.setItem("e2e-init", "1");
+      localStorage.setItem("evelane.board", String(id));
+      localStorage.setItem("evelane.sidebarOpen", sidebar ? "1" : "0");
+    },
+    [boardId, opts.sidebarOpen ?? false] as const,
+  );
+  await page.goto("/");
+  await expect(page.locator(".column").first()).toBeVisible();
+}
+
+async function columnTitles(request: APIRequestContext, boardId: number): Promise<string[]> {
+  const d = await (await request.get(`/api/boards/${boardId}`)).json();
+  return d.columns.map((c: { title: string }) => c.title);
+}
+
+async function cardOrder(request: APIRequestContext, boardId: number, column: string): Promise<string> {
+  const d = await (await request.get(`/api/boards/${boardId}`)).json();
+  return d.cards
+    .filter((c: { column_id: string }) => c.column_id === column)
+    .map((c: { title: string }) => c.title)
+    .join("");
+}
+
+const card = (page: Page, column: string, title: string) =>
+  page.locator(`[data-dropzone="${column}"] .card`).filter({
+    has: page.locator(".card-title", { hasText: new RegExp(`^${title}$`) }),
+  });
+
+// HTML5 drag with small mouse steps: the drop index logic moves the ghost one
+// card at a time as the pointer crosses each card's edge band.
+async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 5, from.y + 5, { steps: 3 });
+  await page.mouse.move(to.x, to.y, { steps: 60 });
+  await page.mouse.up();
+}
+
+async function box(locator: ReturnType<Page["locator"]>) {
+  const b = await locator.boundingBox();
+  if (!b) throw new Error("element not visible");
+  return b;
+}
+
+/** Counts PATCH requests made while `fn` runs. */
+async function patchesDuring(page: Page, fn: () => Promise<void>): Promise<number> {
+  let n = 0;
+  const onRequest = (r: { method(): string }) => {
+    if (r.method() === "PATCH") n++;
+  };
+  page.on("request", onRequest);
+  await fn();
+  await page.waitForLoadState("networkidle");
+  page.off("request", onRequest);
+  return n;
+}
+
+test.describe("cards", () => {
+  test("reorder inside a column is saved and survives editing another card", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+      { title: "C", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    const a = await box(card(page, "todo", "A"));
+    const c = await box(card(page, "todo", "C"));
+    await drag(page, { x: c.x + c.width / 2, y: c.y + 10 }, { x: a.x + a.width / 2, y: a.y + 3 });
+    await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("CAB");
+
+    await card(page, "todo", "B").click();
+    await page.fill("#card-notes", "edited");
+    await page.click("#modal-save");
+    await expect(page.locator("#modal")).toBeHidden();
+    await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("CAB");
+    await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["C", "A", "B"]);
+  });
+
+  test("dropping a card in place sends no request", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    const a = await box(card(page, "todo", "A"));
+    const n = await patchesDuring(page, () =>
+      drag(page, { x: a.x + a.width / 2, y: a.y + 10 }, { x: a.x + a.width / 2, y: a.y + a.height / 2 }),
+    );
+    expect(n).toBe(0);
+    expect(await cardOrder(request, f.boardId, "todo")).toBe("AB");
+  });
+
+  test("moves a card to another column", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    const b = await box(card(page, "todo", "B"));
+    const zone = await box(page.locator('[data-dropzone="doing"]'));
+    await drag(page, { x: b.x + b.width / 2, y: b.y + 10 }, { x: zone.x + zone.width / 2, y: zone.y + 20 });
+    await expect.poll(() => cardOrder(request, f.boardId, "doing")).toBe("B");
+    expect(await cardOrder(request, f.boardId, "todo")).toBe("A");
+  });
+
+  test("with a tag filter, a drop is placed among all cards of the column", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo", tagged: true },
+      { title: "B", column: "todo" },
+      { title: "C", column: "todo", tagged: true },
+    ]);
+    await open(page, f.boardId);
+    await page.click(`.tag-chip[data-filter="${f.tagId}"]`);
+    await expect(card(page, "todo", "B")).toHaveCount(0);
+    // A below C (the only other visible card) → after C in the full list.
+    const a = await box(card(page, "todo", "A"));
+    const c = await box(card(page, "todo", "C"));
+    await drag(page, { x: a.x + a.width / 2, y: a.y + 10 }, { x: c.x + c.width / 2, y: c.y + c.height - 3 });
+    await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("BCA");
+  });
+
+  test("with a tag filter, the only visible card dropped on its own column stays put", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "B", column: "doing" },
+      { title: "E", column: "doing", tagged: true },
+    ]);
+    await open(page, f.boardId);
+    await page.click(`.tag-chip[data-filter="${f.tagId}"]`);
+    const e = await box(card(page, "doing", "E"));
+    const n = await patchesDuring(page, () =>
+      drag(page, { x: e.x + e.width / 2, y: e.y + 10 }, { x: e.x + e.width / 2, y: e.y + e.height + 60 }),
+    );
+    expect(n).toBe(0);
+    expect(await cardOrder(request, f.boardId, "doing")).toBe("BE");
+  });
+});
+
+test.describe("columns", () => {
+  test("dragging a column header moves the column and its cards", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const first = await box(page.locator(".column").first());
+    const header = await box(page.locator('[data-col-drag="done"]'));
+    await drag(page, { x: header.x + 30, y: header.y + header.height / 2 }, { x: first.x + 10, y: first.y + 20 });
+    await expect
+      .poll(() => columnTitles(request, f.boardId))
+      .toEqual(["Done", "Backlog", "To Do", "In Progress"]);
+    expect(await cardOrder(request, f.boardId, "todo")).toBe("A");
+    await expect(page.locator(".column-header h3")).toContainText(["Done", "Backlog", "To Do", "In Progress"]);
+  });
+});
+
+test.describe("preferences", () => {
+  test("reload keeps the open board and the sidebar state", async ({ page, request }) => {
+    const other = await setup(request, []);
+    const f = await setup(request, []);
+    await open(page, other.boardId);
+    await expect(page.locator("#sidebar")).toHaveClass(/collapsed/);
+    await page.click("#sidebar-toggle");
+    await page.locator(".board-item").filter({ has: page.locator(`text=e2e`) }).last().locator(".board-name").click();
+    const name = (await (await request.get(`/api/boards/${f.boardId}`)).json()).board.name;
+    await expect(page.locator("#board-title")).toHaveText(name);
+
+    await page.reload();
+    await expect(page.locator("#board-title")).toHaveText(name);
+    await expect(page.locator("#sidebar")).not.toHaveClass(/collapsed/);
+  });
+
+  test("falls back to the first board when the saved one is gone", async ({ page, request }) => {
+    await setup(request, []); // at least one board remains
+    const f = await setup(request, []);
+    await request.delete(`/api/boards/${f.boardId}`);
+    await open(page, f.boardId);
+    const boards = await (await request.get("/api/boards")).json();
+    await expect(page.locator("#board-title")).toHaveText(boards[0].name);
+  });
+});

@@ -6,7 +6,8 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 
 - `bun run dev` — build the client and run the server with hot reload (http://localhost:4747)
 - `bun run check` — typecheck and tests; must pass before reporting work as done
-- `bun test` — tests only
+- `bun test` — server/API tests only
+- `bun run e2e` — Playwright UI suite (`tests/e2e/*.e2e.ts`, headless Chromium); starts its own server on port 4848 with an in-memory database, never the real one. First time on a machine: `bunx playwright install chromium`
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
@@ -23,6 +24,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 - `src/server.ts` — schema, migrations (`createDb`), seed data, all HTTP routes (`createApp`)
 - `src/server.test.ts` — API tests, including migrations and the skill drift test
+- `tests/e2e/` — Playwright UI tests and their throwaway server; config in `playwright.config.ts`
 - `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
 - `public/` — `index.html`, `style.css`, icons
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
@@ -33,6 +35,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 ## Invariants
 
 - Every API route has tests in `src/server.test.ts`.
+- A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
 - A schema change needs a migration in `createDb` that upgrades existing databases, plus a test that opens a database in the old shape.
 - An API change updates `skills/evelane/SKILL.md` in the same commit. A test fails if a route is not documented there.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.

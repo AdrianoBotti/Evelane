@@ -14,12 +14,14 @@
     "check": "tsc --noEmit && bun test",
     "install-skill": "bun scripts/install-agent-assets.ts",
     "server": "bash scripts/server.sh",
-    "install-agent-assets": "bun scripts/install-agent-assets.ts"
+    "install-agent-assets": "bun scripts/install-agent-assets.ts",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "hono": "^4.6.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@types/bun": "^1.2.0",
     "typescript": "^7.0.2"
   }

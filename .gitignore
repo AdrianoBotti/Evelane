@@ -6,3 +6,5 @@ public/index.js
 src/assets.ts
 /evelane
 /evelane.exe
+test-results/
+playwright-report/
