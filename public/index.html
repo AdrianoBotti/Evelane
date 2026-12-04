@@ -66,6 +66,21 @@
             </div>
           </div>
         </section>
+        <section id="drawer-log" class="drawer-section">
+          <div class="log-header">
+            <h4>Log</h4>
+            <span class="spacer"></span>
+            <label class="log-details-label" title="Also show automatic events">
+              <input type="checkbox" id="log-details" />
+              Details
+            </label>
+          </div>
+          <div id="log-list" class="log-list"></div>
+          <div class="log-add">
+            <textarea id="log-text" rows="1" placeholder="Add an entry…" title="Enter to add, Shift+Enter for a new line"></textarea>
+            <button id="log-add" type="button" class="primary">Add</button>
+          </div>
+        </section>
       </div>
       <footer class="drawer-footer">
         <button id="drawer-split" class="danger" type="button">Split</button>

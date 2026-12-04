@@ -30,6 +30,54 @@ interface CardRow {
   notes: string;
 }
 
+// A card's log: manual entries (kind "note") written by people or agents, and
+// automatic events recorded by the server when a card changes.
+type EventKind = "note" | "created" | "moved" | "title" | "notes" | "tags" | "split";
+type Author = "You" | "Agent";
+interface EventRow {
+  id: number;
+  card_id: number;
+  kind: EventKind;
+  text: string;
+  author: Author;
+  created_at: string;
+  // When and by whom a manual entry's text was last changed; null if never edited.
+  edited_at: string | null;
+  edited_by: Author | null;
+}
+
+const EVENT_COLUMNS = "id, card_id, kind, text, author, created_at, edited_at, edited_by";
+const NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
+
+// The web UI identifies itself with this header; any other client is an agent.
+export const CLIENT_HEADER = "X-Evelane-Client";
+function authorOf(header: string | undefined): Author {
+  return header?.trim().toLowerCase() === "web" ? "You" : "Agent";
+}
+
+function addEvent(db: Database, cardId: number, kind: EventKind, text: string, author: Author): EventRow {
+  const info = db
+    .query("INSERT INTO card_events (card_id, kind, text, author) VALUES (?, ?, ?, ?)")
+    .run(cardId, kind, text, author);
+  return db
+    .query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ?`)
+    .get(Number(info.lastInsertRowid)) as EventRow;
+}
+
+function columnTitle(db: Database, boardId: number, colId: string): string {
+  const row = db
+    .query("SELECT title FROM columns WHERE board_id = ? AND id = ?")
+    .get(boardId, colId) as { title: string } | undefined;
+  return row?.title ?? colId;
+}
+
+function tagNames(db: Database, ids: number[]): string[] {
+  return ids.map((id) => {
+    const row = db.query("SELECT name FROM tags WHERE id = ?").get(id) as { name: string } | undefined;
+    return row?.name ?? `#${id}`;
+  });
+}
+
 function boardColumns(db: Database, boardId: number): ColumnRow[] {
   return db
     .query(
@@ -161,6 +209,19 @@ export function createDb(path: string): Database {
       mode TEXT NOT NULL CHECK (mode IN ('with', 'without')),
       PRIMARY KEY (board_id, tag_id)
     );
+    -- Per-card log. kind "note" is a manual entry (deletable); every other
+    -- kind is an automatic event (permanent). Deleting a card drops its log.
+    CREATE TABLE IF NOT EXISTS card_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      text TEXT NOT NULL,
+      author TEXT NOT NULL CHECK (author IN ('You', 'Agent')),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      edited_at TEXT,
+      edited_by TEXT CHECK (edited_by IN ('You', 'Agent'))
+    );
+    CREATE INDEX IF NOT EXISTS card_events_card ON card_events(card_id, id);
   `);
   const cardCols = db.query("PRAGMA table_info(cards)").all() as { name: string }[];
   if (cardCols.some((c) => c.name === "tag_id")) {
@@ -168,6 +229,13 @@ export function createDb(path: string): Database {
       "INSERT OR IGNORE INTO card_tags (card_id, tag_id) SELECT id, tag_id FROM cards WHERE tag_id IS NOT NULL",
     );
     db.exec("ALTER TABLE cards DROP COLUMN tag_id");
+  }
+  const eventCols = db.query("PRAGMA table_info(card_events)").all() as { name: string }[];
+  if (!eventCols.some((c) => c.name === "edited_at")) {
+    db.exec("ALTER TABLE card_events ADD COLUMN edited_at TEXT");
+  }
+  if (!eventCols.some((c) => c.name === "edited_by")) {
+    db.exec("ALTER TABLE card_events ADD COLUMN edited_by TEXT CHECK (edited_by IN ('You', 'Agent'))");
   }
 
   // Backfill the default columns for boards created before columns existed.
@@ -525,17 +593,22 @@ export function createApp(
     const tagIds = validateTagIds(db, boardId, tag_ids);
     if (tagIds === null) return c.text("Tag not found", 400);
     if (tagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
+    const author = authorOf(c.req.header(CLIENT_HEADER));
     const { max } = db
       .query("SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ?")
       .get(boardId, column) as { max: number };
-    const info = db
-      .query(
-        "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
-      )
-      .run(boardId, column, max + 1, title.trim(), notes);
-    const id = Number(info.lastInsertRowid);
-    const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
-    for (const t of tagIds) insertLink.run(id, t);
+    const id = db.transaction(() => {
+      const info = db
+        .query(
+          "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(boardId, column, max + 1, title.trim(), notes);
+      const id = Number(info.lastInsertRowid);
+      const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
+      for (const t of tagIds) insertLink.run(id, t);
+      addEvent(db, id, "created", `Created in ${columnTitle(db, boardId, column)}`, author);
+      return id;
+    })();
     return c.json(
       {
         id,
@@ -579,6 +652,13 @@ export function createApp(
         ? column_id
         : card.column_id;
     const moving = column_id !== undefined || position !== undefined;
+    const author = authorOf(c.req.header(CLIENT_HEADER));
+    const nextNotes = notes ?? card.notes;
+    const oldTagIds = (
+      db.query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id").all(id) as {
+        tag_id: number;
+      }[]
+    ).map((r) => r.tag_id);
 
     db.transaction(() => {
       if (moving) {
@@ -606,17 +686,35 @@ export function createApp(
         }
         db.query(
           "UPDATE cards SET column_id = ?, title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
-        ).run(targetColumn, nextTitle, notes ?? card.notes, id);
+        ).run(targetColumn, nextTitle, nextNotes, id);
       } else {
         db.query(
           "UPDATE cards SET title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
-        ).run(nextTitle, notes ?? card.notes, id);
+        ).run(nextTitle, nextNotes, id);
       }
 
       if (nextTagIds !== null) {
         db.query("DELETE FROM card_tags WHERE card_id = ?").run(id);
         const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
         for (const t of nextTagIds) insertLink.run(id, t);
+      }
+
+      // Log what changed. Reordering within a column is not logged, and edits
+      // never record the old or new text.
+      if (targetColumn !== card.column_id) {
+        const from = columnTitle(db, card.board_id, card.column_id);
+        const to = columnTitle(db, card.board_id, targetColumn);
+        addEvent(db, id, "moved", `Moved from ${from} to ${to}`, author);
+      }
+      if (nextTitle !== card.title) addEvent(db, id, "title", "Title edited", author);
+      if (nextNotes !== card.notes) addEvent(db, id, "notes", "Notes edited", author);
+      if (nextTagIds !== null) {
+        const added = nextTagIds.filter((t) => !oldTagIds.includes(t));
+        const removed = oldTagIds.filter((t) => !nextTagIds!.includes(t));
+        const parts: string[] = [];
+        if (added.length > 0) parts.push(`added ${tagNames(db, added).join(", ")}`);
+        if (removed.length > 0) parts.push(`removed ${tagNames(db, removed).join(", ")}`);
+        if (parts.length > 0) addEvent(db, id, "tags", `Tags changed: ${parts.join("; ")}`, author);
       }
     })();
 
@@ -642,6 +740,7 @@ export function createApp(
     if (titles.length === 0) return c.text("At least one task is required", 400);
     const columns = boardColumns(db, epic.board_id);
     const column = columns.some((col) => col.id === column_id) ? column_id! : epic.column_id;
+    const author = authorOf(c.req.header(CLIENT_HEADER));
 
     const result = db.transaction(() => {
       const epicTags = db
@@ -675,6 +774,7 @@ export function createApp(
         const info = insert.run(epic.board_id, column, max + i + 1, t);
         const cid = Number(info.lastInsertRowid);
         for (const tagId of tagIds) insertLink.run(cid, tagId);
+        addEvent(db, cid, "split", `Created by split from #${epic.id} (${epic.title})`, author);
         return { id: cid, title: t };
       });
 
@@ -686,6 +786,63 @@ export function createApp(
     })();
 
     return c.json(result, 201);
+  });
+
+  app.get("/api/cards/:id/events", (c) => {
+    const id = Number(c.req.param("id"));
+    const card = db.query("SELECT id FROM cards WHERE id = ?").get(id);
+    if (!card) return c.text("Card not found", 404);
+    const all = ["1", "true"].includes(c.req.query("all") ?? "");
+    const events = db
+      .query(
+        `SELECT ${EVENT_COLUMNS} FROM card_events
+         WHERE card_id = ? ${all ? "" : "AND kind = 'note'"} ORDER BY id`,
+      )
+      .all(id) as EventRow[];
+    return c.json(events);
+  });
+
+  app.post("/api/cards/:id/events", async (c) => {
+    const id = Number(c.req.param("id"));
+    const card = db.query("SELECT id FROM cards WHERE id = ?").get(id);
+    if (!card) return c.text("Card not found", 404);
+    const { text } = await c.req.json<{ text?: unknown }>();
+    if (typeof text !== "string" || !text.trim()) return c.text("Entry text is required", 400);
+    const event = addEvent(db, id, "note", text.trim(), authorOf(c.req.header(CLIENT_HEADER)));
+    return c.json(event, 201);
+  });
+
+  // Manual entries can be edited by anyone; the entry keeps its author and
+  // creation time and gets `edited_at`/`edited_by`, so the change stays visible.
+  app.patch("/api/cards/:id/events/:eventId", async (c) => {
+    const id = Number(c.req.param("id"));
+    const eventId = Number(c.req.param("eventId"));
+    const event = db
+      .query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ? AND card_id = ?`)
+      .get(eventId, id) as EventRow | undefined;
+    if (!event) return c.text("Entry not found", 404);
+    if (event.kind !== "note") return c.text("Automatic events cannot be edited", 409);
+    const { text } = await c.req.json<{ text?: unknown }>();
+    if (typeof text !== "string" || !text.trim()) return c.text("Entry text is required", 400);
+    if (text.trim() === event.text) return c.json(event);
+    db.query(`UPDATE card_events SET text = ?, edited_at = ${NOW_ISO}, edited_by = ? WHERE id = ?`).run(
+      text.trim(),
+      authorOf(c.req.header(CLIENT_HEADER)),
+      eventId,
+    );
+    return c.json(db.query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ?`).get(eventId));
+  });
+
+  app.delete("/api/cards/:id/events/:eventId", (c) => {
+    const id = Number(c.req.param("id"));
+    const eventId = Number(c.req.param("eventId"));
+    const event = db
+      .query("SELECT kind FROM card_events WHERE id = ? AND card_id = ?")
+      .get(eventId, id) as { kind: EventKind } | undefined;
+    if (!event) return c.text("Entry not found", 404);
+    if (event.kind !== "note") return c.text("Automatic events cannot be deleted", 409);
+    db.query("DELETE FROM card_events WHERE id = ?").run(eventId);
+    return c.json({ ok: true });
   });
 
   app.delete("/api/cards/:id", (c) => {

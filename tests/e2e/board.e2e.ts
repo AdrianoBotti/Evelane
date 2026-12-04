@@ -526,3 +526,172 @@ test.describe("card drawer", () => {
     await expect(page.locator("#drawer-column")).toHaveText("Backlog");
   });
 });
+
+test.describe("card log", () => {
+  const entries = (page: Page) => page.locator("#log-list .log-entry");
+
+  async function events(request: APIRequestContext, cardId: number) {
+    return (await (await request.get(`/api/cards/${cardId}/events?all=1`)).json()) as {
+      id: number;
+      kind: string;
+      text: string;
+      author: string;
+      edited_at: string | null;
+      edited_by: string | null;
+    }[];
+  }
+
+  test("adds manual entries as You; Enter adds, Shift+Enter is a new line", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await expect(page.locator("#log-list")).toHaveText("No entries yet.");
+    await page.locator("#log-text").click();
+    await page.keyboard.type("line one");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("line two");
+    await page.keyboard.press("Enter");
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page).locator(".log-text")).toHaveText("line one\nline two");
+    await expect(entries(page).locator(".log-author")).toHaveText("You");
+    await expect(page.locator("#log-text")).toHaveValue("");
+    await page.fill("#log-text", "second");
+    await page.click("#log-add");
+    await expect(entries(page).locator(".log-text")).toHaveText(["line one\nline two", "second"]);
+    const notes = (await events(request, f.cards.A)).filter((e) => e.kind === "note");
+    expect(notes.map((e) => [e.text, e.author])).toEqual([
+      ["line one\nline two", "You"],
+      ["second", "You"],
+    ]);
+  });
+
+  test("details shows automatic events, including edits made in the drawer", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "from agent" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page).locator(".log-author")).toHaveText("Agent");
+    await page.fill("#card-title", "B");
+    await page.locator("#card-title").blur();
+    await expect.poll(async () => (await events(request, f.cards.A)).map((e) => e.kind)).toContain("title");
+    await page.check("#log-details");
+    await expect(entries(page).locator(".log-text")).toHaveText([
+      "Created in To Do",
+      "from agent",
+      "Title edited",
+    ]);
+    await expect(page.locator('#log-list .log-entry[data-kind="title"] .log-author')).toHaveText("You");
+    // Automatic events can't be deleted.
+    await expect(page.locator("#log-list .log-entry.auto .log-delete")).toHaveCount(0);
+    await page.uncheck("#log-details");
+    await expect(entries(page)).toHaveCount(1);
+  });
+
+  test("deletes a manual entry", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "gone soon" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await entries(page).locator(".log-delete").click();
+    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#log-list")).toHaveText("No entries yet.");
+    expect((await events(request, f.cards.A)).filter((e) => e.kind === "note")).toEqual([]);
+  });
+
+  test("edits a manual entry: Enter saves and marks it edited, Escape cancels", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "draft" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await expect(entries(page).locator(".log-edited")).toHaveCount(0);
+
+    // Escape cancels the edit and leaves the drawer open.
+    await entries(page).locator(".log-edit").click();
+    await page.locator(".log-edit-text").fill("discarded");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeVisible();
+    await expect(entries(page).locator(".log-text")).toHaveText("draft");
+
+    await entries(page).locator(".log-edit").click();
+    await page.locator(".log-edit-text").fill("final");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("text");
+    await page.keyboard.press("Enter");
+    await expect(entries(page).locator(".log-text")).toHaveText("final\ntext");
+    // The entry keeps its author (Agent) and shows who edited it (You) and when.
+    await expect(entries(page).locator(".log-author")).toHaveText("Agent");
+    await expect(entries(page).locator(".log-edited")).toHaveText(/^Edited by You · .+/);
+    const [note] = (await events(request, f.cards.A)).filter((e) => e.kind === "note");
+    expect(note.text).toBe("final\ntext");
+    expect(note.edited_by).toBe("You");
+    await expect(entries(page).locator(".log-edited time")).toHaveAttribute("datetime", note.edited_at!);
+
+    // The Save button works too; automatic events have no edit button.
+    await entries(page).locator(".log-edit").click();
+    await page.locator(".log-edit-text").fill("again");
+    await page.click(".log-edit-save");
+    await expect(entries(page).locator(".log-text")).toHaveText("again");
+    await page.check("#log-details");
+    await expect(page.locator("#log-list .log-entry.auto .log-edit")).toHaveCount(0);
+  });
+
+  test("adding an entry while another is being edited keeps the draft", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "first" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await entries(page).locator(".log-edit").click();
+    await page.locator(".log-edit-text").fill("half-typed");
+    await page.fill("#log-text", "second");
+    await page.click("#log-add");
+    await expect(entries(page)).toHaveCount(2);
+    await expect(entries(page).nth(1).locator(".log-text")).toHaveText("second");
+    await expect(page.locator(".log-edit-text")).toHaveValue("half-typed");
+  });
+
+  test("switching the editor to another entry doesn't carry the draft over", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "entry A" } });
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "entry B" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await entries(page).nth(0).locator(".log-edit").click();
+    await page.locator(".log-edit-text").fill("half-typed A");
+    await entries(page).nth(1).locator(".log-edit").click();
+    await expect(page.locator(".log-edit-text")).toHaveCount(1);
+    await expect(entries(page).nth(1).locator(".log-edit-text")).toHaveValue("entry B");
+    await expect(entries(page).nth(0).locator(".log-text")).toHaveText("entry A");
+  });
+
+  test("a failed delete is reported and the log shows the current state", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const note = await (
+      await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "gone" } })
+    ).json();
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await request.delete(`/api/cards/${f.cards.A}/events/${note.id}`); // deleted elsewhere first
+    await entries(page).locator(".log-delete").click();
+    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#dialog-message")).toContainText("Could not delete the entry");
+    await page.locator("#dialog-actions button", { hasText: "OK" }).click();
+    await expect(page.locator("#log-list")).toHaveText("No entries yet.");
+  });
+
+  test("the log is hidden for a new card and follows the open card", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+    ]);
+    await request.post(`/api/cards/${f.cards.B}/events`, { data: { text: "on B" } });
+    await open(page, f.boardId);
+    await page.click('[data-add="todo"]');
+    await expect(page.locator("#drawer-log")).toBeHidden();
+    await card(page, "todo", "A").click();
+    await expect(page.locator("#drawer-log")).toBeVisible();
+    await expect(entries(page)).toHaveCount(0);
+    await card(page, "todo", "B").click();
+    await expect(entries(page).locator(".log-text")).toHaveText(["on B"]);
+  });
+});

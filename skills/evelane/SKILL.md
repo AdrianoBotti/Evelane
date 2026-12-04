@@ -47,6 +47,14 @@ Cards
 - `DELETE /api/cards/:id`
 - `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
 
+Card log (oldest first; not included in the board response)
+- `GET /api/cards/:id/events` — the card's manual entries; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, created_at, edited_at, edited_by}`; `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags` or `split`; `created_at` and `edited_at` are UTC ISO 8601; `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited
+- `POST /api/cards/:id/events` — add a manual entry `{text}` (plain text) → the entry, 201
+- `PATCH /api/cards/:id/events/:eventId` — edit a manual entry's text `{text}`; the entry keeps its author and `created_at` and gets `edited_at` and `edited_by` (unchanged text is not an edit); automatic events cannot be edited (409)
+- `DELETE /api/cards/:id/events/:eventId` — delete a manual entry; automatic events are permanent (409)
+
+The server records automatic events itself: card created, moved to another column, title edited, notes edited (never the text itself), tags changed, created by a split. Reordering within a column is not logged. Deleting a card deletes its log. `author` is set by the server, never by the request: `You` for the web UI, `Agent` for any other client (including you).
+
 Tags (per board, at most 4 per card)
 - `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
 - `PATCH /api/tags/:id` — `{name?, color?}`

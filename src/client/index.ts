@@ -22,6 +22,16 @@ interface Tag {
   color: string;
   count: number;
 }
+interface CardEvent {
+  id: number;
+  card_id: number;
+  kind: string;
+  text: string;
+  author: "You" | "Agent";
+  created_at: string;
+  edited_at: string | null;
+  edited_by: "You" | "Agent" | null; // null for edits made before it was recorded
+}
 interface BoardData {
   board: Board;
   columns: Column[];
@@ -76,6 +86,11 @@ interface DrawerState {
   saveFailed: boolean;
 }
 let drawer: DrawerState | null = null;
+// The open card's log; automatic events are shown only with "details" on.
+let logEvents: CardEvent[] = [];
+let logDetails = false;
+let logRequest = 0;
+let editingEntry: number | null = null; // id of the manual entry being edited
 let notesTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSaves = 0;
 const NOTES_SAVE_DELAY = 800;
@@ -88,8 +103,15 @@ let editColumn: Column | null = null;
 let editColumnColor = "";
 let creatingColumn = false;
 
+// Every request says it comes from the web UI, so the card log credits "You".
+function send(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Evelane-Client", "web");
+  return fetch(url, { ...init, headers });
+}
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, init);
+  const r = await send(url, init);
   if (!r.ok) throw new Error(await r.text());
   return r.json() as Promise<T>;
 }
@@ -455,6 +477,7 @@ function syncDrawer() {
   }
   drawer.column = card.column_id;
   if (pendingSaves === 0) drawer.tagIds = [...card.tag_ids];
+  void loadLog();
   renderDrawerChrome();
   renderCardTags();
   renderTagChips();
@@ -698,13 +721,13 @@ async function saveColumnModal() {
   if (!title) return;
   let r: Response;
   if (creatingColumn) {
-    r = await fetch(`/api/boards/${current.board.id}/columns`, {
+    r = await send(`/api/boards/${current.board.id}/columns`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, color: editColumnColor }),
     });
   } else if (editColumn) {
-    r = await fetch(`/api/boards/${current.board.id}/columns/${editColumn.id}`, {
+    r = await send(`/api/boards/${current.board.id}/columns/${editColumn.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, color: editColumnColor }),
@@ -724,7 +747,7 @@ async function saveColumnModal() {
 async function deleteColumn(col: Column) {
   if (!current) return;
   if (!(await confirmDialog(`Delete column "${col.title}"? It must be empty.`))) return;
-  const r = await fetch(`/api/boards/${current.board.id}/columns/${col.id}`, {
+  const r = await send(`/api/boards/${current.board.id}/columns/${col.id}`, {
     method: "DELETE",
   });
   if (r.status === 409) {
@@ -786,7 +809,7 @@ async function saveEditTag() {
   if (!editTag || !current) return;
   const name = $<HTMLInputElement>("#edit-tag-name").value.trim();
   if (!name) return;
-  const r = await fetch(`/api/tags/${editTag.id}`, {
+  const r = await send(`/api/tags/${editTag.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, color: editTagColor }),
@@ -823,6 +846,11 @@ async function openDrawer(target: { card: Card } | { column: string }) {
   renderCardTags();
   renderTagChips();
   renderPalette();
+  $<HTMLTextAreaElement>("#log-text").value = "";
+  logEvents = [];
+  editingEntry = null;
+  renderLog();
+  void loadLog();
   show($("#drawer"));
   autoGrow($<HTMLTextAreaElement>("#card-title"));
   autoGrow($<HTMLTextAreaElement>("#card-notes"));
@@ -842,6 +870,7 @@ function renderDrawerChrome() {
   $("#drawer-split").style.display = isEdit ? "" : "none";
   $("#drawer-delete").style.display = isEdit ? "" : "none";
   $("#drawer-create").style.display = isEdit ? "none" : "";
+  $("#drawer-log").style.display = isEdit ? "" : "none";
   updateCreateButton();
 }
 
@@ -1050,7 +1079,7 @@ async function createTagFromDrawer() {
   if (!drawer || !current) return;
   const name = $<HTMLInputElement>("#new-tag-name").value.trim();
   if (!name) return;
-  const r = await fetch(`/api/boards/${current.board.id}/tags`, {
+  const r = await send(`/api/boards/${current.board.id}/tags`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, color: drawer.newTagColor }),
@@ -1064,6 +1093,209 @@ async function createTagFromDrawer() {
   $<HTMLInputElement>("#new-tag-name").value = "";
   await loadBoard(current.board.id);
   await toggleCardTag(tag.id);
+}
+
+// ---------- Card log ----------
+
+async function loadLog() {
+  if (!drawer || drawer.mode !== "edit") return;
+  const cardId = drawer.cardId!;
+  const req = ++logRequest;
+  try {
+    const events = await api<CardEvent[]>(`/api/cards/${cardId}/events?all=1`);
+    if (req !== logRequest || drawer?.cardId !== cardId) return; // a newer load or another card
+    logEvents = events;
+    renderLog(); // keeps an open editor's draft
+  } catch {
+    // the card may have just been deleted; the board reload closes the drawer
+  }
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function renderLog() {
+  const list = $("#log-list");
+  $<HTMLInputElement>("#log-details").checked = logDetails;
+  // Redrawing must not lose an entry being edited: keep its draft, focus and caret.
+  const open = list.querySelector<HTMLTextAreaElement>(".log-edit-text");
+  // Only for the entry still being edited: opening another entry's editor
+  // must not carry this text over to it.
+  const draft =
+    open && editingEntry !== null && open.dataset.entryId === String(editingEntry)
+      ? {
+          value: open.value,
+          focused: document.activeElement === open,
+          start: open.selectionStart,
+          end: open.selectionEnd,
+        }
+      : null;
+  list.innerHTML = "";
+  // The entry being edited was deleted elsewhere: drop the editor.
+  if (editingEntry !== null && !logEvents.some((e) => e.id === editingEntry)) editingEntry = null;
+  const shown = logDetails ? logEvents : logEvents.filter((e) => e.kind === "note");
+  if (shown.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "hint log-empty";
+    empty.textContent = logDetails ? "No activity yet." : "No entries yet.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const ev of shown) {
+    const item = document.createElement("div");
+    const manual = ev.kind === "note";
+    item.className = "log-entry" + (manual ? " note" : " auto");
+    item.dataset.kind = ev.kind;
+    item.innerHTML = `
+      <div class="log-meta">
+        <span class="log-author">${esc(ev.author)}</span>
+        <time datetime="${esc(ev.created_at)}">${esc(formatTime(ev.created_at))}</time>
+      </div>
+      <div class="log-text"></div>
+      ${
+        ev.edited_at
+          ? `<div class="log-edited">Edited${ev.edited_by ? ` by ${esc(ev.edited_by)}` : ""} · <time datetime="${esc(ev.edited_at)}">${esc(formatTime(ev.edited_at))}</time></div>`
+          : ""
+      }`;
+    item.querySelector(".log-text")!.textContent = ev.text;
+    if (manual && editingEntry === ev.id) {
+      item.classList.add("editing");
+      item.querySelector(".log-text")!.replaceWith(logEditor(ev));
+    } else if (manual) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "log-edit";
+      edit.title = "Edit entry";
+      edit.textContent = "✎";
+      edit.addEventListener("click", () => {
+        editingEntry = ev.id;
+        renderLog();
+        const box = $<HTMLTextAreaElement>("#log-list .log-edit-text");
+        autoGrow(box);
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      });
+      item.querySelector(".log-meta")!.appendChild(edit);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "log-delete";
+      del.title = "Delete entry";
+      del.textContent = "×";
+      del.addEventListener("click", () => void deleteLogEntry(ev));
+      item.querySelector(".log-meta")!.appendChild(del);
+    }
+    list.appendChild(item);
+  }
+  restoreDraft(draft);
+}
+
+function restoreDraft(draft: { value: string; focused: boolean; start: number; end: number } | null) {
+  const box = document.querySelector<HTMLTextAreaElement>("#log-list .log-edit-text");
+  if (!draft || !box) return;
+  box.value = draft.value;
+  autoGrow(box);
+  if (draft.focused) {
+    box.focus();
+    box.setSelectionRange(draft.start, draft.end);
+  }
+}
+
+// Inline editor for a manual entry: Enter saves, Shift+Enter is a new line,
+// Escape cancels.
+function logEditor(ev: CardEvent): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "log-editor";
+  const box = document.createElement("textarea");
+  box.className = "log-edit-text";
+  box.dataset.entryId = String(ev.id);
+  box.rows = 1;
+  box.value = ev.text;
+  box.addEventListener("input", () => autoGrow(box));
+  const actions = document.createElement("div");
+  actions.className = "log-edit-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "log-edit-cancel";
+  cancel.textContent = "Cancel";
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "primary log-edit-save";
+  save.textContent = "Save";
+  const stop = () => {
+    editingEntry = null;
+    renderLog();
+  };
+  cancel.addEventListener("click", stop);
+  save.addEventListener("click", () => void saveLogEdit(ev, box.value));
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation(); // cancel the edit, don't close the drawer
+      stop();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void saveLogEdit(ev, box.value);
+    }
+  });
+  actions.append(cancel, save);
+  wrap.append(box, actions);
+  return wrap;
+}
+
+async function saveLogEdit(ev: CardEvent, value: string) {
+  const text = value.trim();
+  if (!text) return; // an entry can't be emptied; delete it instead
+  let saved: CardEvent;
+  try {
+    saved = await api<CardEvent>(`/api/cards/${ev.card_id}/events/${ev.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+  } catch (e) {
+    await alertDialog(`Could not save the entry: ${e instanceof Error ? e.message : e}`);
+    return;
+  }
+  if (editingEntry === ev.id) editingEntry = null;
+  if (drawer?.cardId !== ev.card_id) return;
+  // Show the saved entry right away, then pick up anything else that changed.
+  logEvents = logEvents.map((e) => (e.id === saved.id ? saved : e));
+  renderLog();
+  await loadLog();
+}
+
+async function addLogEntry() {
+  if (!drawer || drawer.mode !== "edit") return;
+  const input = $<HTMLTextAreaElement>("#log-text");
+  const text = input.value.trim();
+  if (!text) return;
+  const cardId = drawer.cardId!;
+  try {
+    await api(`/api/cards/${cardId}/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+  } catch (e) {
+    await alertDialog(`Could not add the entry: ${e instanceof Error ? e.message : e}`);
+    return;
+  }
+  if (drawer?.cardId !== cardId) return;
+  input.value = "";
+  autoGrow(input);
+  await loadLog();
+}
+
+async function deleteLogEntry(ev: CardEvent) {
+  if (!(await confirmDialog("Delete this log entry?"))) return;
+  try {
+    await api(`/api/cards/${ev.card_id}/events/${ev.id}`, { method: "DELETE" });
+  } catch (e) {
+    await alertDialog(`Could not delete the entry: ${e instanceof Error ? e.message : e}`);
+  }
+  await loadLog(); // show the log as it is now, either way
 }
 
 async function closeDrawer() {
@@ -1232,6 +1464,19 @@ function wireDrawer() {
     $<HTMLInputElement>("#tag-search").focus();
   });
   $("#new-tag-create").addEventListener("click", () => void createTagFromDrawer());
+  const logText = $<HTMLTextAreaElement>("#log-text");
+  logText.addEventListener("input", () => autoGrow(logText));
+  logText.addEventListener("keydown", (e) => {
+    // Enter adds the entry; Shift+Enter starts a new line.
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    void addLogEntry();
+  });
+  $("#log-add").addEventListener("click", () => void addLogEntry());
+  $<HTMLInputElement>("#log-details").addEventListener("change", (e) => {
+    logDetails = (e.target as HTMLInputElement).checked;
+    renderLog();
+  });
   $<HTMLInputElement>("#new-tag-name").addEventListener("keydown", (e) => {
     if (e.key === "Enter") void createTagFromDrawer();
   });
@@ -1244,7 +1489,7 @@ function wireDrawer() {
     if (t && t !== drawer.savedTitle) patch.title = t;
     if (notes.value !== drawer.savedNotes) patch.notes = notes.value;
     if (Object.keys(patch).length === 0) return;
-    void fetch(`/api/cards/${drawer.cardId}`, {
+    void send(`/api/cards/${drawer.cardId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),

@@ -1194,6 +1194,276 @@ describe("board filters", () => {
   });
 });
 
+// ---------- Card log ----------
+
+interface CardEvent {
+  id: number;
+  card_id: number;
+  kind: string;
+  text: string;
+  author: string;
+  created_at: string;
+  edited_at: string | null;
+  edited_by: string | null;
+}
+
+async function events(app: Fresh["app"], cardId: number, all = true): Promise<CardEvent[]> {
+  const r = await req(app, "GET", `/api/cards/${cardId}/events${all ? "?all=1" : ""}`);
+  expect(r.status).toBe(200);
+  return r.json();
+}
+
+function webReq(app: Fresh["app"], method: string, path: string, body?: unknown) {
+  return app.request(path, {
+    method,
+    headers: { "Content-Type": "application/json", "X-Evelane-Client": "web" },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+describe("card log", () => {
+  test("records card creation with the column title", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A", column_id: "todo" });
+    const log = await events(app, card.id);
+    expect(log.map((e) => [e.kind, e.text, e.author])).toEqual([["created", "Created in To Do", "Agent"]]);
+    expect(log[0].created_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  });
+
+  test("the web client is logged as You, any other client as Agent", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await webReq(app, "POST", `/api/boards/${b.id}/cards`, { title: "A" });
+    const card = (await r.json()) as Card;
+    await req(app, "PATCH", `/api/cards/${card.id}`, { title: "B" });
+    expect((await events(app, card.id)).map((e) => e.author)).toEqual(["You", "Agent"]);
+  });
+
+  test("ignores an author field on manual entries", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const r = await req(app, "POST", `/api/cards/${card.id}/events`, { text: "hi", author: "You" });
+    expect(((await r.json()) as CardEvent).author).toBe("Agent");
+  });
+
+  test("logs moves, edits and tag changes but not reorders or no-op saves", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t1 = await createTag(app, b.id, { name: "bug" });
+    const t2 = await createTag(app, b.id, { name: "next" });
+    const card = await createCard(app, b.id, { title: "A", tag_ids: [t1.id] });
+    await createCard(app, b.id, { title: "Other" });
+    await req(app, "PATCH", `/api/cards/${card.id}`, { position: 1 }); // reorder
+    await req(app, "PATCH", `/api/cards/${card.id}`, { title: "A", notes: "" }); // no change
+    await req(app, "PATCH", `/api/cards/${card.id}`, { column_id: "backlog" }); // same column
+    await req(app, "PATCH", `/api/cards/${card.id}`, { column_id: "doing" });
+    await req(app, "PATCH", `/api/cards/${card.id}`, { title: "B", notes: "secret text" });
+    await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: [t2.id] });
+    await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: [t2.id] }); // no change
+    const log = await events(app, card.id);
+    expect(log.map((e) => [e.kind, e.text])).toEqual([
+      ["created", "Created in Backlog"],
+      ["moved", "Moved from Backlog to In Progress"],
+      ["title", "Title edited"],
+      ["notes", "Notes edited"],
+      ["tags", "Tags changed: added next; removed bug"],
+    ]);
+    expect(JSON.stringify(log)).not.toContain("secret");
+  });
+
+  test("returns manual entries only by default, oldest first", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    for (const text of ["first", "  second  "]) {
+      const r = await req(app, "POST", `/api/cards/${card.id}/events`, { text });
+      expect(r.status).toBe(201);
+    }
+    await req(app, "PATCH", `/api/cards/${card.id}`, { title: "B" });
+    expect((await events(app, card.id, false)).map((e) => e.text)).toEqual(["first", "second"]);
+    expect((await events(app, card.id)).map((e) => e.kind)).toEqual(["created", "note", "note", "title"]);
+  });
+
+  test("rejects empty entries and unknown cards", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    expect((await req(app, "POST", `/api/cards/${card.id}/events`, { text: "  " })).status).toBe(400);
+    expect((await req(app, "POST", `/api/cards/${card.id}/events`, { text: 5 })).status).toBe(400);
+    expect((await req(app, "POST", "/api/cards/999/events", { text: "x" })).status).toBe(404);
+    expect((await req(app, "GET", "/api/cards/999/events")).status).toBe(404);
+  });
+
+  test("deletes manual entries; automatic events are permanent", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const other = await createCard(app, b.id, { title: "B" });
+    const note = (await (
+      await req(app, "POST", `/api/cards/${card.id}/events`, { text: "x" })
+    ).json()) as CardEvent;
+    const created = (await events(app, card.id))[0];
+    expect((await req(app, "DELETE", `/api/cards/${card.id}/events/${created.id}`)).status).toBe(409);
+    expect((await req(app, "DELETE", `/api/cards/${other.id}/events/${note.id}`)).status).toBe(404);
+    expect((await req(app, "DELETE", `/api/cards/${card.id}/events/${note.id}`)).status).toBe(200);
+    expect((await req(app, "DELETE", `/api/cards/${card.id}/events/${note.id}`)).status).toBe(404);
+    expect((await events(app, card.id)).map((e) => e.kind)).toEqual(["created"]);
+  });
+
+  test("edits a manual entry, keeping author and time and marking it edited", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const r = await webReq(app, "POST", `/api/cards/${card.id}/events`, { text: "draft" });
+    const note = (await r.json()) as CardEvent;
+    expect(note.edited_at).toBeNull();
+    expect(note.edited_by).toBeNull();
+
+    const same = await req(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: " draft " });
+    expect(((await same.json()) as CardEvent).edited_at).toBeNull(); // unchanged text is not an edit
+
+    // An agent edits an entry written in the web UI.
+    const e = await req(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: "  final  " });
+    expect(e.status).toBe(200);
+    const edited = (await e.json()) as CardEvent;
+    expect(edited.text).toBe("final");
+    expect(edited.author).toBe("You");
+    expect(edited.created_at).toBe(note.created_at);
+    expect(edited.edited_by).toBe("Agent");
+    expect(edited.edited_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    expect((await events(app, card.id, false))[0]).toEqual(edited);
+
+    const again = await webReq(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, {
+      text: "fixed",
+      edited_by: "Agent", // ignored: the server decides
+    });
+    expect(((await again.json()) as CardEvent).edited_by).toBe("You");
+  });
+
+  test("rejects editing automatic events, empty text and unknown entries", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const other = await createCard(app, b.id, { title: "B" });
+    const note = (await (
+      await req(app, "POST", `/api/cards/${card.id}/events`, { text: "x" })
+    ).json()) as CardEvent;
+    const created = (await events(app, card.id))[0];
+    const path = `/api/cards/${card.id}/events`;
+    expect((await req(app, "PATCH", `${path}/${created.id}`, { text: "y" })).status).toBe(409);
+    expect((await req(app, "PATCH", `${path}/${note.id}`, { text: " " })).status).toBe(400);
+    expect((await req(app, "PATCH", `${path}/${note.id}`, {})).status).toBe(400);
+    expect((await req(app, "PATCH", `/api/cards/${other.id}/events/${note.id}`, { text: "y" })).status).toBe(404);
+    expect((await req(app, "PATCH", `${path}/999`, { text: "y" })).status).toBe(404);
+    expect((await events(app, card.id))[1].text).toBe("x");
+  });
+
+  test("split cards get a split event; the epic's log is not copied", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const epic = await createCard(app, b.id, { title: "Epic" });
+    await req(app, "POST", `/api/cards/${epic.id}/events`, { text: "epic note" });
+    const r = await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["T1"], delete_epic: false });
+    const { tasks } = (await r.json()) as { tasks: { id: number }[] };
+    const log = await events(app, tasks[0].id);
+    expect(log.map((e) => [e.kind, e.text])).toEqual([["split", `Created by split from #${epic.id} (Epic)`]]);
+  });
+
+  test("deleting a card deletes its log", async () => {
+    const { app, db } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    await req(app, "POST", `/api/cards/${card.id}/events`, { text: "x" });
+    await req(app, "DELETE", `/api/cards/${card.id}`);
+    const { n } = db.query("SELECT COUNT(*) AS n FROM card_events").get() as { n: number };
+    expect(n).toBe(0);
+  });
+
+  test("the board response does not include events", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    await req(app, "POST", `/api/cards/${card.id}/events`, { text: "x" });
+    const data = await (await req(app, "GET", `/api/boards/${b.id}`)).json();
+    expect(JSON.stringify(data)).not.toContain("events");
+    expect(Object.keys(data.cards[0])).not.toContain("events");
+  });
+
+  test("adds edited_at to a log created before entries could be edited", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const old = createDb(file);
+    old.exec("DROP TABLE card_events");
+    old.exec(`CREATE TABLE card_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      text TEXT NOT NULL,
+      author TEXT NOT NULL CHECK (author IN ('You', 'Agent')),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    )`);
+    old.exec("INSERT INTO boards (name) VALUES ('Old')");
+    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Card')");
+    old.exec("INSERT INTO card_events (card_id, kind, text, author) VALUES (1, 'note', 'old entry', 'Agent')");
+    old.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const [entry] = await events(app, 1);
+    expect(entry.text).toBe("old entry");
+    expect(entry.edited_at).toBeNull();
+    expect(entry.edited_by).toBeNull();
+    const r = await req(app, "PATCH", `/api/cards/1/events/${entry.id}`, { text: "new" });
+    const edited = (await r.json()) as CardEvent;
+    expect(edited.edited_at).not.toBeNull();
+    expect(edited.edited_by).toBe("Agent");
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("adds edited_by to a log that already has edited_at", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const old = createDb(file);
+    old.exec("ALTER TABLE card_events DROP COLUMN edited_by");
+    old.exec("INSERT INTO boards (name) VALUES ('Old')");
+    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Card')");
+    old.exec(
+      "INSERT INTO card_events (card_id, kind, text, author, edited_at) VALUES (1, 'note', 'was edited', 'You', '2026-12-04T20:00:00Z')",
+    );
+    old.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const [entry] = await events(app, 1);
+    expect(entry.edited_at).toBe("2026-12-04T20:00:00Z");
+    expect(entry.edited_by).toBeNull(); // unknown for edits made before it was recorded
+    const r = await webReq(app, "PATCH", `/api/cards/1/events/${entry.id}`, { text: "now" });
+    expect(((await r.json()) as CardEvent).edited_by).toBe("You");
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("adds the log to a database created before it existed", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const old = createDb(file);
+    old.exec("DROP TABLE card_events");
+    old.exec("INSERT INTO boards (name) VALUES ('Old')");
+    old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
+    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Old card')");
+    old.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    expect(await events(app, 1)).toEqual([]);
+    expect((await req(app, "POST", "/api/cards/1/events", { text: "now logged" })).status).toBe(201);
+    await req(app, "PATCH", "/api/cards/1", { title: "Renamed" });
+    expect((await events(app, 1)).map((e) => e.kind)).toEqual(["note", "title"]);
+    db.close();
+    unlinkSync(file);
+  });
+});
+
 // ---------- Agent skill ----------
 
 describe("evelane skill", () => {
