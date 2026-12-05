@@ -1150,3 +1150,164 @@ test.describe("card size", () => {
     await expect(page.locator("#card-notes")).toHaveValue(long);
   });
 });
+
+test.describe("click outside the drawer", () => {
+  const drawerEl = (page: Page) => page.locator("#drawer");
+  const empty = async (page: Page) => {
+    const zone = await page.locator('[data-dropzone="todo"]').boundingBox();
+    await page.mouse.click(zone!.x + zone!.width / 2, zone!.y + zone!.height - 10);
+  };
+
+  test("closes it and keeps the edits; a card switches it instead", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "backlog" },
+    ]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.fill("#card-notes", "typed just before");
+    await card(page, "backlog", "B").click();
+    await expect(drawerEl(page)).toBeVisible();
+    await expect(page.locator("#card-title")).toHaveValue("B");
+    expect((await cardData(request, f.cards.A)).notes).toBe("typed just before");
+
+    await page.fill("#card-notes", "B notes");
+    await empty(page);
+    await expect(drawerEl(page)).toBeHidden();
+    expect((await cardData(request, f.cards.B)).notes).toBe("B notes");
+
+  });
+
+  test("clicking the board title closes it and still renames the board", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#board-title");
+    await expect(drawerEl(page)).toBeHidden();
+    const input = page.locator("#board-title input");
+    await expect(input).toBeFocused();
+    await input.fill("Renamed");
+    await input.press("Enter");
+    await expect(page.locator("#board-title")).toHaveText("Renamed");
+  });
+
+  test("keyboard clicks on drawer controls keep it, even when they redraw the control", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "an entry" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click(); // the last press was outside the drawer
+    await page.locator(".log-edit").focus();
+    await page.keyboard.press("Enter"); // the edit button is replaced by the editor
+    await expect(page.locator("#log-list .log-edit-text")).toBeVisible();
+    await expect(drawerEl(page)).toBeVisible();
+  });
+
+  test("a board in the sidebar opens it and the drawer closes once", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const other = await setup(request, [{ title: "Elsewhere", column: "todo" }]);
+    const name = (await (await request.get(`/api/boards/${other.boardId}`)).json()).board.name;
+    await open(page, f.boardId, { sidebarOpen: true });
+    await card(page, "todo", "A").click();
+    await page.fill("#card-notes", "saved on switch");
+    await page.locator(".board-name", { hasText: name }).click();
+    await expect(card(page, "todo", "Elsewhere")).toBeVisible();
+    await expect(drawerEl(page)).toBeHidden();
+    expect((await cardData(request, f.cards.A)).notes).toBe("saved on switch");
+  });
+
+  test("the search box, a column's + and dialogs over the drawer keep it", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#board-search");
+    await expect(drawerEl(page)).toBeVisible();
+
+    await page.click("#drawer-delete");
+    await page.locator("#dialog-actions button", { hasText: "Cancel" }).click();
+    await expect(drawerEl(page)).toBeVisible();
+    await page.click("#drawer-delete");
+    await page.mouse.click(5, 300); // the dialog's backdrop
+    await expect(page.locator("#dialog")).toBeHidden();
+    await expect(drawerEl(page)).toBeVisible();
+
+    await page.click('[data-add="backlog"]');
+    await expect(drawerEl(page)).toBeVisible();
+    await expect(page.locator("#drawer-create")).toBeVisible();
+  });
+
+  test("selecting text in the drawer and letting go over the board keeps it", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { notes: "some notes to select" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    const notes = await page.locator("#card-notes").boundingBox();
+    const title = await page.locator("#board-title").boundingBox();
+    await page.mouse.move(notes!.x + 10, notes!.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(title!.x + 5, title!.y + 5, { steps: 5 });
+    await page.mouse.up();
+    await expect(drawerEl(page)).toBeVisible();
+  });
+
+  test("a new card closes when empty, and stays open once it has a title", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click('[data-add="todo"]');
+    await empty(page);
+    await expect(drawerEl(page)).toBeHidden();
+
+    await page.click('[data-add="todo"]');
+    await page.fill("#card-title", "Half typed");
+    await empty(page);
+    await expect(drawerEl(page)).toBeVisible();
+    await expect(page.locator("#card-title")).toHaveValue("Half typed");
+  });
+
+  test("opening a column's or a tag's edit window keeps it, like a dialog", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click('[data-col-title="todo"]');
+    await expect(page.locator("#column-modal")).toBeVisible();
+    await expect(drawerEl(page)).toBeVisible();
+    await page.keyboard.press("Escape"); // closes the window first
+    await expect(page.locator("#column-modal")).toBeHidden();
+    await expect(drawerEl(page)).toBeVisible();
+
+    await page.locator(`[data-filter="${f.tagId}"]`).click({ button: "right" });
+    await expect(page.locator("#tag-modal")).toBeVisible();
+    await expect(drawerEl(page)).toBeVisible();
+  });
+
+  test("in the archive, the table keeps it and a click outside the table closes it", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "Old", column: "todo" },
+      { title: "Older", column: "todo" },
+    ]);
+    for (const t of ["Older", "Old"]) await request.patch(`/api/cards/${f.cards[t]}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    await page.click("#archive-toggle");
+    const rowTitles = page.locator(".archive-row .col-title");
+    await page.locator(".archive-row", { hasText: "Older" }).click();
+    await expect(drawerEl(page)).toBeVisible();
+
+    await page.locator(".sort-header", { hasText: "Title" }).click();
+    await expect(rowTitles).toHaveText(["Old", "Older"]);
+    await expect(drawerEl(page)).toBeVisible();
+    await page.locator(".archive-table td.col-tags").first().click(); // a plain cell
+    await expect(drawerEl(page)).toBeVisible();
+    await expect(page.locator("#card-title")).toHaveValue("Old"); // the row's card opened
+
+    await page.locator(".archive-header h3").click();
+    await expect(drawerEl(page)).toBeHidden();
+  });
+
+  test("a tag chip filters and closes it", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.locator(`[data-filter="${f.tagId}"]`).click();
+    await expect(drawerEl(page)).toBeHidden();
+    await expect(page.locator(`[data-filter="${f.tagId}"]`)).toHaveClass(/with/);
+  });
+});

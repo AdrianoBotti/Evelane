@@ -1749,7 +1749,9 @@ async function closeDrawer() {
   await flushDrawer();
   drawer = null;
   hide($("#drawer"));
-  renderBoard();
+  // Only the open card's highlight changes. No full redraw: it would drop
+  // inline editing started by the same click (renaming the board).
+  for (const el of document.querySelectorAll(".card.open, .archive-row.open")) el.classList.remove("open");
 }
 
 // Close without saving: the card is gone (deleted, split, or another board).
@@ -2039,6 +2041,35 @@ function wire() {
     e.preventDefault();
     searchInput.focus();
     searchInput.select();
+  });
+
+  // A click outside the drawer closes it, like the close button. Clicks that
+  // open a card (a card, a column's +) switch the drawer instead, and so does
+  // anything in the archive table (a row, a sort header, Restore); overlays above it (modals, the toast, and any click that opens a
+  // modal), the search box and the
+  // sidebar (a board switch handles the drawer itself) keep it. Buttons that
+  // stop propagation (a card's archive and delete, Restore) act on their own
+  // item and leave it too. The press must start outside: selecting text in the
+  // drawer and letting go over the board is not a click outside. Keyboard
+  // clicks (detail 0) have no press and never count. A new card with a typed
+  // title stays open, since closing it without Enter would drop the title.
+  let pressedOutside = false;
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      pressedOutside = !(e.target as Element).closest("#drawer");
+    },
+    true,
+  );
+  document.addEventListener("click", (e) => {
+    if (!drawer || !pressedOutside || e.detail === 0) return;
+    const target = e.target as Element;
+    if (target.closest("#drawer, .card, .archive-table, [data-add], .modal, #toast, #board-search-box, #sidebar")) return;
+    // The click opened a window (renaming a column): it sits above
+    // the drawer, which stays, as it does for a tag's edit window.
+    if (document.querySelector(".modal:not(.hidden)")) return;
+    if (drawer.mode === "create" && $<HTMLTextAreaElement>("#card-title").value.trim()) return;
+    void closeDrawer();
   });
 
   document.addEventListener("keydown", (e) => {
