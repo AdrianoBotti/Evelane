@@ -910,9 +910,9 @@ test.describe("archive", () => {
     ]);
     await open(page, f.boardId);
     await expect(page.locator('[data-col-archive="backlog"]')).toHaveCount(0);
-    // The color popover holds only colors.
+    // The color popover holds colors and the column's moves, no archive.
     await page.click('[data-col-color="done"]');
-    await expect(page.locator("#popover button:not(.swatch)")).toHaveCount(0);
+    await expect(page.locator("#popover button:not(.swatch)")).toHaveText(["← Move left", "Move right →"]);
     await page.keyboard.press("Escape");
 
     const archive = page.locator('[data-col-archive="done"]');
@@ -2063,5 +2063,134 @@ test.describe("drawer layout", () => {
     }
     const title = await box(page.locator("#card-title"));
     expect(title.height).toBeGreaterThan(20);
+  });
+});
+
+test.describe("moving without dragging", () => {
+  test("Alt+arrows move a focused card between columns and within one, keeping focus", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+      { title: "X", column: "doing" },
+      { title: "Y", column: "doing" },
+    ]);
+    await open(page, f.boardId);
+    const url = page.url();
+    await card(page, "todo", "B").focus();
+    // Right: the next column, at the same height (second place).
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(card(page, "doing", "B")).toBeFocused();
+    expect(await cardOrder(request, f.boardId, "doing")).toBe("XBY");
+    await page.keyboard.press("Alt+ArrowUp");
+    await expect.poll(() => cardOrder(request, f.boardId, "doing")).toBe("BXY");
+    await expect(card(page, "doing", "B")).toBeFocused();
+    // Quick presses all count: each move starts from where the last one left the card.
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.keyboard.press("Alt+ArrowDown");
+    await expect.poll(() => cardOrder(request, f.boardId, "doing")).toBe("XYB");
+    await page.keyboard.press("Alt+ArrowLeft");
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(card(page, "backlog", "B")).toBeFocused();
+    // At the first column Left does nothing, and doesn't go back in history.
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect.poll(() => cardOrder(request, f.boardId, "backlog")).toBe("B");
+    await expect(card(page, "backlog", "B")).toBeFocused();
+    expect(page.url()).toBe(url);
+  });
+
+  test("the column popover keeps focus through its moves, landing on the other one at an edge", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.locator('[data-col-color="doing"]').click();
+    const pop = page.locator("#popover");
+    await pop.getByRole("button", { name: "Move right →" }).focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => columnTitles(request, f.boardId)).toEqual(["Backlog", "To Do", "Done", "In Progress"]);
+    // Now last: Move right is disabled, and focus moves to Move left.
+    await expect(pop.getByRole("button", { name: "← Move left" })).toBeFocused();
+    await expect(pop).toBeVisible();
+  });
+
+  test("Alt+left and right on a column's header buttons move the column", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.locator('[data-col-title="todo"]').focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect.poll(() => columnTitles(request, f.boardId)).toEqual(["Backlog", "In Progress", "To Do", "Done"]);
+    await expect(page.locator('[data-col-title="todo"]')).toBeFocused();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect.poll(() => columnTitles(request, f.boardId)).toEqual(["To Do", "Backlog", "In Progress", "Done"]);
+  });
+
+  test("the drawer's column name opens a picker that moves the card", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }, { title: "B", column: "done" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    const picker = page.locator("#drawer-column");
+    await expect(picker).toHaveText("To Do");
+    await picker.click();
+    const pop = page.locator("#popover");
+    await expect(pop.locator(".popover-column.selected")).toHaveText("To Do");
+    await expect(pop.locator(".popover-column.selected")).toBeFocused();
+    await expect(pop.getByRole("button", { name: "Move to top" })).toBeDisabled();
+    await pop.getByRole("button", { name: "Done" }).click();
+    await expect(pop).toBeHidden();
+    await expect(picker).toHaveText("Done");
+    await expect(picker).toBeFocused();
+    expect(await cardOrder(request, f.boardId, "done")).toBe("BA");
+    // Top of its column, by keyboard; Escape closes the picker, then the drawer.
+    await page.keyboard.press("Enter");
+    await pop.getByRole("button", { name: "Move to top" }).click();
+    await expect.poll(() => cardOrder(request, f.boardId, "done")).toBe("AB");
+    await picker.click();
+    await page.keyboard.press("Escape");
+    await expect(pop).toBeHidden();
+    await expect(page.locator("#drawer")).toBeVisible();
+  });
+
+  test("a new card's column can be changed before it is created", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.locator('[data-add="todo"]').click();
+    await page.locator("#drawer-column").click();
+    await page.locator("#popover").getByRole("button", { name: "In Progress" }).click();
+    await expect(page.locator("#drawer-column")).toHaveText("In Progress");
+    await page.locator("#card-title").fill("New one");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => cardOrder(request, f.boardId, "doing")).toBe("New one");
+  });
+
+  test("an archived card's column can't be picked until it is restored", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    await page.locator("#archive-toggle").click();
+    await page.locator(`[data-archived-card="${f.cards.A}"]`).click();
+    await expect(page.locator("#drawer-column")).toBeDisabled();
+  });
+
+  test.describe("on a touch screen", () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test("the column's color popover moves it, and the drawer moves a card", async ({ page, request }) => {
+      const f = await setup(request, [{ title: "A", column: "backlog" }]);
+      await open(page, f.boardId);
+      await page.locator('[data-col-color="backlog"]').tap();
+      await expect(page.locator("#popover").getByRole("button", { name: "← Move left" })).toBeDisabled();
+      const right = page.locator("#popover").getByRole("button", { name: "Move right →" });
+      await right.tap();
+      await expect.poll(() => columnTitles(request, f.boardId)).toEqual(["To Do", "Backlog", "In Progress", "Done"]);
+      // The popover stays open on the same button: Move right again.
+      await expect(right).toBeFocused();
+      await right.tap();
+      await expect.poll(() => columnTitles(request, f.boardId)).toEqual(["To Do", "In Progress", "Backlog", "Done"]);
+      await page.keyboard.press("Escape");
+      await card(page, "backlog", "A").tap();
+      await page.locator("#drawer-column").tap();
+      await page.locator("#popover").getByRole("button", { name: "Done" }).tap();
+      await expect.poll(() => cardOrder(request, f.boardId, "done")).toBe("A");
+      await expect(page.locator("#drawer-column")).toHaveText("Done");
+    });
   });
 });

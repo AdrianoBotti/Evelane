@@ -338,6 +338,12 @@ function renderBoard() {
     const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${col.id}"]`)!;
     addBtn.addEventListener("click", () => void openDrawer({ column: col.id }));
     const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${col.id}"]`)!;
+    titleEl.closest<HTMLElement>(".column-header")!.addEventListener("keydown", (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(e.target as Element).matches("button")) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      keyMoveColumn(col.id, e.key);
+    });
     titleEl.addEventListener("click", () => renameColumnInPlace(col, titleEl));
     document
       .querySelector<HTMLButtonElement>(`[data-col-color="${col.id}"]`)!
@@ -372,7 +378,14 @@ function renderBoard() {
     });
     elCard.addEventListener("click", () => void openDrawer({ card }));
     elCard.addEventListener("keydown", (e) => {
-      if (e.target !== elCard || (e.key !== "Enter" && e.key !== " ")) return;
+      if (e.target !== elCard) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.startsWith("Arrow")) {
+        // Also keeps Alt+left from going back in the browser's history.
+        e.preventDefault();
+        keyMoveCard(card.id, e.key);
+        return;
+      }
+      if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault();
       void openDrawer({ card }, { focus: true });
     });
@@ -488,10 +501,10 @@ function renderColumn(col: Column, cards: Card[]): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
   return `
     <div class="column" data-col="${col.id}" style="--col-color:${safeColor(col.color)}">
-      <div class="column-header" draggable="true" data-col-drag="${col.id}" title="Drag to move column">
+      <div class="column-header" draggable="true" data-col-drag="${col.id}" title="Drag to move column, or Alt+←/→ on its buttons">
         <h3>
-          <button type="button" class="column-color" data-col-color="${col.id}" title="Column color" aria-label="Color of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
-          <button type="button" class="column-title" data-col-title="${col.id}" title="Rename column">${esc(col.title)}</button>
+          <button type="button" class="column-color" data-col-color="${col.id}" title="Color and position" aria-label="Color and position of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
+          <button type="button" class="column-title" data-col-title="${col.id}" title="Rename column" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">${esc(col.title)}</button>
           <span class="count">${inColumn.length}</span>
           <button type="button" class="add-card" data-add="${col.id}" title="Add card" aria-label="Add card to ${esc(col.title)}">+</button>
         </h3>
@@ -526,7 +539,7 @@ function renderCard(card: Card): string {
   const chips = cardChips(card);
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
-    <div class="card${drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}" tabindex="0" aria-labelledby="card-title-${card.id}" aria-describedby="card-number-${card.id}">
+    <div class="card${drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}" tabindex="0" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown" aria-labelledby="card-title-${card.id}" aria-describedby="card-number-${card.id}">
       <button class="card-archive" data-archive="${card.id}" title="Archive card" aria-label="Archive card">${ARCHIVE_ICON}</button>
       <button class="card-delete" data-delete="${card.id}" title="Delete card">×</button>
       <div class="card-title" id="card-title-${card.id}">${esc(card.title)}</div>
@@ -1353,7 +1366,8 @@ async function deleteTag(id: number) {
 // a tag's name, color and actions. Not a window: no backdrop, a
 // press outside or Escape closes it, and the board stays as it is.
 
-type PopoverTarget = { kind: "tag"; id: number } | { kind: "column"; id: string };
+// "move" is the drawer's column picker: id is the open card's id, 0 for a new card.
+type PopoverTarget = { kind: "tag"; id: number } | { kind: "column"; id: string } | { kind: "move"; id: number };
 let popover: PopoverTarget | null = null;
 // Saves the tag name typed in the popover, if it changed; set while it is open.
 let popoverCommit: (() => void) | null = null;
@@ -1367,6 +1381,7 @@ function samePopover(a: PopoverTarget | null, b: PopoverTarget): boolean {
 }
 
 function popoverAnchor(t: PopoverTarget): HTMLElement | null {
+  if (t.kind === "move") return drawer && (drawer.cardId ?? 0) === t.id ? $("#drawer-column") : null;
   const sel = t.kind === "tag" ? `[data-tag-edit="${t.id}"]` : `[data-col-color="${CSS.escape(t.id)}"]`;
   return document.querySelector<HTMLElement>(sel);
 }
@@ -1383,7 +1398,8 @@ function openPopover(t: PopoverTarget) {
   show($("#popover"));
   positionPopover();
   popoverAnchor(t)?.setAttribute("aria-expanded", "true");
-  $("#popover").querySelector<HTMLElement>("input, .swatch.selected, button")?.focus();
+  const el = $("#popover");
+  (el.querySelector<HTMLElement>("input") ?? el.querySelector<HTMLElement>(".selected") ?? el.querySelector<HTMLElement>("button"))?.focus();
 }
 
 // `focusAnchor` puts the focus back where the popover came from (Escape).
@@ -1447,9 +1463,10 @@ function renderPopover(): boolean {
   const oldInput = el.querySelector<HTMLInputElement>(".popover-name");
   const nameFocused = oldInput !== null && document.activeElement === oldInput;
   const draft = oldInput && t.kind === "tag" && oldInput.dataset.tag === String(t.id) ? oldInput.value : null;
-  const focusedColor = (document.activeElement as HTMLElement | null)?.closest("#popover .swatch")
-    ? (document.activeElement as HTMLElement).title
-    : null;
+  const active = document.activeElement as HTMLElement | null;
+  const focusedColor = active?.closest("#popover .swatch") ? active.title : null;
+  // Any other button keeps focus across the rebuild too (Move left twice).
+  const focusedButton = active?.closest("#popover") && active.matches("button:not(.swatch)") ? active.textContent : null;
   el.innerHTML = "";
   if (t.kind === "tag") {
     const tag = current.tags.find((x) => x.id === t.id);
@@ -1491,7 +1508,7 @@ function renderPopover(): boolean {
     actions.appendChild(popoverButton("Delete tag…", () => void deleteTag(tagId), "danger"));
     el.appendChild(actions);
     if (nameFocused) name.focus();
-  } else {
+  } else if (t.kind === "column") {
     const col = current.columns.find((x) => x.id === t.id);
     if (!col) {
       closePopover({ cancel: true });
@@ -1501,9 +1518,138 @@ function renderPopover(): boolean {
     el.setAttribute("aria-label", `Column ${col.title}`);
     const colId = col.id;
     el.appendChild(swatches(COLUMN_PALETTE, col.color, "Column color", (color) => void setColumnColor(colId, color)));
+    // Moving without dragging, for touch screens (the keyboard has Alt+arrows).
+    const index = current.columns.indexOf(col);
+    const actions = document.createElement("div");
+    actions.className = "popover-actions";
+    const left = popoverButton("← Move left", () => void moveColumn(colId, index - 1));
+    left.disabled = index === 0;
+    const right = popoverButton("Move right →", () => void moveColumn(colId, index + 1));
+    right.disabled = index === current.columns.length - 1;
+    actions.append(left, right);
+    el.appendChild(actions);
+  } else {
+    if (!drawer) {
+      closePopover({ cancel: true });
+      return false;
+    }
+    popoverCommit = null;
+    renderMovePopover(el, drawer);
   }
   if (focusedColor) el.querySelector<HTMLElement>(`.swatch[title="${CSS.escape(focusedColor)}"]`)?.focus();
+  if (focusedButton !== null) {
+    // The same button, or, if it is now disabled (an edge), another one in its
+    // row, or the popover itself: focus never drops out and closes it.
+    const buttons = [...el.querySelectorAll<HTMLButtonElement>("button:not(.swatch)")];
+    const same = buttons.find((b) => b.textContent === focusedButton);
+    const row = same?.parentElement ?? null;
+    const fallback = [...(row?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => !b.disabled);
+    (same && !same.disabled ? same : fallback ?? el).focus();
+  }
   return true;
+}
+
+// The drawer's column picker: pick a column to move the card there (to its
+// end), or move it to the top or bottom of its column. For a new card it
+// picks the column the card will be created in.
+function renderMovePopover(el: HTMLElement, state: DrawerState) {
+  const isEdit = state.mode === "edit";
+  el.setAttribute("aria-label", isEdit ? "Move card" : "Column for the new card");
+  const list = document.createElement("div");
+  list.className = "popover-columns";
+  list.setAttribute("role", "group");
+  list.setAttribute("aria-label", "Columns");
+  for (const col of current!.columns) {
+    const here = col.id === state.column;
+    const b = popoverButton(col.title, () => void pickDrawerColumn(col.id), "popover-column");
+    b.style.setProperty("--col-color", safeColor(col.color));
+    b.setAttribute("aria-pressed", String(here));
+    if (here) b.classList.add("selected");
+    list.appendChild(b);
+  }
+  el.appendChild(list);
+  if (isEdit) {
+    const inColumn = current!.cards.filter((c) => c.column_id === state.column);
+    const at = inColumn.findIndex((c) => c.id === state.cardId);
+    const actions = document.createElement("div");
+    actions.className = "popover-actions";
+    const top = popoverButton("Move to top", () => void moveDrawerCard(state.column, 0));
+    top.disabled = at <= 0;
+    const bottom = popoverButton("Move to bottom", () => void moveDrawerCard(state.column));
+    bottom.disabled = at === inColumn.length - 1;
+    actions.append(top, bottom);
+    el.appendChild(actions);
+  }
+}
+
+async function pickDrawerColumn(columnId: string) {
+  if (!drawer) return;
+  if (drawer.mode === "create") {
+    drawer.column = columnId;
+    closePopover({ focusAnchor: true });
+    renderDrawerChrome();
+    return;
+  }
+  if (columnId === drawer.column) return closePopover({ focusAnchor: true });
+  await moveDrawerCard(columnId);
+}
+
+async function moveDrawerCard(columnId: string, position?: number) {
+  const card = drawer?.cardId ? findCard(drawer.cardId) : undefined;
+  closePopover({ focusAnchor: true });
+  if (card) await moveCard(card, columnId, position);
+}
+
+// Keyboard moves run one after another, each from the board as the previous
+// one left it, so quick presses all count. A held key can't run far ahead.
+let keyMoves: Promise<void> = Promise.resolve();
+let keyMovesPending = 0;
+const KEY_MOVES_MAX = 3;
+
+function queueKeyMove(move: () => Promise<void> | undefined) {
+  if (keyMovesPending >= KEY_MOVES_MAX) return;
+  keyMovesPending++;
+  keyMoves = keyMoves
+    .then(move)
+    // The board reloads either way (moveCard, moveColumn): it shows the truth.
+    .catch((err: unknown) => showToast(`Could not move: ${err instanceof Error ? err.message : String(err)}`))
+    .finally(() => keyMovesPending--);
+}
+
+// Alt+arrows on a focused card: left and right move it to the neighbouring
+// column, at the place it has among the cards shown (with a filter on, the
+// target column's hidden cards count too); up and down past the previous or
+// next card shown.
+// At an edge the key does nothing.
+function keyMoveCard(cardId: number, key: string) {
+  queueKeyMove(() => {
+    const card = current?.cards.find((c) => c.id === cardId);
+    if (!current || !card) return;
+    const others = (columnId: string) => current!.cards.filter((c) => c.column_id === columnId && c.id !== card.id);
+    const shown = [...document.querySelectorAll<HTMLElement>(`[data-dropzone="${CSS.escape(card.column_id)}"] [data-card]`)]
+      .map((el) => Number(el.dataset.card));
+    const k = shown.indexOf(card.id);
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      const ci = current.columns.findIndex((c) => c.id === card.column_id);
+      const target = current.columns[ci + (key === "ArrowLeft" ? -1 : 1)];
+      if (!target) return;
+      return moveCard(card, target.id, Math.min(Math.max(k, 0), others(target.id).length));
+    }
+    const pastId = shown[k + (key === "ArrowUp" ? -1 : 1)];
+    if (k < 0 || pastId === undefined) return;
+    const pastIndex = others(card.column_id).findIndex((c) => c.id === pastId);
+    return moveCard(card, card.column_id, key === "ArrowUp" ? pastIndex : pastIndex + 1);
+  });
+}
+
+// Alt+left and right on a column's header buttons move the column.
+function keyMoveColumn(colId: string, key: "ArrowLeft" | "ArrowRight") {
+  queueKeyMove(() => {
+    if (!current) return;
+    const index = current.columns.findIndex((c) => c.id === colId) + (key === "ArrowLeft" ? -1 : 1);
+    if (index < 0 || index >= current.columns.length) return;
+    return moveColumn(colId, index);
+  });
 }
 
 // Below its anchor, or above when there is no room; always inside the window.
@@ -1574,6 +1720,9 @@ function renderDrawerChrome() {
   const archived = isEdit && drawer.archived;
   colEl.textContent = col ? (archived ? `${col.title} · Archived` : col.title) : "";
   colEl.style.setProperty("--col-color", safeColor(col?.color ?? ""));
+  // An archived card can't move until it is restored.
+  (colEl as HTMLButtonElement).disabled = archived;
+  colEl.title = archived ? "Restore the card to move it" : isEdit ? "Move to another column" : "Column for the new card";
   $("#drawer-card-id").textContent = isEdit ? `#${drawer.cardNumber}` : "";
   $("#drawer-create-hint").style.display = isEdit ? "none" : "";
   $("#drawer-split").style.display = isEdit && !archived ? "" : "none";
@@ -2017,6 +2166,7 @@ async function deleteLogEntry(ev: CardEvent) {
 
 async function closeDrawer(opts: { refocus?: boolean } = {}) {
   if (!drawer) return;
+  if (popover?.kind === "move") closePopover({ cancel: true });
   await flushDrawer();
   drawer = null;
   const hadFocus = $("#drawer").contains(document.activeElement);
@@ -2029,6 +2179,7 @@ async function closeDrawer(opts: { refocus?: boolean } = {}) {
 
 // Close without saving: the card is gone (deleted, split, or another board).
 function dropDrawer() {
+  if (popover?.kind === "move") closePopover({ cancel: true });
   if (notesTimer) clearTimeout(notesTimer);
   notesTimer = null;
   drawer = null;
@@ -2252,6 +2403,9 @@ function swallowNextClick() {
 }
 
 function wire() {
+  $("#drawer-column").addEventListener("click", () => {
+    if (drawer) togglePopover({ kind: "move", id: drawer.cardId ?? 0 });
+  });
   $("#theme-toggle").addEventListener("click", cycleTheme);
   systemLight.addEventListener("change", applyTheme);
   // A choice made in another tab applies here too.
@@ -2413,8 +2567,10 @@ function wire() {
   );
   document.addEventListener("click", (e) => {
     if (!drawer || !pressedOutside || pressClosedPopover || e.detail === 0) return;
-    const target = e.target as Element;
-    if (target.closest("#drawer, .card, .archive-table, [data-add], .modal, #popover, #toast, #board-search-box, #sidebar")) return;
+    // The path, not the target's ancestors: the click may have removed its
+    // target (a popover rebuilt or closed by its own button).
+    const keep = "#drawer, .card, .archive-table, [data-add], .modal, #popover, #toast, #board-search-box, #sidebar";
+    if (e.composedPath().some((n) => n instanceof Element && n.matches(keep))) return;
     // The click opened a window or a popover: it sits above the drawer, which stays.
     if (document.querySelector(".modal:not(.hidden)") || popover) return;
     if (drawer.mode === "create" && $<HTMLTextAreaElement>("#card-title").value.trim()) return;

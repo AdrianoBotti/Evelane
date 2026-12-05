@@ -1118,6 +1118,45 @@ select {
   font-size: var(--text-md);
 }
 
+/* The drawer's column picker: one row per column, its color as a dot. */
+.popover-columns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 12rem;
+}
+
+.popover-column {
+  --col-color: var(--line);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  background: none;
+  border-color: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+}
+
+.popover-column::before {
+  content: "";
+  flex-shrink: 0;
+  width: 0.5625rem;
+  height: 0.5625rem;
+  border-radius: 50%;
+  background: var(--col-color);
+}
+
+.popover-column:hover {
+  background: var(--bg-raised);
+}
+
+.popover-column.selected {
+  background: var(--bg-state-selected);
+  font-weight: 600;
+}
+
 .popover-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1270,14 +1309,40 @@ button.danger {
   border-bottom: var(--border-thin) solid var(--line);
 }
 
+/* The column name is a button: it opens the column picker to move the card. */
 .drawer-column {
   --col-color: var(--line);
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
+  padding: var(--space-2) var(--space-8);
+  margin-left: calc(-1 * var(--space-8));
+  background: none;
+  border: var(--border-thin) solid transparent;
+  border-radius: var(--radius-md);
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--fg-muted);
+}
+
+.drawer-column::after {
+  content: "▾";
+}
+
+.drawer-column:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--bg-raised);
+}
+
+.drawer-column:disabled,
+.drawer-column:disabled:hover {
+  opacity: 1;
+  cursor: default;
+  border-color: transparent;
+}
+
+.drawer-column:disabled::after {
+  content: none;
 }
 
 .drawer-column::before {

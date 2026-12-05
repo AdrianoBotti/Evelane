@@ -116,6 +116,14 @@ test("drawer", async ({ page }) => {
   await shot(page, "10-drawer-log-details", "Card drawer with 'Details': automatic events shown in the log too.");
 });
 
+test("drawer column picker", async ({ page }) => {
+  await open(page, MAIN);
+  await openCard(page, FEATURED);
+  await page.locator("#drawer-column").click();
+  await expect(page.locator("#popover")).not.toHaveClass(/hidden/);
+  await shot(page, "10b-drawer-column-picker", "Column picker from the column name in the drawer header: move to a column, or to the top or bottom of this one.");
+});
+
 test("tag picker", async ({ page }) => {
   await open(page, MAIN);
   await openCard(page, FEATURED);
@@ -156,7 +164,7 @@ test("column popover", async ({ page, request: api }) => {
   await open(page, MAIN);
   await page.locator(`[data-col-color="${column}"]`).click();
   await expect(page.locator("#popover")).not.toHaveClass(/hidden/);
-  await shot(page, "15-column-popover", "Column color popover, from the column's color dot.");
+  await shot(page, "15-column-popover", "Column color and position popover, from the column's color dot.");
 });
 
 test("rename column and new column", async ({ page, request: api }) => {
