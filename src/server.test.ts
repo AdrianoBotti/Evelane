@@ -1931,6 +1931,8 @@ describe("change feed", () => {
     await req(app, "GET", `/api/boards/${board.id}`);
     expect((await req(app, "POST", "/api/boards", { name: "" })).status).toBe(400);
     expect((await req(app, "PATCH", "/api/cards/9999", { title: "x" })).status).toBe(404);
+    // Clearing the request stats changes no board.
+    expect((await req(app, "DELETE", "/api/stats")).status).toBe(200);
     await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Renamed" });
     expect(await feed.next()).toEqual({ version: 2 });
     feed.close();
@@ -1964,6 +1966,267 @@ describe("change feed", () => {
     expect(await b.next()).toEqual({ version: 1 });
     a.close();
     b.close();
+  });
+});
+
+// ---------- Request stats ----------
+
+interface StatsRow {
+  id: number;
+  at: string;
+  session: string | null;
+  agent: string | null;
+  user_agent: string | null;
+  method: string;
+  route: string;
+  path: string;
+  query: string;
+  board_id: number | null;
+  card_id: number | null;
+  on_behalf: boolean;
+  status: number;
+  req_bytes: number;
+  res_bytes: number;
+  duration_ms: number;
+}
+
+function agentReq(
+  app: Fresh["app"],
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
+  return app.request(path, {
+    method,
+    headers: { "Content-Type": "application/json", ...headers },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+async function statsRows(app: Fresh["app"], query = ""): Promise<StatsRow[]> {
+  const r = await req(app, "GET", `/api/stats/requests${query}`);
+  expect(r.status).toBe(200);
+  return (await r.json()).requests;
+}
+
+describe("request stats", () => {
+  test("records an agent request with its session, agent, route and sizes", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const body = { title: "Stats card" };
+    const r = await agentReq(app, "POST", `/api/boards/${b.id}/cards?x=1`, body, {
+      "X-Evelane-Session": " s-1 ",
+      "X-Evelane-Agent": "claude-code/opus",
+      "User-Agent": "curl/8.5",
+    });
+    expect(r.status).toBe(201);
+    const resText = await r.text();
+    const [row] = await statsRows(app);
+    expect(row.session).toBe("s-1");
+    expect(row.agent).toBe("claude-code/opus");
+    expect(row.user_agent).toBe("curl/8.5");
+    expect(row.method).toBe("POST");
+    expect(row.route).toBe("/api/boards/:id/cards");
+    expect(row.path).toBe(`/api/boards/${b.id}/cards`);
+    expect(row.query).toBe("x=1");
+    expect(row.board_id).toBe(b.id);
+    expect(row.card_id).toBeNull();
+    expect(row.status).toBe(201);
+    expect(row.on_behalf).toBe(false);
+    expect(row.req_bytes).toBe(JSON.stringify(body).length);
+    expect(row.res_bytes).toBe(new TextEncoder().encode(resText).length);
+    expect(row.duration_ms).toBeGreaterThanOrEqual(0);
+    expect(Number.isNaN(Date.parse(row.at))).toBe(false);
+  });
+
+  test("ignores the web UI, the change feed and the stats routes", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app); // agent: recorded
+    await webReq(app, "GET", `/api/boards/${b.id}`);
+    await webReq(app, "PATCH", `/api/boards/${b.id}`, { name: "Renamed" });
+    await req(app, "GET", "/api/stats/summary");
+    await req(app, "GET", "/api/stats/requests");
+    const rows = await statsRows(app);
+    expect(rows.map((r) => r.route)).toEqual(["/api/boards"]);
+  });
+
+  test("records the card's board, the on-behalf header and failures", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "Doomed" });
+    await agentReq(app, "DELETE", `/api/cards/${card.id}`, undefined, { "X-Evelane-On-Behalf": "user" });
+    await agentReq(app, "GET", "/api/cards/999999/events");
+    await agentReq(app, "GET", "/api/boards", undefined, { "X-Evelane-On-Behalf": "nope" });
+    await agentReq(app, "GET", "/api/nothing-here");
+    const [unrouted, badHeader, missing, deleted] = await statsRows(app);
+    expect(deleted.route).toBe("/api/cards/:id");
+    expect(deleted.card_id).toBe(card.id);
+    expect(deleted.board_id).toBe(b.id); // resolved before the card was deleted
+    expect(deleted.on_behalf).toBe(true);
+    expect(missing.status).toBe(404);
+    expect(missing.board_id).toBeNull();
+    expect(missing.card_id).toBe(999999);
+    expect(badHeader.status).toBe(400);
+    expect(badHeader.route).toBe("/api/boards");
+    // No API route matches (the status depends on the static fallback).
+    expect(unrouted.route).toBe("(no route)");
+  });
+
+  test("caps stats header values and treats empty ones as missing", async () => {
+    const { app } = fresh();
+    await agentReq(app, "GET", "/api/boards", undefined, {
+      "X-Evelane-Session": "x".repeat(300),
+      "X-Evelane-Agent": "   ",
+    });
+    const [row] = await statsRows(app);
+    expect(row.session).toHaveLength(100);
+    expect(row.agent).toBeNull();
+  });
+
+  test("a request still succeeds when its stats can't be recorded", async () => {
+    const { db, app } = fresh();
+    db.exec("DROP TABLE api_requests");
+    const r = await req(app, "POST", "/api/boards", { name: "Still made" });
+    expect(r.status).toBe(201);
+    expect((await req(app, "GET", "/api/boards")).status).toBe(200);
+  });
+
+  test("matches long session values the way they were stored", async () => {
+    const { app } = fresh();
+    const long = "s".repeat(150);
+    await agentReq(app, "GET", "/api/boards", undefined, { "X-Evelane-Session": long });
+    expect((await statsRows(app, `?session=${long}`)).length).toBe(1);
+  });
+
+  test("filters and pages the raw requests", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    for (let i = 0; i < 5; i++) {
+      await agentReq(app, "GET", `/api/boards/${b.id}`, undefined, { "X-Evelane-Session": i < 3 ? "a" : "b" });
+    }
+    await agentReq(app, "GET", "/api/boards/999");
+    expect((await statsRows(app, "?session=a")).length).toBe(3);
+    expect((await statsRows(app, "?session=b&method=get")).length).toBe(2);
+    expect((await statsRows(app, `?route=${encodeURIComponent("/api/boards/:id")}`)).length).toBe(6);
+    expect((await statsRows(app, `?board=${b.id}`)).length).toBe(5);
+    expect((await statsRows(app, "?errors=1")).map((r) => r.path)).toEqual(["/api/boards/999"]);
+    expect((await statsRows(app, "?status=201")).map((r) => r.route)).toEqual(["/api/boards"]);
+    expect((await statsRows(app, "?since=2999-01-01")).length).toBe(0);
+    expect((await statsRows(app, "?until=2999-01-01")).length).toBe(7);
+
+    const page1 = await (await req(app, "GET", "/api/stats/requests?limit=4")).json();
+    expect(page1.requests).toHaveLength(4);
+    expect(page1.next_before).toBe(page1.requests[3].id);
+    const page2 = await (await req(app, "GET", `/api/stats/requests?limit=4&before=${page1.next_before}`)).json();
+    expect(page2.requests).toHaveLength(3);
+    expect(page2.next_before).toBeNull();
+    const ids = [...page1.requests, ...page2.requests].map((r: StatsRow) => r.id);
+    expect(ids).toEqual([...ids].sort((x, y) => y - x));
+  });
+
+  test("rejects invalid filters", async () => {
+    const { app } = fresh();
+    for (const q of ["since=yesterday-ish", "since=5", "since=Jan%201%202020", "until=nope", "board=x", "status=abc", "errors=2", "limit=0", "limit=1001", "before=x"]) {
+      const r = await req(app, "GET", `/api/stats/requests?${q}`);
+      expect(r.status).toBe(400);
+    }
+    expect((await req(app, "GET", "/api/stats/summary?group_by=route,colour")).status).toBe(400);
+    expect((await req(app, "GET", "/api/stats/summary?since=nope")).status).toBe(400);
+    expect((await req(app, "DELETE", "/api/stats?before=nope")).status).toBe(400);
+  });
+
+  test("summarizes by route by default, with totals", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    await createCard(app, b.id, { title: "One" });
+    await createCard(app, b.id, { title: "Two" });
+    await agentReq(app, "GET", "/api/boards/999");
+    const r = await req(app, "GET", "/api/stats/summary");
+    expect(r.status).toBe(200);
+    const s = await r.json();
+    expect(s.group_by).toEqual(["route"]);
+    expect(s.totals.calls).toBe(4);
+    expect(s.totals.errors).toBe(1);
+    expect(s.totals.sessions).toBe(0);
+    const rows = await statsRows(app);
+    const bytes = rows.reduce((n, x) => n + x.req_bytes + x.res_bytes, 0);
+    expect(s.totals.est_tokens).toBe(Math.round(bytes / 4));
+    const cards = s.groups.find((g: { route: string }) => g.route === "/api/boards/:id/cards");
+    expect(cards.calls).toBe(2);
+    expect(cards.errors).toBe(0);
+    expect(cards.max_res_bytes).toBeGreaterThanOrEqual(cards.avg_res_bytes);
+    expect(cards.first_at <= cards.last_at).toBe(true);
+    const tokens = s.groups.map((g: { est_tokens: number }) => g.est_tokens);
+    expect(tokens).toEqual([...tokens].sort((x, y) => y - x));
+  });
+
+  test("summarizes by several dimensions and filters", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const h = (session: string, agent: string) => ({ "X-Evelane-Session": session, "X-Evelane-Agent": agent });
+    await agentReq(app, "GET", `/api/boards/${b.id}`, undefined, h("s1", "tool-a"));
+    await agentReq(app, "GET", `/api/boards/${b.id}`, undefined, h("s1", "tool-a"));
+    await agentReq(app, "GET", `/api/boards/${b.id}`, undefined, h("s2", "tool-b"));
+    const s = await (await req(app, "GET", "/api/stats/summary?group_by=session,agent,day&board=" + b.id)).json();
+    expect(s.group_by).toEqual(["session", "agent", "day"]);
+    expect(s.totals.calls).toBe(3);
+    expect(s.totals.sessions).toBe(2);
+    const today = new Date().toISOString().slice(0, 10);
+    const bySession = Object.fromEntries(s.groups.map((g: { session: string; calls: number }) => [g.session, g]));
+    expect(bySession.s1).toMatchObject({ agent: "tool-a", day: today, calls: 2 });
+    expect(bySession.s2).toMatchObject({ agent: "tool-b", day: today, calls: 1 });
+    const only = await (await req(app, "GET", "/api/stats/summary?group_by=agent&agent=tool-b")).json();
+    expect(only.groups).toEqual([expect.objectContaining({ agent: "tool-b", calls: 1 })]);
+  });
+
+  test("summary of nothing is all zeros", async () => {
+    const { app } = fresh();
+    const s = await (await req(app, "GET", "/api/stats/summary?group_by=hour")).json();
+    expect(s.groups).toEqual([]);
+    expect(s.totals).toMatchObject({ calls: 0, errors: 0, est_tokens: 0, sessions: 0, first_at: null });
+  });
+
+  test("deletes recorded requests, all or before a time", async () => {
+    const { db, app } = fresh();
+    await createBoard(app);
+    await createBoard(app);
+    db.exec("UPDATE api_requests SET at = '2020-01-01T00:00:00.000Z' WHERE id = 1");
+    let r = await req(app, "DELETE", "/api/stats?before=2021-01-01T00:00:00Z");
+    expect(await r.json()).toEqual({ deleted: 1 });
+    expect((await statsRows(app)).length).toBe(1);
+    r = await req(app, "DELETE", "/api/stats");
+    expect(await r.json()).toEqual({ deleted: 1 });
+    expect((await statsRows(app)).length).toBe(0);
+  });
+
+  test("is stored in the database and survives a restart", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const db1 = createDb(file);
+    const app1 = createApp(db1, { seed: false });
+    await agentReq(app1, "GET", "/api/boards", undefined, { "X-Evelane-Session": "kept" });
+    db1.close();
+    const db2 = createDb(file);
+    const app2 = createApp(db2, { seed: false });
+    const rows = await statsRows(app2);
+    expect(rows.map((r) => r.session)).toEqual(["kept"]);
+    db2.close();
+    unlinkSync(file);
+  });
+
+  test("adds the stats table to a database created before it existed", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const old = createDb(file);
+    old.exec("DROP TABLE api_requests");
+    old.exec("INSERT INTO boards (name) VALUES ('Old')");
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const boards = await (await agentReq(app, "GET", "/api/boards")).json();
+    expect(boards.map((b: Board) => b.name)).toEqual(["Old"]);
+    expect((await statsRows(app)).map((r) => r.route)).toEqual(["/api/boards"]);
+    db.close();
+    unlinkSync(file);
   });
 });
 

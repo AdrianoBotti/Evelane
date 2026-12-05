@@ -5,7 +5,7 @@
     "": {
       "name": "evelane",
       "dependencies": {
-        "hono": "^4.6.0",
+        "hono": "^4.8.0",
       },
       "devDependencies": {
         "@playwright/test": "1.65.2",

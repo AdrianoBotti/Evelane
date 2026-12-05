@@ -26,6 +26,15 @@ Do **not** assume column names or ids. Every board defines its own columns, and 
 
 Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`. Each has an `id` (opaque string — use it in `column_id` fields), a `title` and a `color`. Pick a column by the role the project describes ("the in-progress column", "the review column"), matching on `title`. If the right column is unclear, ask.
 
+## Identify your requests
+
+Send two headers on every request, so the board's request stats can tell sessions and tools apart (see Request stats):
+
+- `X-Evelane-Session: <id>` — one id for the whole conversation: your tool's session id if you know it, else a short random string you pick at the start and reuse.
+- `X-Evelane-Agent: <tool>/<model>` — e.g. `opencode/some-model`.
+
+Both are optional, free text up to 100 characters, and never change what a request does.
+
 ## Endpoints
 
 Boards
@@ -86,6 +95,22 @@ Tags (per board, at most 4 per card)
 - `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
 - `PATCH /api/tags/:id` — `{name?, color?}`
 - `DELETE /api/tags/:id` — also removes it from every card
+
+Request stats
+
+The server records each agent request (not the web UI's, not the change feed, not these routes) in its database: time, `X-Evelane-Session`, `X-Evelane-Agent`, `User-Agent`, method, route pattern, board and card it touched, status, request and response size, duration. It keeps full paths and query strings, search text included. Use it when the user asks how agents use the board or what it costs them.
+
+- `GET /api/stats/requests` — raw rows, newest first: `{requests: [{id, at, session, agent, user_agent, method, route, path, query, board_id, card_id, on_behalf, status, req_bytes, res_bytes, duration_ms}], next_before}`; `route` is the pattern (`/api/cards/:id`) or `(no route)`; `at` is UTC ISO 8601; `limit` 1–1000 (default 100); for the next page pass `before=<next_before>` (null on the last page)
+- `GET /api/stats/summary` — `{group_by, totals, groups}`; `group_by` is a comma list of `route` (default), `method`, `session`, `agent`, `user_agent`, `board`, `card`, `status`, `on_behalf`, `day`, `hour`; each group and `totals` has `calls, errors, req_bytes, res_bytes, est_tokens, avg_res_bytes, max_res_bytes, avg_ms, first_at, last_at`, and `totals` also `sessions` (distinct); groups are sorted by `est_tokens`, a rough estimate: (request + response bytes) / 4. It counts only what crosses the API, not the skill text or the command around a request
+- `DELETE /api/stats` — forget all recorded requests, or with `?before=<time>` those older than it → `{deleted}`
+
+Both reads take the same filters: `since`, `until` (ISO 8601 date or time, e.g. `2026-12-01` or `2026-12-01T09:00:00Z`; `since` inclusive, `until` exclusive), `session`, `agent`, `route`, `method`, `board`, `card`, `status`, `errors=1|0` (status ≥ 400 or not). Invalid values are rejected (400).
+
+```sh
+# Which routes cost agents the most this week, and which sessions
+curl -s 'http://localhost:4747/api/stats/summary?since=2026-12-01'
+curl -s 'http://localhost:4747/api/stats/summary?group_by=session,agent&board=<board-id>'
+```
 
 ## Suggested workflow
 
