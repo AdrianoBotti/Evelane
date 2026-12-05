@@ -30,19 +30,19 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `public/` — `index.html`, `style.css` (design tokens at the top), icons
 - `src/palette.ts` — default column and tag colors, shared by server and client
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
-- `docs/design.md` — design rules the checks can't enforce (temporary, during the UI/UX redesign)
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/SKILL.md` — the agent skill: how to use the board over HTTP
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them
+- `agents/ui-reviewer.md` — the visual reviewer; it also holds the design rules the checks can't enforce
 
 ## Invariants
 
 - Every API route has tests in `src/server.test.ts`.
-- A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
+- A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
 - A schema change needs a migration in `createDb` that upgrades existing databases, plus a test that opens a database in the old shape.
 - An API change updates `skills/evelane/SKILL.md` in the same commit. A test fails if a route is not documented there.
-- Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow `docs/design.md` for the rest.
+- Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow the design rules in `agents/ui-reviewer.md` for the rest.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.
 - Never edit `evelane.db` by hand; use the API.
 
@@ -53,6 +53,8 @@ This repo works with any agent tool and model. Instructions live in this file, n
 ## Review
 
 Call the `reviewer` subagent **only when the user asks for a review**, never on your own initiative. When asked: make sure `bun run check` passes, then hand off the intent of the change, the files touched, known risks, and the round number ("round 1 of 2"). Fix findings or reject them with a reason. After round 2, report anything unresolved to the user.
+
+The same goes for the `ui-reviewer` subagent and a **visual review**: only when the user asks. Run `bun run screenshots` (use `SHOTS_SET` to keep an earlier set), then hand off the set's folder and what changed. Relay its numbered findings to the user without fixing them; each finding the user picks becomes a Backlog card.
 
 ## Board tracking
 
@@ -86,6 +88,8 @@ Tags classify cards, for searching and filtering. They never record status or de
 | kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them |
 | source | `AI Suggestion` | added by the agent when it creates its own proposal (see Dogfooding), never removed. A card without it is the user's |
 | epic | `Phase N — …`, or a split epic's tag | the tag is the membership: a card is in the phase or epic exactly when it has the tag |
+| area | `ux` | on every card that changes how the UI looks or behaves |
+| platform | `mobile`, `desktop` | on every `ux` card, at least one: `mobile` for the phone layout (below 720px), `desktop` for wider screens, both when it affects both. The filter "with ux, without mobile, without desktop" lists the misses |
 
 - Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
 - Mind the limit of 4 tags per card.

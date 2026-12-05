@@ -1,7 +1,7 @@
 /* Design tokens. Every other rule uses these: src/design.test.ts checks that no
    rule outside this section carries a raw color, px size, radius, font size,
    spacing or duration, and that every text color reads on every background
-   (WCAG AA) in both themes. Rules a test can't check: docs/design.md.
+   (WCAG AA) in both themes. Rules a test can't check: agents/ui-reviewer.md.
 
    Colors are roles, named by what they paint:
    --bg-*   backgrounds          --fg-*  text, on any --bg-*

@@ -5,8 +5,8 @@ import { COLUMN_PALETTE } from "./palette";
 
 // The design rules that a machine can check. The stylesheet's tokens live in
 // :root (dark theme, sizes, type, ...) and in the light theme block; every
-// other rule must use them. docs/design.md holds the rules this file can't
-// check.
+// other rule must use them. agents/ui-reviewer.md holds the rules this file
+// can't check.
 
 const root = join(import.meta.dir, "..");
 const css = await Bun.file(join(root, "public", "style.css")).text();
