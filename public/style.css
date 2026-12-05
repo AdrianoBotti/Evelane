@@ -1230,6 +1230,48 @@ button.danger {
   display: none;
 }
 
+#board-search-box {
+  position: relative;
+  display: inline-flex;
+}
+
+#board-search-box.hidden {
+  display: none;
+}
+
+#board-search {
+  width: 200px;
+  font-size: 13px;
+  padding: 5px 30px 5px 10px;
+  background: transparent;
+}
+
+/* The "/" shortcut, shown as a key while the box is empty and not focused. */
+.search-key {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--muted);
+  font: 11px/16px ui-monospace, monospace;
+  text-align: center;
+  pointer-events: none;
+}
+
+#board-search:focus + .search-key,
+#board-search:not(:placeholder-shown) + .search-key {
+  display: none;
+}
+
+#board-search:focus {
+  background: var(--panel-2);
+}
+
 .archive-view {
   max-width: 960px;
   margin: 0 auto;

@@ -1000,3 +1000,125 @@ test.describe("live refresh", () => {
     await expect(card(page, "todo", "New")).toBeVisible();
   });
 });
+
+test.describe("search", () => {
+  const search = (page: Page) => page.locator("#board-search");
+  const titles = (page: Page) => page.locator(".card .card-title");
+  const chips = (page: Page) => page.locator(".tag-strip .tag-chip .tag-name");
+
+  async function searchBoard(request: APIRequestContext) {
+    const f = await setup(request, [
+      { title: "Login page", column: "todo" }, // #1
+      { title: "Fix crash", column: "done", tagged: true }, // #2
+      { title: "Other", column: "backlog", tagged: true }, // #3
+      { title: "Logout", column: "todo" }, // #4
+    ]);
+    await request.patch(`/api/cards/${f.cards["Fix crash"]}`, { data: { notes: "after LOGIN, see #4" } });
+    const front = await (await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: "frontend" } })).json();
+    await request.patch(`/api/cards/${f.cards.Logout}`, { data: { tag_ids: [front.id] } });
+    return f;
+  }
+
+  test("narrows cards by title, notes, tag name and number, and the tag chips by name", async ({ page, request }) => {
+    const f = await searchBoard(request);
+    await open(page, f.boardId);
+    await expect(titles(page)).toHaveCount(4);
+
+    await search(page).fill("login");
+    await expect(titles(page)).toHaveText(["Login page", "Fix crash"]); // notes match, case ignored
+    await expect(page.locator('[data-col="todo"] h3 .count')).toHaveText("1");
+    await expect(chips(page)).toHaveCount(0);
+
+    await search(page).fill("front");
+    await expect(titles(page)).toHaveText(["Logout"]); // through its tag
+    await expect(chips(page)).toHaveText(["frontend"]);
+
+    await search(page).fill("log page"); // every term must match
+    await expect(titles(page)).toHaveText(["Login page"]);
+
+    await search(page).fill("#4"); // the number only, not "#4" in notes
+    await expect(titles(page)).toHaveText(["Logout"]);
+    await search(page).fill("4"); // the number or the text
+    await expect(titles(page)).toHaveText(["Logout", "Fix crash"]);
+
+    await search(page).fill("");
+    await expect(titles(page)).toHaveCount(4);
+    await expect(chips(page)).toHaveText(["frontend", "x"]);
+  });
+
+  test("combines with the tag filter; a filtered tag stays visible; Reset clears both", async ({ page, request }) => {
+    const f = await searchBoard(request);
+    await open(page, f.boardId);
+    await page.locator(`[data-filter="${f.tagId}"]`).click(); // with x
+    await expect(titles(page)).toHaveText(["Other", "Fix crash"]);
+    await search(page).fill("crash");
+    await expect(titles(page)).toHaveText(["Fix crash"]);
+    await search(page).fill("login");
+    await expect(titles(page)).toHaveText(["Fix crash"]);
+    await expect(chips(page)).toHaveText(["x"]); // filtered on, though it doesn't match
+    // The search is not saved with the board's filter.
+    expect((await (await request.get(`/api/boards/${f.boardId}`)).json()).filters).toEqual({
+      with: [f.tagId],
+      without: [],
+    });
+
+    await page.click("[data-filter-reset]");
+    await expect(search(page)).toHaveValue("");
+    await expect(titles(page)).toHaveCount(4);
+  });
+
+  test("/ focuses the box; Escape clears it, then leaves it, without closing the drawer", async ({ page, request }) => {
+    const f = await searchBoard(request);
+    await open(page, f.boardId);
+    const key = page.locator(".search-key");
+    await expect(key).toBeVisible(); // the shortcut, shown while the box is idle
+    await page.keyboard.press("/");
+    await expect(search(page)).toBeFocused();
+    await expect(key).toBeHidden();
+    await page.keyboard.type("crash");
+    await expect(titles(page)).toHaveText(["Fix crash"]);
+
+    await card(page, "done", "Fix crash").click();
+    await expect(page.locator("#drawer")).toBeVisible();
+    await page.locator("#card-notes").focus();
+    await page.keyboard.type("/"); // typing a slash in a field stays there
+    await expect(page.locator("#card-notes")).toHaveValue("after LOGIN, see #4/");
+
+    await search(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(search(page)).toHaveValue("");
+    await expect(titles(page)).toHaveCount(4);
+    await expect(search(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search(page)).not.toBeFocused();
+    await expect(key).toBeVisible();
+    await expect(page.locator("#drawer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeHidden();
+  });
+
+  test("filters the archive list and is cleared when another board opens", async ({ page, request }) => {
+    const f = await searchBoard(request);
+    const other = await setup(request, [{ title: "Elsewhere", column: "todo" }]);
+    for (const t of ["Login page", "Other"]) await request.patch(`/api/cards/${f.cards[t]}`, { data: { archived: true } });
+    await open(page, f.boardId, { sidebarOpen: true });
+    await search(page).fill("login");
+    await expect(titles(page)).toHaveText(["Fix crash"]);
+
+    await page.click("#archive-toggle");
+    await expect(page.locator(".archive-row .col-title")).toHaveText(["Login page"]);
+    await expect(page.locator(".archive-header .count")).toHaveText("1 of 2");
+    await search(page).fill("nothing like this");
+    await expect(page.locator(".archive-view .empty")).toHaveText("No archived cards match the search.");
+    await search(page).fill("");
+    await expect(page.locator(".archive-row")).toHaveCount(2);
+    await expect(page.locator(".archive-header .count")).toHaveText("2");
+
+    await search(page).fill("login");
+    await page.click("#archive-toggle");
+    await expect(titles(page)).toHaveText(["Fix crash"]); // kept between board and archive
+    await page.locator(".board-name", { hasText: (await (await request.get(`/api/boards/${other.boardId}`)).json()).board.name }).click();
+    await expect(search(page)).toHaveValue("");
+    await expect(titles(page)).toHaveText(["Elsewhere"]);
+  });
+});

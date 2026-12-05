@@ -65,6 +65,9 @@ let boards: Board[] = [];
 let current: BoardData | null = null;
 const filterWith = new Set<number>();
 const filterWithout = new Set<number>();
+// The search box: narrows the cards (board and archive) and the tag chips.
+// A view setting kept in the page only, cleared when another board opens.
+let search = "";
 // The board shows either its columns or its archive (a list of archived cards).
 let view: "board" | "archive" = "board";
 let archivedCards: Card[] = [];
@@ -244,31 +247,39 @@ function renderSidebar() {
 function renderBoard() {
   const main = $("#board-content");
   const archiveToggle = $("#archive-toggle");
+  const searchBox = $("#board-search-box");
   if (!current) {
     $("#board-title").textContent = "";
     hide(archiveToggle);
+    hide(searchBox);
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
     return;
   }
   const { board, cards, tags } = current;
   $("#board-title").textContent = board.name;
   show(archiveToggle);
+  show(searchBox);
   archiveToggle.textContent = view === "archive" ? "← Back to board" : `Archive (${current.archived_count})`;
   if (view === "archive") {
     renderArchive();
     return;
   }
+  const terms = searchTerms();
   const visible = cards.filter((c) => {
     if (filterWith.size > 0 && !c.tag_ids.some((t) => filterWith.has(t))) return false;
     for (const t of filterWithout) if (c.tag_ids.includes(t)) return false;
-    return true;
+    return matchesSearch(c, terms);
   });
+  // A tag being filtered on stays visible even when the search hides it.
+  const shownTags = tags.filter(
+    (t) => filterWith.has(t.id) || filterWithout.has(t.id) || terms.every((term) => t.name.toLowerCase().includes(term)),
+  );
   // Redraws also come from changes made elsewhere: keep the horizontal scroll.
   const scrollLeft = main.querySelector(".columns")?.scrollLeft ?? 0;
   main.innerHTML = `
     <div class="tag-strip">
       <button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>
-      ${tags.map(tagChip).join("")}
+      ${shownTags.map(tagChip).join("")}
       <button class="add-column" data-add-column title="Add column">+ Column</button>
     </div>
     <div class="columns">
@@ -308,6 +319,7 @@ function renderBoard() {
   resetBtn?.addEventListener("click", () => {
     resetFilters();
     saveFilters();
+    setSearch("");
     renderBoard();
   });
 
@@ -378,6 +390,30 @@ function renderBoard() {
 function resetFilters() {
   filterWith.clear();
   filterWithout.clear();
+}
+
+// Every term must match: the card's title, notes or tag names (case ignored),
+// or its number: "12" matches card #12 as well as text, "#12" only the number.
+function searchTerms(): string[] {
+  return search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function matchesSearch(card: Card, terms: string[]): boolean {
+  if (terms.length === 0) return true;
+  const tagNames = card.tag_ids.map((id) => current?.tags.find((t) => t.id === id)?.name ?? "");
+  const text = [card.title, card.notes, ...tagNames].join("\n").toLowerCase();
+  return terms.every((term) => {
+    const num = /^(#?)(\d+)$/.exec(term);
+    if (num && card.number === Number(num[2])) return true;
+    if (num?.[1]) return false;
+    return text.includes(term);
+  });
+}
+
+function setSearch(value: string) {
+  search = value;
+  const input = $<HTMLInputElement>("#board-search");
+  if (input.value !== value) input.value = value;
 }
 
 function toggleFilter(id: number) {
@@ -516,15 +552,20 @@ function renderArchive() {
     const arrow = active ? (archiveSort.dir === 1 ? "▲" : "▼") : "";
     return `<th class="${h.cls}" scope="col" aria-sort="${sort}"><button type="button" class="sort-header${active ? " active" : ""}" data-sort="${h.key}">${h.label}<span class="sort-arrow">${arrow}</span></button></th>`;
   }).join("");
+  const terms = searchTerms();
+  const shown = sortedArchive().filter((c) => matchesSearch(c, terms));
+  const count = terms.length > 0 ? `${shown.length} of ${archivedCards.length}` : `${archivedCards.length}`;
   main.innerHTML = `
     <div class="archive-view">
       <div class="archive-header">
-        <h3>Archived cards <span class="count">${archivedCards.length}</span></h3>
+        <h3>Archived cards <span class="count">${count}</span></h3>
       </div>
       ${
         archivedCards.length === 0
           ? `<div class="empty">No archived cards.</div>`
-          : `<table class="archive-table"><thead><tr>${head}</tr></thead><tbody>${sortedArchive().map(renderArchivedRow).join("")}</tbody></table>`
+          : shown.length === 0
+            ? `<div class="empty">No archived cards match the search.</div>`
+            : `<table class="archive-table"><thead><tr>${head}</tr></thead><tbody>${shown.map(renderArchivedRow).join("")}</tbody></table>`
       }
     </div>
   `;
@@ -539,7 +580,7 @@ function renderArchive() {
       renderBoard();
     });
   }
-  for (const card of archivedCards) {
+  for (const card of shown) {
     const row = main.querySelector<HTMLElement>(`[data-archived-card="${card.id}"]`)!;
     row.addEventListener("click", () => void openDrawer({ card }));
     row.addEventListener("keydown", (e) => {
@@ -726,6 +767,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   if (current?.board.id !== id) {
     view = "board";
     archiveSort = { key: "archived", dir: -1 };
+    setSearch("");
   }
   await filterSave; // a pending filter save must land before we read it back
   // A newer load that started meanwhile wins. A live refresh never counts as
@@ -1969,6 +2011,34 @@ function wire() {
   });
   $("#dialog").addEventListener("click", (e) => {
     if (e.target === $("#dialog")) closeDialog(false);
+  });
+
+  const searchInput = $<HTMLInputElement>("#board-search");
+  searchInput.addEventListener("input", () => {
+    search = searchInput.value;
+    renderBoard();
+  });
+  // Escape clears the search first, then leaves the box; it never reaches the
+  // drawer or a modal while the box has focus.
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    if (searchInput.value) {
+      setSearch("");
+      renderBoard();
+    } else {
+      searchInput.blur();
+    }
+  });
+  // "/" focuses the search box, unless the user is typing or a modal is open.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || !current) return;
+    const el = document.activeElement as HTMLElement | null;
+    if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
+    if (document.querySelector(".modal:not(.hidden)")) return;
+    e.preventDefault();
+    searchInput.focus();
+    searchInput.select();
   });
 
   document.addEventListener("keydown", (e) => {
