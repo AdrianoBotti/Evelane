@@ -250,7 +250,6 @@ body {
 }
 
 #sidebar h1 .logo {
-  color: var(--fg-accent);
   width: 1.25rem;
   height: 1.25rem;
   flex-shrink: 0;

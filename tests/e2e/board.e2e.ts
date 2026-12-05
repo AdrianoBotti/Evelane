@@ -2194,3 +2194,16 @@ test.describe("moving without dragging", () => {
     });
   });
 });
+
+test.describe("logo", () => {
+  test("the sidebar shows the mark, which is also the tab icon", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId, { sidebarOpen: true });
+    const logo = page.locator("#sidebar h1 img.logo");
+    await expect(logo).toBeVisible();
+    expect(await logo.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", (await logo.getAttribute("src"))!);
+    const svg = await request.get("/favicon.svg");
+    expect(svg.headers()["content-type"]).toContain("image/svg+xml");
+  });
+});
