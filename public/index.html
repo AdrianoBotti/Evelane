@@ -7,6 +7,18 @@
     <title>Evelane</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/style.css" />
+    <script>
+      // The theme, set before the first paint: the saved choice, else the
+      // system's. The client keeps it up to date (applyTheme in src/client/index.ts).
+      (function () {
+        var saved = null;
+        try {
+          saved = localStorage.getItem("evelane.theme");
+        } catch (e) {}
+        var light = saved === "light" || (saved !== "dark" && matchMedia("(prefers-color-scheme: light)").matches);
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+      })();
+    </script>
   </head>
   <body>
     <div id="app">
@@ -30,6 +42,7 @@
         <div id="board-toolbar">
           <button id="sidebar-toggle" type="button" title="Toggle sidebar">☰</button>
           <h2 id="board-title"></h2>
+          <button id="theme-toggle" type="button"></button>
           <div class="toolbar-actions">
             <span id="board-search-box" class="hidden">
               <input id="board-search" type="search" placeholder="Search cards and tags" aria-label="Search cards and tags" aria-keyshortcuts="/" autocomplete="off" spellcheck="false" />

@@ -1404,9 +1404,54 @@ test.describe("redesign", () => {
     const dark = await look();
     expect(dark.scheme).toBe("dark");
     await page.emulateMedia({ colorScheme: "light" });
+    // The client hears the system change as an event: wait for it.
+    await expect.poll(async () => (await look()).scheme).toBe("light");
     const light = await look();
-    expect(light.scheme).toBe("light");
     expect(light.bg).not.toBe(dark.bg);
+  });
+
+  test("the theme button cycles System, Light and Dark, and the choice survives a reload", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const scheme = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+    const button = page.locator("#theme-toggle");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await open(page, f.boardId);
+    await expect(button).toHaveAttribute("aria-label", "Theme: System. Switch to Light");
+    expect(await scheme()).toBe("dark");
+
+    await button.click();
+    await expect(button).toHaveAttribute("data-theme", "light");
+    expect(await scheme()).toBe("light");
+    // A saved choice wins over the system, from the first paint after a reload.
+    await page.reload();
+    await expect(button).toHaveAttribute("data-theme", "light");
+    expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("light");
+
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(button).toHaveAttribute("aria-label", "Theme: Dark. Switch to System");
+    await page.emulateMedia({ colorScheme: "light" });
+    expect(await scheme()).toBe("dark");
+
+    // Back to System: the system's setting applies again, and follows it live.
+    await button.click();
+    await expect(button).toHaveAttribute("data-theme", "system");
+    expect(await scheme()).toBe("light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect.poll(scheme).toBe("dark");
+  });
+
+  test("the theme button stays on the title row at the far right", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    for (const size of [{ width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      await open(page, f.boardId);
+      const button = (await page.locator("#theme-toggle").boundingBox())!;
+      const title = (await page.locator("#board-title").boundingBox())!;
+      const toolbar = (await page.locator("#board-toolbar").boundingBox())!;
+      expect(Math.abs(button.y + button.height / 2 - (title.y + title.height / 2))).toBeLessThan(button.height / 2);
+      expect(toolbar.x + toolbar.width - (button.x + button.width)).toBeLessThan(40);
+    }
   });
 
   // Every element but the columns area (which scrolls) stays inside the

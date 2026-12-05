@@ -62,8 +62,9 @@ uses them:
 - **Colors** are roles, named by what they paint: `--bg-*` backgrounds,
   `--fg-*` text, `--fill-*` filled buttons with `--on-fill` text, `--line-*`
   borders. `--accent` and `--danger` are for rings, borders and tints. The
-  light theme is the `:root` block inside
-  `@media (prefers-color-scheme: light)`, so the app follows the system.
+  light theme is the `:root[data-theme="light"]` block. The page sets
+  `data-theme` before the first paint: the choice from the theme button at the
+  top right (System, Light, Dark), System by default.
 - **Column and tag colors** are data: the defaults are in `src/palette.ts`,
   tinted onto surfaces with `--tint-*`.
 - **Phone layout** starts below 720px (`@media (max-width: 720px)`): the
@@ -103,7 +104,7 @@ uses them:
 6. **Same look and proportions** at HD, 2K and on a standard smartphone
    (390×844). Mobile must not break; it doesn't get heavy testing.
 7. **Look:** fresh, lean, not cold. A light theme that follows the system
-   setting.
+   setting unless the user picks one with the theme button.
 
 ### Known limits
 

@@ -12,9 +12,9 @@ const root = join(import.meta.dir, "..");
 const css = await Bun.file(join(root, "public", "style.css")).text();
 const html = await Bun.file(join(root, "public", "index.html")).text();
 
-// The light theme's colors: a :root block inside this media query, so the app
-// follows the system setting.
-const LIGHT_MEDIA = /^@media \(prefers-color-scheme:\s*light\)$/;
+// The light theme's colors: a block of its own, on the attribute the page sets
+// from the theme button or, by default, the system setting.
+const LIGHT_SELECTOR = ':root[data-theme="light"]';
 
 // ---------- A small CSS reader ----------
 
@@ -72,7 +72,7 @@ const at = (d: Decl) => `style.css:${d.line} (${d.selector} { ${d.prop}: ${d.val
 
 const isDarkTokens = (d: Decl) => d.selector === ":root" && d.atRules.length === 0;
 const isLightTokens = (d: Decl) =>
-  d.selector === ":root" && d.atRules.length === 1 && LIGHT_MEDIA.test(d.atRules[0]!);
+  d.selector === LIGHT_SELECTOR && d.atRules.length === 0;
 const isReducedMotion = (d: Decl) =>
   d.selector === ":root" && d.atRules.some((a) => /prefers-reduced-motion:\s*reduce/.test(a));
 const isTokenBlock = (d: Decl) => isDarkTokens(d) || isLightTokens(d) || isReducedMotion(d);
@@ -320,6 +320,13 @@ describe("styles use the tokens", () => {
       .filter((d) => !/^(inset\s+)?0 0 0 var\(--border-[\w]+\) var\(--[\w-]+\)( inset)?$/.test(d.value))
       .map(at);
     expect(bad).toEqual([]);
+  });
+
+  test("the page's head script and the client read the theme from the same key", () => {
+    const client = readFileSync(join(root, "src", "client", "index.ts"), "utf8");
+    const key = client.match(/const PREF_THEME = "([^"]+)"/)?.[1];
+    expect(key).toBeTruthy();
+    expect(html).toContain(`localStorage.getItem("${key}")`);
   });
 
   test("the page and the client carry no colors or inline styles of their own", () => {

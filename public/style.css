@@ -107,31 +107,30 @@
   }
 }
 
-/* Light theme colors, when the system asks for light. */
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --bg-app: #f6f6f3;
-    --bg-surface: #ffffff;
-    --bg-column: #ebebe7;
-    --bg-card: #ffffff;
-    --bg-raised: #f1f1ee;
-    --bg-state-selected: color-mix(in srgb, var(--accent) 14%, var(--bg-surface));
-    --fg: #1c1c22;
-    --fg-muted: #54545f;
-    --fg-accent: #3a46c0;
-    --fg-danger: #b02a2a;
-    --fill-accent: #4450cf;
-    --fill-accent-hover: #3843b4;
-    --on-fill: #ffffff;
-    --line: #dcdcd6;
-    --line-subtle: #e6e6e1;
-    --line-hover: #a4abe6;
-    --accent: #5563e0;
-    --danger: #cc4444;
-    --overlay: rgba(20, 20, 28, 0.35);
-    --shadow: rgba(20, 20, 28, 0.1);
-  }
+/* Light theme colors. The page sets data-theme before the first paint: the
+   user's choice from the theme button, else the system's setting. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #f6f6f3;
+  --bg-surface: #ffffff;
+  --bg-column: #ebebe7;
+  --bg-card: #ffffff;
+  --bg-raised: #f1f1ee;
+  --bg-state-selected: color-mix(in srgb, var(--accent) 14%, var(--bg-surface));
+  --fg: #1c1c22;
+  --fg-muted: #54545f;
+  --fg-accent: #3a46c0;
+  --fg-danger: #b02a2a;
+  --fill-accent: #4450cf;
+  --fill-accent-hover: #3843b4;
+  --on-fill: #ffffff;
+  --line: #dcdcd6;
+  --line-subtle: #e6e6e1;
+  --line-hover: #a4abe6;
+  --accent: #5563e0;
+  --danger: #cc4444;
+  --overlay: rgba(20, 20, 28, 0.35);
+  --shadow: rgba(20, 20, 28, 0.1);
 }
 
 * {
@@ -388,7 +387,8 @@ body {
   flex-shrink: 0;
 }
 
-#sidebar-toggle {
+#sidebar-toggle,
+#theme-toggle {
   background: none;
   border: var(--border-thin) solid transparent;
   border-radius: var(--radius);
@@ -422,9 +422,25 @@ body {
   color: var(--fg-accent);
 }
 
-#sidebar-toggle:hover {
+#sidebar-toggle:hover,
+#theme-toggle:hover {
   color: var(--fg);
   background: var(--bg-raised);
+}
+
+/* The theme button sits at the far right of the toolbar, out of the way of
+   the board's own actions; on a phone it stays on the title row. */
+#theme-toggle {
+  order: 1;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+#theme-toggle svg {
+  display: block;
+  width: 1em;
+  height: calc(var(--leading) * 1em);
 }
 
 #board-content {
@@ -436,6 +452,10 @@ body {
 @media (max-width: 720px) {
   #board-toolbar {
     padding: var(--space-10) var(--space-12) 0;
+  }
+
+  #theme-toggle {
+    order: 0;
   }
 
   #board-content {
