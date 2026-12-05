@@ -1,3 +1,5 @@
+import { COLUMN_PALETTE, TAG_PALETTE } from "../palette";
+
 interface Board {
   id: number;
   name: string;
@@ -50,16 +52,6 @@ interface BoardData {
   archived_count: number;
 }
 
-const TAG_PALETTE = [
-  "#5b8def",
-  "#5cc48a",
-  "#e0a75c",
-  "#b07ce0",
-  "#e07cc8",
-  "#e05c5c",
-  "#4fc3c0",
-  "#c0a35c",
-];
 
 let boards: Board[] = [];
 let current: BoardData | null = null;
@@ -82,17 +74,6 @@ let draggingEl: HTMLElement | null = null;
 let draggingColId: string | null = null;
 let draggingColEl: HTMLElement | null = null;
 
-const COLUMN_PALETTE = [
-  "#8b93a7",
-  "#5b8def",
-  "#e0a75c",
-  "#5cc48a",
-  "#b07ce0",
-  "#e07cc8",
-  "#e05c5c",
-  "#4fc3c0",
-  "#c0a35c",
-];
 
 // The card drawer. In "create" mode the card doesn't exist yet: it is created
 // when a title is entered. In "edit" mode every change is saved as it happens.
@@ -150,7 +131,7 @@ function esc(s: string): string {
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 function safeColor(c: string): string {
-  return HEX_COLOR_RE.test(c) ? c : "#5b8def";
+  return HEX_COLOR_RE.test(c) ? c : TAG_PALETTE[0];
 }
 
 const $ = <T extends HTMLElement>(sel: string): T => {

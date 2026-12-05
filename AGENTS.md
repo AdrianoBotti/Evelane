@@ -27,7 +27,10 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/server.test.ts` — API tests, including migrations and the skill drift test
 - `tests/e2e/` — Playwright UI tests and their throwaway server; config in `playwright.config.ts`
 - `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
-- `public/` — `index.html`, `style.css`, icons
+- `public/` — `index.html`, `style.css` (design tokens at the top), icons
+- `src/palette.ts` — default column and tag colors, shared by server and client
+- `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
+- `docs/design.md` — design rules the checks can't enforce (temporary, during the UI/UX redesign)
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/SKILL.md` — the agent skill: how to use the board over HTTP
@@ -39,6 +42,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
 - A schema change needs a migration in `createDb` that upgrades existing databases, plus a test that opens a database in the old shape.
 - An API change updates `skills/evelane/SKILL.md` in the same commit. A test fails if a route is not documented there.
+- Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow `docs/design.md` for the rest.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.
 - Never edit `evelane.db` by hand; use the API.
 

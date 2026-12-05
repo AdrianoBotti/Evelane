@@ -4,12 +4,13 @@ import { streamSSE } from "hono/streaming";
 import { matchedRoutes } from "hono/route";
 import { Database } from "bun:sqlite";
 import { appendFileSync } from "node:fs";
+import { PALETTE, TAG_PALETTE } from "./palette";
 
 const DEFAULT_COLUMNS = [
-  { id: "backlog", title: "Backlog", color: "#8b93a7" },
-  { id: "todo", title: "To Do", color: "#5b8def" },
-  { id: "doing", title: "In Progress", color: "#e0a75c" },
-  { id: "done", title: "Done", color: "#5cc48a" },
+  { id: "backlog", title: "Backlog", color: PALETTE.neutral },
+  { id: "todo", title: "To Do", color: PALETTE.blue },
+  { id: "doing", title: "In Progress", color: PALETTE.amber },
+  { id: "done", title: "Done", color: PALETTE.green },
 ] as const;
 
 interface BoardRow {
@@ -307,17 +308,6 @@ export interface StaticAssets {
   js: string;
   favicon: string;
 }
-
-const TAG_PALETTE = [
-  "#5b8def",
-  "#5cc48a",
-  "#e0a75c",
-  "#b07ce0",
-  "#e07cc8",
-  "#e05c5c",
-  "#4fc3c0",
-  "#c0a35c",
-];
 
 function paletteColor(name: string): string {
   let h = 0;

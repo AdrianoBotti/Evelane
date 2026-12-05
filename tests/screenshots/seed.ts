@@ -3,6 +3,7 @@
 // the first one creates the data.
 
 import type { APIRequestContext } from "@playwright/test";
+import { PALETTE } from "../../src/palette";
 
 interface Column {
   id: string;
@@ -51,12 +52,12 @@ export const FEATURED = "Redesign the onboarding flow";
 export const TOAST_CARD = "Update the dependency list";
 
 const tags = {
-  bug: { name: "bug", color: "#e05c5c" },
-  enhancement: { name: "enhancement", color: "#4fc3c0" },
-  design: { name: "design", color: "#b07ce0" },
-  api: { name: "API", color: "#5b8def" },
-  docs: { name: "docs", color: "#c0a35c" },
-  phase: { name: "Phase 2 — Quick wins and groundwork", color: "#5cc48a" },
+  bug: { name: "bug", color: PALETTE.red },
+  enhancement: { name: "enhancement", color: PALETTE.teal },
+  design: { name: "design", color: PALETTE.purple },
+  api: { name: "API", color: PALETTE.blue },
+  docs: { name: "docs", color: PALETTE.olive },
+  phase: { name: "Phase 2 — Quick wins and groundwork", color: PALETTE.green },
 };
 
 const boards: BoardSpec[] = [
@@ -121,8 +122,8 @@ const boards: BoardSpec[] = [
     name: SECOND,
     columns: ["Ideas", "Writing", "Published"],
     tags: [
-      { name: "copy", color: "#e0a75c" },
-      { name: "SEO", color: "#5b8def" },
+      { name: "copy", color: PALETTE.amber },
+      { name: "SEO", color: PALETTE.blue },
     ],
     cards: [
       { title: "New pricing page", column: "Writing", tags: ["copy"] },
@@ -134,7 +135,7 @@ const boards: BoardSpec[] = [
   {
     name: WIDE,
     columns: ["Inbox", "Triage", "Ready", "Design", "Build", "Test", "Staging", "Released", "Follow-up"],
-    tags: [{ name: "ops", color: "#8b93a7" }],
+    tags: [{ name: "ops", color: PALETTE.neutral }],
     cards: [
       { title: "Rotate the API keys", column: "Inbox", tags: ["ops"] },
       { title: "Status page", column: "Design" },
@@ -146,10 +147,10 @@ const boards: BoardSpec[] = [
     name: EDGE,
     columns: ["Short", "A column with a rather long name that has to wrap somewhere", "Done"],
     tags: [
-      { name: "a", color: "#e05c5c" },
-      { name: "An unusually long tag name for a tag", color: "#4fc3c0" },
-      { name: "Phase 3 — Polishing the rough edges", color: "#b07ce0" },
-      { name: "needs-follow-up-with-the-team", color: "#c0a35c" },
+      { name: "a", color: PALETTE.red },
+      { name: "An unusually long tag name for a tag", color: PALETTE.teal },
+      { name: "Phase 3 — Polishing the rough edges", color: PALETTE.purple },
+      { name: "needs-follow-up-with-the-team", color: PALETTE.olive },
     ],
     cards: [
       {

@@ -1343,3 +1343,35 @@ test.describe("click outside the drawer", () => {
     await expect(page.locator(`[data-filter="${f.tagId}"]`)).toHaveClass(/with/);
   });
 });
+
+test.describe("design tokens", () => {
+  const rootSize = (page: Page) =>
+    page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+
+  test("the root size is 16px at HD, scales up to 2K, and stays readable on a phone", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await open(page, f.boardId);
+    expect(await rootSize(page)).toBeCloseTo(16, 1);
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    expect(await rootSize(page)).toBeCloseTo(21.33, 1);
+    await page.setViewportSize({ width: 2560, height: 1080 }); // wide but short: follows the smaller side
+    expect(await rootSize(page)).toBeCloseTo(16, 1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await rootSize(page)).toBeCloseTo(16, 1);
+    // Sizes follow the root: a card's padding is in rem.
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    const pad = await card(page, "todo", "A").evaluate((e) => parseFloat(getComputedStyle(e).paddingTop));
+    expect(pad).toBeCloseTo(10 * (21.333 / 16), 0);
+  });
+
+  test("reduced motion turns animations off", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const duration = () =>
+      page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--duration").trim());
+    await open(page, f.boardId);
+    expect(await duration()).toBe("150ms");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect(await duration()).toBe("0ms");
+  });
+});
