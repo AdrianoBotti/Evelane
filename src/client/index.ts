@@ -1,4 +1,4 @@
-import { COLUMN_PALETTE, TAG_PALETTE } from "../palette";
+import { COLUMN_PALETTE, PALETTE, TAG_PALETTE } from "../palette";
 
 interface Board {
   id: number;
@@ -102,11 +102,7 @@ const NOTES_SAVE_DELAY = 800;
 let creating = false;
 let splitCard: Card | null = null;
 let dialogResolve: ((v: boolean) => void) | null = null;
-let editTag: Tag | null = null;
-let editTagColor = "";
-let editColumn: Column | null = null;
-let editColumnColor = "";
-let creatingColumn = false;
+let dialogReturnFocus: HTMLElement | null = null;
 
 // Every request says it comes from the web UI, so the card log credits "You".
 function send(url: string, init: RequestInit = {}): Promise<Response> {
@@ -170,6 +166,7 @@ function makeRenameInput(
       e.preventDefault();
       finish(input.value);
     } else if (e.key === "Escape") {
+      e.stopPropagation(); // cancels the rename only, not the drawer behind it
       finish(null);
     }
   });
@@ -213,7 +210,8 @@ function renderSidebar() {
     del.title = "Delete board";
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!(await confirmDialog(`Delete board "${b.name}" and all its cards?`))) return;
+      const message = "Its columns, cards and tags are deleted with it. This can't be undone.";
+      if (!(await confirmDialog(`Delete board "${b.name}"?`, message))) return;
       await api(`/api/boards/${b.id}`, { method: "DELETE" });
       await refreshBoards();
       if (current?.board.id === b.id) {
@@ -237,6 +235,7 @@ function renderBoard() {
     hide(archiveToggle);
     hide(searchBox);
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
+    syncPopover();
     return;
   }
   const { board, cards, tags } = current;
@@ -246,6 +245,7 @@ function renderBoard() {
   archiveToggle.textContent = view === "archive" ? "← Back to board" : `Archive (${current.archived_count})`;
   if (view === "archive") {
     renderArchive();
+    syncPopover(); // its anchors are gone: closes it
     return;
   }
   const terms = searchTerms();
@@ -258,8 +258,10 @@ function renderBoard() {
   const shownTags = tags.filter(
     (t) => filterWith.has(t.id) || filterWithout.has(t.id) || terms.every((term) => t.name.toLowerCase().includes(term)),
   );
-  // Redraws also come from changes made elsewhere: keep the horizontal scroll.
+  // Redraws also come from changes made elsewhere: keep the horizontal scroll,
+  // and the focus on a tag's or a column's control.
   const scrollLeft = main.querySelector(".columns")?.scrollLeft ?? 0;
+  const refocus = focusedBoardControl();
   const filtering = filterWith.size > 0 || filterWithout.size > 0 || terms.length > 0;
   const strip =
     shownTags.length > 0 || filtering
@@ -278,23 +280,18 @@ function renderBoard() {
   `;
   main.querySelector(".columns")!.scrollLeft = scrollLeft;
 
-  for (const b of document.querySelectorAll<HTMLElement>("[data-filter]")) {
-    b.addEventListener("click", () => {
-      toggleFilter(Number(b.dataset.filter!));
+  // A chip holds two buttons: its name toggles the filter, ⋯ edits the tag.
+  // A right-click (or the context-menu key) anywhere on it edits it too.
+  for (const chipEl of document.querySelectorAll<HTMLElement>(".tag-strip [data-filter]")) {
+    const id = Number(chipEl.dataset.filter!);
+    chipEl.querySelector(".tag-filter")!.addEventListener("click", () => {
+      toggleFilter(id);
       renderBoard();
     });
-    b.addEventListener("keydown", (e) => {
-      if (e.target !== b) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        toggleFilter(Number(b.dataset.filter!));
-        renderBoard();
-      }
-    });
-    b.addEventListener("contextmenu", (e) => {
+    chipEl.querySelector(".tag-edit")!.addEventListener("click", () => togglePopover({ kind: "tag", id }));
+    chipEl.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      const tag = current?.tags.find((t) => t.id === Number(b.dataset.filter!));
-      if (tag) openEditTag(tag);
+      openPopover({ kind: "tag", id });
     });
   }
 
@@ -333,7 +330,13 @@ function renderBoard() {
     const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${col.id}"]`)!;
     addBtn.addEventListener("click", () => void openDrawer({ column: col.id }));
     const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${col.id}"]`)!;
-    titleEl.addEventListener("click", () => openEditColumn(col));
+    titleEl.addEventListener("click", () => renameColumnInPlace(col, titleEl));
+    document
+      .querySelector<HTMLButtonElement>(`[data-col-color="${col.id}"]`)!
+      .addEventListener("click", () => togglePopover({ kind: "column", id: col.id }));
+    document
+      .querySelector<HTMLButtonElement>(`[data-col-archive="${col.id}"]`)
+      ?.addEventListener("click", () => void archiveColumnCards(col.id));
     const delBtn = document.querySelector<HTMLButtonElement>(`[data-col-delete="${col.id}"]`);
     delBtn?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -341,8 +344,10 @@ function renderBoard() {
     });
   }
   const addColumnBtn = document.querySelector<HTMLButtonElement>("[data-add-column]");
-  addColumnBtn?.addEventListener("click", () => openCreateColumn());
+  addColumnBtn?.addEventListener("click", () => startNewColumn());
   wireColumnDrag();
+  if (refocus) main.querySelector<HTMLElement>(refocus)?.focus();
+  syncPopover();
 
   for (const card of visible) {
     const elCard = document.querySelector<HTMLElement>(`[data-card="${card.id}"]`)!;
@@ -368,6 +373,18 @@ function renderBoard() {
       void deleteCard(card);
     });
   }
+}
+
+// A selector for the focused control, if it is one a redraw rebuilds.
+function focusedBoardControl(): string | null {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || !$("#board-content").contains(el)) return null;
+  for (const attr of ["data-tag-edit", "data-col-color", "data-col-title", "data-add", "data-add-column"]) {
+    const v = el.getAttribute(attr);
+    if (v !== null) return `[${attr}="${CSS.escape(v)}"]`;
+  }
+  const chip = el.closest<HTMLElement>(".tag-filter") && el.closest<HTMLElement>("[data-filter]");
+  return chip ? `[data-filter="${chip.dataset.filter}"] .tag-filter` : null;
 }
 
 function resetFilters() {
@@ -438,9 +455,16 @@ function applyFilters(board: BoardData) {
 }
 
 function tagChip(tag: Tag): string {
-  const cls = filterWith.has(tag.id) ? " with" : filterWithout.has(tag.id) ? " without" : "";
-  return `<span class="tag-chip${cls}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}" tabindex="0" role="button">
-<span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span>
+  const state = filterWith.has(tag.id) ? "with" : filterWithout.has(tag.id) ? "without" : "";
+  const next =
+    state === "with"
+      ? "Hide cards with this tag"
+      : state === "without"
+        ? "Stop filtering on this tag"
+        : "Show only cards with this tag";
+  return `<span class="tag-chip${state ? ` ${state}` : ""}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
+<button type="button" class="tag-filter" title="${next}"><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span></button>
+<button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
   </span>`;
 }
 
@@ -449,10 +473,19 @@ function renderColumn(col: Column, cards: Card[]): string {
   return `
     <div class="column" data-col="${col.id}" style="--col-color:${safeColor(col.color)}">
       <div class="column-header" draggable="true" data-col-drag="${col.id}" title="Drag to move column">
-        <h3 data-col-title="${col.id}" title="Rename column">${esc(col.title)} <span class="count">${inColumn.length}</span></h3>
+        <h3>
+          <button type="button" class="column-color" data-col-color="${col.id}" title="Column color" aria-label="Color of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
+          <button type="button" class="column-title" data-col-title="${col.id}" title="Rename column">${esc(col.title)}</button>
+          <span class="count">${inColumn.length}</span>
+          <button type="button" class="add-card" data-add="${col.id}" title="Add card" aria-label="Add card to ${esc(col.title)}">+</button>
+        </h3>
         <div class="column-actions">
-          <button class="add-card" data-add="${col.id}" title="Add card">+</button>
-          <button class="column-delete" data-col-delete="${col.id}" title="Delete column">×</button>
+          ${
+            current!.cards.some((c) => c.column_id === col.id)
+              ? `<button type="button" class="column-archive" data-col-archive="${col.id}" title="Archive all cards in this column" aria-label="Archive all cards in ${esc(col.title)}">${ARCHIVE_ICON}</button>`
+              : ""
+          }
+          <button type="button" class="column-delete" data-col-delete="${col.id}" title="Delete column" aria-label="Delete column ${esc(col.title)}">×</button>
         </div>
       </div>
       <div class="dropzone" data-dropzone="${col.id}">
@@ -632,9 +665,8 @@ async function archiveFromDrawer() {
   await archiveWithUndo(cardId, number, boardId);
 }
 
-// The card's own archive button: asks first, since it is one click from the board.
+// The card's own archive button. No confirm: the toast offers Undo.
 async function archiveFromCard(card: Card) {
-  if (!(await confirmDialog(`Archive card #${card.number} "${card.title}"? It can be restored from the archive.`, "Archive"))) return;
   if (drawer?.cardId === card.id) {
     await flushDrawer();
     dropDrawer();
@@ -679,23 +711,20 @@ async function bulkArchive(body: { tag_id?: number; column_id?: string }) {
   });
 }
 
-async function archiveByTag() {
-  if (!editTag) return;
-  const tag = editTag;
-  const message = `Archive ${plural(tag.count)} tagged "${tag.name}"? They leave the board and can be restored from the archive.`;
-  if (!(await confirmDialog(message, "Archive"))) return;
-  closeEditTag();
-  await bulkArchive({ tag_id: tag.id });
+// Bulk archives: from a tag's popover, or a column's archive button. No
+// confirm: the toast offers Undo.
+async function archiveByTag(tagId: number) {
+  closePopover({ focusAnchor: true });
+  await bulkArchive({ tag_id: tagId });
 }
 
-async function archiveColumnCards() {
-  if (!editColumn || !current) return;
-  const col = editColumn;
-  const n = current.cards.filter((c) => c.column_id === col.id).length;
-  const message = `Archive all ${plural(n)} in "${col.title}"? They leave the board and can be restored from the archive.`;
-  if (!(await confirmDialog(message, "Archive"))) return;
-  closeColumnModal();
-  await bulkArchive({ column_id: col.id });
+async function archiveColumnCards(colId: string) {
+  closePopover();
+  await bulkArchive({ column_id: colId });
+  // The archive button is gone with the cards: keep the keyboard in the column.
+  if (document.activeElement === document.body) {
+    document.querySelector<HTMLElement>(`[data-add="${CSS.escape(colId)}"]`)?.focus();
+  }
 }
 
 function showToast(message: string, undo?: () => Promise<void>) {
@@ -747,6 +776,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
     dropDrawer();
   }
   if (current?.board.id !== id) {
+    closePopover({ cancel: true }); // column ids repeat across boards
     view = "board";
     archiveSort = { key: "archived", dir: -1 };
     setSearch("");
@@ -835,6 +865,7 @@ function liveBusy(): boolean {
   return (
     draggingId !== null ||
     draggingColId !== null ||
+    popover !== null ||
     document.activeElement?.classList.contains("rename-input") === true
   );
 }
@@ -1083,166 +1114,334 @@ function endDrag() {
   draggingId = null;
 }
 
-function openCreateColumn() {
-  creatingColumn = true;
-  editColumn = null;
-  editColumnColor = COLUMN_PALETTE[0];
-  $<HTMLInputElement>("#column-name").value = "";
-  $("#column-modal-heading").textContent = "New column";
-  $("#column-modal-archive").style.display = "none";
-  renderColumnPalette();
-  show($("#column-modal"));
-  $<HTMLInputElement>("#column-name").focus();
+// ---------- Columns in place ----------
+
+function patchColumn(colId: string, body: { title?: string; color?: string }): Promise<Response> {
+  return send(`/api/boards/${current!.board.id}/columns/${encodeURIComponent(colId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
-function openEditColumn(col: Column) {
-  creatingColumn = false;
-  editColumn = col;
-  editColumnColor = col.color;
-  $<HTMLInputElement>("#column-name").value = col.title;
-  $("#column-modal-heading").textContent = "Edit column";
-  const n = current?.cards.filter((c) => c.column_id === col.id).length ?? 0;
-  const archiveBtn = $("#column-modal-archive");
-  archiveBtn.textContent = `Archive all ${plural(n)}…`;
-  archiveBtn.style.display = n > 0 ? "" : "none";
-  renderColumnPalette();
-  show($("#column-modal"));
-  $<HTMLInputElement>("#column-name").focus();
+// Click on a column's title: it becomes an input. Enter or leaving saves,
+// Escape cancels.
+function renameColumnInPlace(col: Column, titleEl: HTMLElement) {
+  const header = titleEl.closest<HTMLElement>(".column-header");
+  if (header) header.draggable = false; // lets the mouse select text in the input
+  const restore = () => {
+    if (current) renderBoard();
+  };
+  const input = makeRenameInput(
+    col.title,
+    (title) => void renameColumn(col, title).finally(restore),
+    restore,
+  );
+  input.setAttribute("aria-label", "Column name");
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
 }
 
-function renderColumnPalette() {
-  const box = $("#column-palette");
-  box.innerHTML = "";
-  for (const color of COLUMN_PALETTE) {
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "swatch" + (editColumnColor === color ? " selected" : "");
-    sw.style.background = color;
-    sw.addEventListener("click", () => {
-      editColumnColor = color;
-      renderColumnPalette();
-    });
-    box.appendChild(sw);
-  }
-}
-
-function closeColumnModal() {
-  editColumn = null;
-  creatingColumn = false;
-  hide($("#column-modal"));
-}
-
-async function saveColumnModal() {
+async function renameColumn(col: Column, title: string) {
   if (!current) return;
-  const title = $<HTMLInputElement>("#column-name").value.trim();
-  if (!title) return;
-  let r: Response;
-  if (creatingColumn) {
-    r = await send(`/api/boards/${current.board.id}/columns`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, color: editColumnColor }),
-    });
-  } else if (editColumn) {
-    r = await send(`/api/boards/${current.board.id}/columns/${editColumn.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, color: editColumnColor }),
-    });
-  } else {
+  const boardId = current.board.id;
+  const r = await patchColumn(col.id, { title });
+  if (r.status === 409) showToast(`Column "${title}" already exists on this board.`);
+  else if (!r.ok) showToast(`Could not rename the column: ${await r.text()}`);
+  else await loadBoard(boardId);
+}
+
+async function setColumnColor(colId: string, color: string) {
+  if (!current) return;
+  const boardId = current.board.id;
+  const r = await patchColumn(colId, { color });
+  if (!r.ok) showToast(`Could not change the color: ${await r.text()}`);
+  await loadBoard(boardId);
+}
+
+// The + at the end of the columns row: a new column appears there with its
+// name input. Enter or leaving creates it, Escape or an empty name drops it.
+// Its color comes from the server's palette and can be changed afterwards.
+function startNewColumn(initial = "") {
+  const container = document.querySelector<HTMLElement>(".columns");
+  if (!container || !current) return;
+  const existing = container.querySelector<HTMLInputElement>(".new-column .rename-input");
+  if (existing) return existing.focus();
+  const col = document.createElement("div");
+  col.className = "column new-column";
+  const header = document.createElement("div");
+  header.className = "column-header";
+  const input = makeRenameInput(
+    "",
+    (title) => void createColumn(title, col),
+    () => col.remove(),
+  );
+  input.placeholder = "Column name";
+  input.setAttribute("aria-label", "New column name");
+  input.value = initial;
+  header.appendChild(input);
+  col.appendChild(header);
+  container.insertBefore(col, container.querySelector(":scope > .add-column"));
+  col.scrollIntoView({ inline: "nearest", block: "nearest" });
+  input.focus();
+  input.select();
+}
+
+async function createColumn(title: string, placeholder: HTMLElement) {
+  if (!current) return;
+  const boardId = current.board.id;
+  const r = await send(`/api/boards/${boardId}/columns`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title }),
+  });
+  if (!r.ok) {
+    showToast(r.status === 409 ? `Column "${title}" already exists on this board.` : `Could not create the column: ${await r.text()}`);
+    placeholder.remove();
+    if (current?.board.id === boardId) startNewColumn(title); // keep what was typed
     return;
   }
-  if (r.status === 409) {
-    await alertDialog(`Column "${title}" already exists on this board.`);
-    return;
-  }
-  if (!r.ok) throw new Error(await r.text());
-  await loadBoard(current.board.id);
-  closeColumnModal();
+  await loadBoard(boardId);
 }
 
 async function deleteColumn(col: Column) {
   if (!current) return;
-  if (!(await confirmDialog(`Delete column "${col.title}"? It must be empty.`))) return;
+  if (current.cards.some((c) => c.column_id === col.id)) {
+    showToast(`Column "${col.title}" has cards: move or archive them first.`);
+    return;
+  }
+  if (!(await confirmDialog(`Delete column "${col.title}"?`, "This can't be undone."))) return;
   const r = await send(`/api/boards/${current.board.id}/columns/${col.id}`, {
     method: "DELETE",
   });
-  if (r.status === 409) {
-    await alertDialog(await r.text());
-    return;
-  }
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) showToast(`Could not delete the column: ${await r.text()}`);
   await loadBoard(current.board.id);
 }
 
 async function deleteCard(card: Card) {
-  if (!(await confirmDialog("Delete this card?"))) return;
+  if (!(await confirmCardDelete(card))) return;
   if (drawer?.cardId === card.id) dropDrawer();
   await api(`/api/cards/${card.id}`, { method: "DELETE" });
   await loadBoard(card.board_id);
 }
 
-// Asks first; true once the tag is deleted.
-async function deleteTag(id: number): Promise<boolean> {
+// ---------- Tags in place ----------
+
+function patchTag(id: number, body: { name?: string; color?: string }): Promise<Response> {
+  return send(`/api/tags/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// True once the tag is renamed.
+async function renameTag(id: number, name: string): Promise<boolean> {
+  if (!current) return false;
+  const boardId = current.board.id;
+  const r = await patchTag(id, { name });
+  if (r.status === 409) showToast(`Tag "${name}" already exists on this board.`);
+  else if (!r.ok) showToast(`Could not rename the tag: ${await r.text()}`);
+  if (current?.board.id === boardId) await loadBoard(boardId);
+  return r.ok;
+}
+
+async function setTagColor(id: number, color: string) {
+  if (!current) return;
+  const boardId = current.board.id;
+  const r = await patchTag(id, { color });
+  if (!r.ok) showToast(`Could not change the color: ${await r.text()}`);
+  await loadBoard(boardId);
+}
+
+// Asks first: deleting is the one tag action that can't be undone.
+async function deleteTag(id: number) {
   const tag = current?.tags.find((t) => t.id === id);
-  if (!tag || !current) return false;
-  if (!(await confirmDialog(`Delete tag "${tag.name}"? It will be removed from all cards.`))) return false;
+  if (!tag || !current) return;
+  // A name typed for a tag about to go is dropped; the dialog returns to ⋯.
+  closePopover({ cancel: true, focusAnchor: true });
+  const uses = tag.count > 0 ? `It is removed from ${plural(tag.count)}. ` : "";
+  if (!(await confirmDialog(`Delete tag "${tag.name}"?`, `${uses}This can't be undone.`))) return;
   await api(`/api/tags/${id}`, { method: "DELETE" });
   filterWith.delete(id);
   filterWithout.delete(id);
   await loadBoard(current.board.id);
+}
+
+// ---------- Popover ----------
+// A small panel anchored to the control that opened it: a column's color, or
+// a tag's name, color and actions. Not a window: no backdrop, a
+// press outside or Escape closes it, and the board stays as it is.
+
+type PopoverTarget = { kind: "tag"; id: number } | { kind: "column"; id: string };
+let popover: PopoverTarget | null = null;
+// Saves the tag name typed in the popover, if it changed; set while it is open.
+let popoverCommit: (() => void) | null = null;
+// The press that closed the popover only closes it (see the drawer's click-outside).
+let pressClosedPopover = false;
+
+const COLOR_NAMES = new Map(Object.entries(PALETTE).map(([name, hex]) => [hex, name]));
+
+function samePopover(a: PopoverTarget | null, b: PopoverTarget): boolean {
+  return a !== null && a.kind === b.kind && a.id === b.id;
+}
+
+function popoverAnchor(t: PopoverTarget): HTMLElement | null {
+  const sel = t.kind === "tag" ? `[data-tag-edit="${t.id}"]` : `[data-col-color="${CSS.escape(t.id)}"]`;
+  return document.querySelector<HTMLElement>(sel);
+}
+
+function togglePopover(t: PopoverTarget) {
+  if (samePopover(popover, t)) closePopover();
+  else openPopover(t);
+}
+
+function openPopover(t: PopoverTarget) {
+  closePopover();
+  popover = t;
+  if (!renderPopover()) return;
+  show($("#popover"));
+  positionPopover();
+  popoverAnchor(t)?.setAttribute("aria-expanded", "true");
+  $("#popover").querySelector<HTMLElement>("input, .swatch.selected, button")?.focus();
+}
+
+// `focusAnchor` puts the focus back where the popover came from (Escape).
+function closePopover(opts: { focusAnchor?: boolean; cancel?: boolean } = {}) {
+  if (!popover) return;
+  const anchor = popoverAnchor(popover);
+  const commit = popoverCommit;
+  popover = null;
+  popoverCommit = null;
+  if (!opts.cancel) commit?.();
+  const el = $("#popover");
+  hide(el);
+  el.innerHTML = "";
+  anchor?.setAttribute("aria-expanded", "false");
+  if (opts.focusAnchor) anchor?.focus();
+}
+
+// After a redraw: follow the new anchor, or close if it is gone.
+function syncPopover() {
+  if (!popover) return;
+  if (!popoverAnchor(popover)) return closePopover({ cancel: true });
+  popoverAnchor(popover)!.setAttribute("aria-expanded", "true");
+  if (renderPopover()) positionPopover();
+}
+
+function swatches(colors: string[], selected: string, label: string, pick: (color: string) => void): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "popover-swatches";
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", label);
+  for (const color of colors) {
+    const sw = document.createElement("button");
+    sw.type = "button";
+    const isSelected = color.toLowerCase() === selected.toLowerCase();
+    sw.className = "swatch" + (isSelected ? " selected" : "");
+    sw.style.background = color;
+    sw.title = COLOR_NAMES.get(color) ?? color;
+    sw.setAttribute("aria-label", sw.title);
+    sw.setAttribute("aria-pressed", String(isSelected));
+    sw.addEventListener("click", () => pick(color));
+    box.appendChild(sw);
+  }
+  return box;
+}
+
+function popoverButton(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  if (cls) b.className = cls;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+// Builds the popover's content from the current data; false if its tag or
+// column is gone. A tag name being typed survives the rebuild.
+function renderPopover(): boolean {
+  const t = popover;
+  if (!t || !current) return false;
+  const el = $("#popover");
+  const oldInput = el.querySelector<HTMLInputElement>(".popover-name");
+  const nameFocused = oldInput !== null && document.activeElement === oldInput;
+  const draft = oldInput && t.kind === "tag" && oldInput.dataset.tag === String(t.id) ? oldInput.value : null;
+  const focusedColor = (document.activeElement as HTMLElement | null)?.closest("#popover .swatch")
+    ? (document.activeElement as HTMLElement).title
+    : null;
+  el.innerHTML = "";
+  if (t.kind === "tag") {
+    const tag = current.tags.find((x) => x.id === t.id);
+    if (!tag) {
+      closePopover({ cancel: true });
+      return false;
+    }
+    el.setAttribute("aria-label", `Tag ${tag.name}`);
+    const name = document.createElement("input");
+    name.className = "popover-name";
+    name.setAttribute("aria-label", "Tag name");
+    name.value = draft ?? tag.name;
+    name.dataset.tag = String(tag.id);
+    const tagId = tag.id;
+    let saving = false;
+    // Enter or leaving the popover saves the name; Escape drops it.
+    const commit = () => {
+      const value = name.value.trim();
+      const saved = current?.tags.find((x) => x.id === tagId)?.name;
+      if (saving || !value || value === saved) return;
+      saving = true;
+      void renameTag(tagId, value).finally(() => (saving = false));
+    };
+    popoverCommit = commit;
+    name.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.stopPropagation();
+        closePopover({ focusAnchor: true, cancel: true });
+      }
+    });
+    el.appendChild(name);
+    el.appendChild(swatches(TAG_PALETTE, tag.color, "Tag color", (color) => void setTagColor(tagId, color)));
+    const actions = document.createElement("div");
+    actions.className = "popover-actions";
+    if (tag.count > 0) actions.appendChild(popoverButton(`Archive ${plural(tag.count)}`, () => void archiveByTag(tagId)));
+    actions.appendChild(popoverButton("Delete tag…", () => void deleteTag(tagId), "danger"));
+    el.appendChild(actions);
+    if (nameFocused) name.focus();
+  } else {
+    const col = current.columns.find((x) => x.id === t.id);
+    if (!col) {
+      closePopover({ cancel: true });
+      return false;
+    }
+    popoverCommit = null;
+    el.setAttribute("aria-label", `Column ${col.title}`);
+    const colId = col.id;
+    el.appendChild(swatches(COLUMN_PALETTE, col.color, "Column color", (color) => void setColumnColor(colId, color)));
+  }
+  if (focusedColor) el.querySelector<HTMLElement>(`.swatch[title="${CSS.escape(focusedColor)}"]`)?.focus();
   return true;
 }
 
-function openEditTag(tag: Tag) {
-  editTag = tag;
-  editTagColor = tag.color;
-  $<HTMLInputElement>("#edit-tag-name").value = tag.name;
-  const archiveBtn = $("#tag-modal-archive");
-  archiveBtn.textContent = `Archive ${plural(tag.count)}…`;
-  archiveBtn.style.display = tag.count > 0 ? "" : "none";
-  renderEditPalette();
-  show($("#tag-modal"));
-  $<HTMLInputElement>("#edit-tag-name").focus();
-}
-
-function renderEditPalette() {
-  const box = $("#edit-tag-palette");
-  box.innerHTML = "";
-  for (const color of TAG_PALETTE) {
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "swatch" + (editTagColor === color ? " selected" : "");
-    sw.style.background = color;
-    sw.addEventListener("click", () => {
-      editTagColor = color;
-      renderEditPalette();
-    });
-    box.appendChild(sw);
-  }
-}
-
-function closeEditTag() {
-  editTag = null;
-  hide($("#tag-modal"));
-}
-
-async function saveEditTag() {
-  if (!editTag || !current) return;
-  const name = $<HTMLInputElement>("#edit-tag-name").value.trim();
-  if (!name) return;
-  const r = await send(`/api/tags/${editTag.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, color: editTagColor }),
-  });
-  if (r.status === 409) {
-    await alertDialog(`Tag "${name}" already exists on this board.`);
-    return;
-  }
-  if (!r.ok) throw new Error(await r.text());
-  await loadBoard(current.board.id);
-  closeEditTag();
+// Below its anchor, or above when there is no room; always inside the window.
+function positionPopover() {
+  if (!popover) return;
+  const anchor = popoverAnchor(popover);
+  if (!anchor) return;
+  const el = $("#popover");
+  const a = anchor.getBoundingClientRect();
+  const gap = parseFloat(getComputedStyle(document.documentElement).fontSize) / 2;
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const left = Math.max(gap, Math.min(a.left, innerWidth - w - gap));
+  let top = a.bottom + gap / 2;
+  if (top + h > innerHeight - gap && a.top - h - gap / 2 >= gap) top = a.top - h - gap / 2;
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
 }
 
 async function openDrawer(target: { card: Card } | { column: string }) {
@@ -1435,7 +1634,7 @@ async function toggleCardTag(tagId: number) {
     ids.splice(i, 1);
   } else {
     if (ids.length >= 4) {
-      await alertDialog("A card can have at most 4 tags.");
+      showToast("A card can have at most 4 tags.");
       return;
     }
     ids.push(tagId);
@@ -1516,11 +1715,10 @@ async function createTagFromDrawer() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, color: drawer.newTagColor }),
   });
-  if (r.status === 409) {
-    await alertDialog(`Tag "${name}" already exists on this board.`);
+  if (!r.ok) {
+    showToast(r.status === 409 ? `Tag "${name}" already exists on this board.` : `Could not create the tag: ${await r.text()}`);
     return;
   }
-  if (!r.ok) throw new Error(await r.text());
   const tag = (await r.json()) as Tag;
   $<HTMLInputElement>("#new-tag-name").value = "";
   await loadBoard(current.board.id);
@@ -1687,7 +1885,7 @@ async function saveLogEdit(ev: CardEvent, value: string) {
       body: JSON.stringify({ text }),
     });
   } catch (e) {
-    await alertDialog(`Could not save the entry: ${e instanceof Error ? e.message : e}`);
+    showToast(`Could not save the entry: ${e instanceof Error ? e.message : e}`);
     return;
   }
   if (editingEntry === ev.id) editingEntry = null;
@@ -1711,7 +1909,7 @@ async function addLogEntry() {
       body: JSON.stringify({ text }),
     });
   } catch (e) {
-    await alertDialog(`Could not add the entry: ${e instanceof Error ? e.message : e}`);
+    showToast(`Could not add the entry: ${e instanceof Error ? e.message : e}`);
     return;
   }
   if (drawer?.cardId !== cardId) return;
@@ -1721,11 +1919,11 @@ async function addLogEntry() {
 }
 
 async function deleteLogEntry(ev: CardEvent) {
-  if (!(await confirmDialog("Delete this log entry?"))) return;
+  if (!(await confirmDialog("Delete this log entry?", "This can't be undone."))) return;
   try {
     await api(`/api/cards/${ev.card_id}/events/${ev.id}`, { method: "DELETE" });
   } catch (e) {
-    await alertDialog(`Could not delete the entry: ${e instanceof Error ? e.message : e}`);
+    showToast(`Could not delete the entry: ${e instanceof Error ? e.message : e}`);
   }
   await loadLog(); // show the log as it is now, either way
 }
@@ -1752,7 +1950,7 @@ async function deleteFromDrawer() {
   if (!drawer || drawer.mode !== "edit" || !current) return;
   const card = findCard(drawer.cardId!);
   if (!card) return;
-  if (!(await confirmDialog("Delete this card?"))) return;
+  if (!(await confirmCardDelete(card))) return;
   dropDrawer();
   await api(`/api/cards/${card.id}`, { method: "DELETE" });
   await loadBoard(card.board_id);
@@ -1802,54 +2000,43 @@ async function confirmSplit() {
 
 // ---------- Dialogs ----------
 
-interface DialogButton {
-  label: string;
-  value: boolean;
-  danger?: boolean;
-  primary?: boolean;
-}
-
-function openDialog(message: string, buttons: DialogButton[]): Promise<boolean> {
+// The one window left besides split: confirming what can't be undone. Both
+// share the layout: a title, a line of text, then Cancel and the action.
+function confirmDialog(title: string, message: string, confirmLabel = "Delete"): Promise<boolean> {
   return new Promise((resolve) => {
     dialogResolve = resolve;
-    const msg = $("#dialog-message");
+    dialogReturnFocus = document.activeElement as HTMLElement | null;
+    $("#dialog-title").textContent = title;
+    $("#dialog-message").textContent = message;
     const actions = $("#dialog-actions");
-    msg.textContent = message;
     actions.innerHTML = "";
     const spacer = document.createElement("span");
     spacer.className = "spacer";
-    actions.appendChild(spacer);
-    for (const b of buttons) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = b.label;
-      if (b.danger) btn.classList.add("danger");
-      if (b.primary) btn.classList.add("primary");
-      btn.addEventListener("click", () => closeDialog(b.value));
-      actions.appendChild(btn);
-    }
+    const cancel = popoverButton("Cancel", () => closeDialog(false));
+    const confirm = popoverButton(confirmLabel, () => closeDialog(true), "danger");
+    actions.append(spacer, cancel, confirm);
     show($("#dialog"));
+    cancel.focus(); // the safe choice is the default
   });
+}
+
+function confirmCardDelete(card: Card): Promise<boolean> {
+  return confirmDialog(
+    `Delete card #${card.number}?`,
+    `"${card.title}" and its log are deleted. This can't be undone; Archive keeps the card instead.`,
+  );
 }
 
 function closeDialog(value: boolean) {
   hide($("#dialog"));
+  const focus = dialogReturnFocus;
+  dialogReturnFocus = null;
+  if (focus?.isConnected) focus.focus();
   if (dialogResolve) {
     const r = dialogResolve;
     dialogResolve = null;
     r(value);
   }
-}
-
-function confirmDialog(message: string, confirmLabel = "Delete"): Promise<boolean> {
-  return openDialog(message, [
-    { label: "Cancel", value: false },
-    { label: confirmLabel, value: true, danger: true },
-  ]);
-}
-
-function alertDialog(message: string): Promise<void> {
-  return openDialog(message, [{ label: "OK", value: true, primary: true }]).then(() => {});
 }
 
 // ---------- Wire-up ----------
@@ -1890,7 +2077,7 @@ function wireDrawer() {
   $("#drawer-split").addEventListener("click", async () => {
     if (!drawer || drawer.mode !== "edit" || !current) return;
     await flushDrawer();
-    const card = current.cards.find((c) => c.id === drawer?.cardId);
+    const card = current?.cards.find((c) => c.id === drawer?.cardId);
     if (card) openSplit(card);
   });
   $("#tag-toggle").addEventListener("click", () => {
@@ -2007,14 +2194,6 @@ function wire() {
   $("#split-confirm").addEventListener("click", () => void confirmSplit());
 
   $("#archive-toggle").addEventListener("click", () => void toggleArchiveView());
-  $("#tag-modal-archive").addEventListener("click", () => void archiveByTag());
-  // The window stays until the delete is confirmed: Cancel keeps its edits.
-  $("#tag-modal-delete").addEventListener("click", async () => {
-    const id = editTag?.id;
-    if (id === undefined) return;
-    if ((await deleteTag(id)) && editTag?.id === id) closeEditTag();
-  });
-  $("#column-modal-archive").addEventListener("click", () => void archiveColumnCards());
   $("#toast-undo").addEventListener("click", async () => {
     const undo = toastUndo;
     hideToast();
@@ -2026,21 +2205,37 @@ function wire() {
       if (current) await loadBoard(current.board.id);
     }
   });
-  $("#tag-modal-save").addEventListener("click", () => void saveEditTag());
-  $("#tag-modal-cancel").addEventListener("click", closeEditTag);
-
-  $("#column-modal-save").addEventListener("click", () => void saveColumnModal());
-  $("#column-modal-cancel").addEventListener("click", closeColumnModal);
-
   $("#split-modal").addEventListener("click", (e) => {
     if (e.target === $("#split-modal")) closeSplit();
   });
-  $("#tag-modal").addEventListener("click", (e) => {
-    if (e.target === $("#tag-modal")) closeEditTag();
+  // The popover closes on a press outside it (its own button toggles it), and
+  // follows its anchor when the board scrolls or the window resizes.
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      const target = e.target as Element;
+      pressClosedPopover = false;
+      if (!popover || target.closest("#popover, .modal")) return;
+      const anchor = popoverAnchor(popover);
+      if (anchor && anchor.contains(target)) return;
+      closePopover();
+      pressClosedPopover = true;
+    },
+    true,
+  );
+  // Tabbing out of the popover closes it, saving a typed name.
+  $("#popover").addEventListener("focusout", () => {
+    // Checked once focus has settled: a rebuild puts it back inside, and
+    // tabbing past the last control leaves it on the page (no relatedTarget).
+    setTimeout(() => {
+      if (!popover) return;
+      const now = document.activeElement;
+      if (now?.closest("#popover") || popoverAnchor(popover)?.contains(now)) return;
+      closePopover();
+    });
   });
-  $("#column-modal").addEventListener("click", (e) => {
-    if (e.target === $("#column-modal")) closeColumnModal();
-  });
+  document.addEventListener("scroll", () => positionPopover(), true);
+  window.addEventListener("resize", () => positionPopover());
   $("#dialog").addEventListener("click", (e) => {
     if (e.target === $("#dialog")) closeDialog(false);
   });
@@ -2092,12 +2287,11 @@ function wire() {
     true,
   );
   document.addEventListener("click", (e) => {
-    if (!drawer || !pressedOutside || e.detail === 0) return;
+    if (!drawer || !pressedOutside || pressClosedPopover || e.detail === 0) return;
     const target = e.target as Element;
-    if (target.closest("#drawer, .card, .archive-table, [data-add], .modal, #toast, #board-search-box, #sidebar")) return;
-    // The click opened a window (renaming a column): it sits above
-    // the drawer, which stays, as it does for a tag's edit window.
-    if (document.querySelector(".modal:not(.hidden)")) return;
+    if (target.closest("#drawer, .card, .archive-table, [data-add], .modal, #popover, #toast, #board-search-box, #sidebar")) return;
+    // The click opened a window or a popover: it sits above the drawer, which stays.
+    if (document.querySelector(".modal:not(.hidden)") || popover) return;
     if (drawer.mode === "create" && $<HTMLTextAreaElement>("#card-title").value.trim()) return;
     void closeDrawer();
   });
@@ -2107,8 +2301,7 @@ function wire() {
     if (overlaySidebarOpen()) closeOverlaySidebar();
     else if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
     else if (splitCard) closeSplit();
-    else if (editTag) closeEditTag();
-    else if (editColumn || creatingColumn) closeColumnModal();
+    else if (popover) closePopover({ focusAnchor: true, cancel: true });
     else if (drawer) void closeDrawer();
   });
 }

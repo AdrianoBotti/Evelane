@@ -481,6 +481,49 @@ body {
   text-decoration: line-through;
 }
 
+/* A filter chip holds two buttons: the name toggles the filter, ⋯ opens the
+   tag's popover (name, color, archive, delete). */
+.tag-strip .tag-chip {
+  gap: 0;
+  padding: 0;
+}
+
+.tag-filter,
+.tag-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  background: none;
+  border: none;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  color: inherit;
+}
+
+.tag-filter {
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-10);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.tag-edit {
+  padding: var(--space-2) var(--space-8) var(--space-2) var(--space-4);
+  color: var(--fg-muted);
+  line-height: 1;
+  opacity: 0;
+  transition: opacity var(--duration);
+}
+
+.tag-chip:hover .tag-edit,
+.tag-edit:focus-visible,
+.tag-edit[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.tag-edit:hover {
+  color: var(--fg);
+}
+
 .tag-reset {
   background: none;
   border: var(--border-thin) solid transparent;
@@ -580,25 +623,60 @@ body {
   overflow-wrap: anywhere;
 }
 
-.column-header h3::before {
-  content: "";
+/* The column's color dot is a button: it opens the column's color popover. Its padding makes a bigger target than the dot. */
+.column-color {
+  display: flex;
   flex-shrink: 0;
+  margin: calc(-1 * var(--space-6));
+  padding: var(--space-6);
+  background: none;
+  border: none;
+  border-radius: var(--radius-pill);
+}
+
+.column-color::before {
+  content: "";
   width: 0.625rem;
   height: 0.625rem;
   border-radius: 50%;
   background: var(--col-color);
+  transition: box-shadow var(--duration) var(--ease);
 }
 
-.column-header h3[data-col-title] {
-  cursor: pointer;
+.column-color:hover::before,
+.column-color[aria-expanded="true"]::before {
+  box-shadow: 0 0 0 var(--border-medium) var(--line-hover);
 }
 
-.column-header h3[data-col-title]:hover {
+/* The title is a button that turns into an input to rename the column. */
+.column-title {
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.column-title:hover {
   color: var(--fg-accent);
 }
 
 .column-header .rename-input {
+  flex: 1;
   font-size: var(--text-sm);
+}
+
+/* A column being created: just its name input, until Enter. */
+.new-column {
+  min-height: 0;
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+.new-column .column-header {
+  margin-bottom: 0;
 }
 
 .count {
@@ -624,7 +702,8 @@ body {
   font-size: var(--text-xl);
   cursor: pointer;
   border-radius: var(--radius-md);
-  padding: 0 var(--space-6);
+  padding: 0 var(--space-4);
+  line-height: 1;
 }
 
 .add-card:hover {
@@ -650,7 +729,27 @@ body {
   transition: opacity var(--duration);
 }
 
-.column:hover .column-delete {
+/* Archive all and delete sit on the right, shown on hover like a card's. */
+.column-archive {
+  display: flex;
+  background: none;
+  border: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  transition: opacity var(--duration);
+}
+
+.column-archive:hover {
+  color: var(--fg-accent);
+}
+
+.column:hover .column-delete,
+.column:hover .column-archive,
+.column-delete:focus-visible,
+.column-archive:focus-visible {
   opacity: 1;
 }
 
@@ -835,8 +934,7 @@ body {
 }
 
 #color-palette,
-#edit-tag-palette,
-#column-palette {
+.popover-swatches {
   display: flex;
   gap: var(--space-8);
 }
@@ -938,15 +1036,64 @@ select:focus {
   color: var(--fg);
 }
 
-.dialog-card {
-  width: auto;
-  min-width: 18.75rem;
-  max-width: 92vw;
+#dialog-message {
+  white-space: pre-wrap;
 }
 
-#dialog-message {
-  margin: 0;
-  white-space: pre-wrap;
+/* Popover: anchored to the control that opened it, no backdrop. */
+.popover {
+  position: fixed;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  max-width: calc(100vw - var(--space-16));
+  background: var(--bg-surface);
+  border: var(--border-thin) solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--elevation-1);
+  padding: var(--space-12);
+}
+
+.popover.hidden {
+  display: none;
+}
+
+.popover:focus {
+  outline: none;
+}
+
+.popover-swatches {
+  flex-wrap: wrap;
+}
+
+.popover-name {
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--text-md);
+}
+
+.popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
+.popover-actions button {
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--text-sm);
+}
+
+/* Touch screens have no hover: controls that appear on hover are always shown. */
+@media (hover: none) {
+  .tag-edit,
+  .column-delete,
+  .column-archive,
+  .card-delete,
+  .card-archive,
+  .board-delete,
+  .board-rename {
+    opacity: 1;
+  }
 }
 
 .modal-actions {

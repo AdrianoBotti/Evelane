@@ -167,7 +167,7 @@ test.describe("cards", () => {
       { title: "C", column: "todo", tagged: true },
     ]);
     await open(page, f.boardId);
-    await page.click(`.tag-chip[data-filter="${f.tagId}"]`);
+    await page.click(`.tag-chip[data-filter="${f.tagId}"] .tag-filter`);
     await expect(card(page, "todo", "B")).toHaveCount(0);
     // A below C (the only other visible card) → after C in the full list.
     const a = await box(card(page, "todo", "A"));
@@ -182,7 +182,7 @@ test.describe("cards", () => {
       { title: "E", column: "doing", tagged: true },
     ]);
     await open(page, f.boardId);
-    await page.click(`.tag-chip[data-filter="${f.tagId}"]`);
+    await page.click(`.tag-chip[data-filter="${f.tagId}"] .tag-filter`);
     const e = await box(card(page, "doing", "E"));
     const n = await patchesDuring(page, () =>
       drag(page, { x: e.x + e.width / 2, y: e.y + 10 }, { x: e.x + e.width / 2, y: e.y + e.height + 60 }),
@@ -242,7 +242,7 @@ test.describe("filters", () => {
       { title: "B", column: "todo" },
     ]);
     await open(page, f.boardId);
-    await chip(page, f.tagId).click(); // "with"
+    await chip(page, f.tagId).locator(".tag-filter").click(); // "with"
     await expect(card(page, "todo", "B")).toHaveCount(0);
     await page.reload();
     await expect(chip(page, f.tagId)).toHaveClass(/\bwith\b/);
@@ -258,8 +258,8 @@ test.describe("filters", () => {
     const b = await setup(request, [{ title: "B1", column: "todo", tagged: true }]);
     const nameOf = async (id: number) => (await (await request.get(`/api/boards/${id}`)).json()).board.name;
     await open(page, a.boardId, { sidebarOpen: true });
-    await chip(page, a.tagId).click();
-    await chip(page, a.tagId).click(); // "without"
+    await chip(page, a.tagId).locator(".tag-filter").click();
+    await chip(page, a.tagId).locator(".tag-filter").click(); // "without"
     await expect(card(page, "todo", "A1")).toHaveCount(0);
 
     await page.locator(".board-name", { hasText: await nameOf(b.boardId) }).click();
@@ -276,7 +276,7 @@ test.describe("filters", () => {
   test("Reset clears the saved filters", async ({ page, request }) => {
     const f = await setup(request, [{ title: "B", column: "todo" }]);
     await open(page, f.boardId);
-    await chip(page, f.tagId).click();
+    await chip(page, f.tagId).locator(".tag-filter").click();
     await expect(card(page, "todo", "B")).toHaveCount(0);
     await page.click(".tag-reset");
     await page.reload();
@@ -289,7 +289,7 @@ test.describe("filters", () => {
       { title: "B", column: "todo" },
     ]);
     await open(page, f.boardId);
-    await chip(page, f.tagId).click();
+    await chip(page, f.tagId).locator(".tag-filter").click();
     await expect
       .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters)
       .toEqual({ with: [f.tagId], without: [] });
@@ -305,7 +305,7 @@ test.describe("filters", () => {
   test("a saved filter on a deleted tag is ignored", async ({ page, request }) => {
     const f = await setup(request, [{ title: "B", column: "todo" }]);
     await open(page, f.boardId);
-    await chip(page, f.tagId).click();
+    await chip(page, f.tagId).locator(".tag-filter").click();
     await expect(card(page, "todo", "B")).toHaveCount(0);
     await request.delete(`/api/tags/${f.tagId}`);
     await page.reload();
@@ -436,11 +436,11 @@ test.describe("card drawer", () => {
     for (const t of extra) await page.locator("#tag-chips .tag-chip", { hasText: t.name }).click();
     await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(4);
     await page.locator("#tag-chips .tag-chip", { hasText: /^x$/ }).click();
-    await expect(page.locator("#dialog-message")).toHaveText("A card can have at most 4 tags.");
-    await page.keyboard.press("Escape");
+    await expect(page.locator("#toast-message")).toHaveText("A card can have at most 4 tags.");
+    await expect(page.locator("#dialog")).toBeHidden(); // a message, not a window
     await page.locator("#card-tags .tag-chip", { hasText: "t1" }).locator(".tag-remove").click();
     await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(3);
-    await expect(drawer(page)).toBeVisible(); // Escape closed only the dialog
+    await expect(drawer(page)).toBeVisible();
   });
 
   test("creates a tag from the drawer and assigns it", async ({ page, request }) => {
@@ -712,8 +712,7 @@ test.describe("card log", () => {
     // Deleted elsewhere while the confirmation is open.
     await request.delete(`/api/cards/${f.cards.A}/events/${note.id}`);
     await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
-    await expect(page.locator("#dialog-message")).toContainText("Could not delete the entry");
-    await page.locator("#dialog-actions button", { hasText: "OK" }).click();
+    await expect(page.locator("#toast-message")).toContainText("Could not delete the entry");
     await expect(page.locator("#log-list")).toHaveText("No entries yet.");
   });
 
@@ -737,7 +736,6 @@ test.describe("card log", () => {
 test.describe("archive", () => {
   const toolbarButton = (page: Page) => page.locator("#archive-toggle");
   const rows = (page: Page) => page.locator(".archive-row");
-  const confirmButton = (page: Page, label: string) => page.locator("#dialog-actions button", { hasText: label });
   const archivedTitles = async (request: APIRequestContext, boardId: number) =>
     ((await (await request.get(`/api/boards/${boardId}/archived`)).json()) as { title: string }[])
       .map((c) => c.title)
@@ -763,7 +761,7 @@ test.describe("archive", () => {
     await expect(toolbarButton(page)).toHaveText("Archive (0)");
   });
 
-  test("the card's archive button asks first, then archives with Undo", async ({ page, request }) => {
+  test("the card's archive button archives at once, with Undo", async ({ page, request }) => {
     const f = await setup(request, [
       { title: "A", column: "done" },
       { title: "B", column: "done" },
@@ -772,14 +770,8 @@ test.describe("archive", () => {
     const a = card(page, "done", "A");
     await a.hover();
     await a.locator(".card-archive").click();
-    await expect(page.locator("#dialog-message")).toContainText('Archive card #1 "A"?');
-    await confirmButton(page, "Cancel").click();
-    await expect(a).toBeVisible();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
     await expect(page.locator("#drawer")).toBeHidden(); // the click didn't open the card
-
-    await a.hover();
-    await a.locator(".card-archive").click();
-    await confirmButton(page, "Archive").click();
     await expect(a).toHaveCount(0);
     await expect(card(page, "done", "B")).toBeVisible();
     await expect(page.locator("#toast-message")).toHaveText("Card #1 archived");
@@ -886,24 +878,18 @@ test.describe("archive", () => {
     expect(list[0].notes).toBe("edited while archived");
   });
 
-  test("bulk archive by tag asks first, and Undo restores", async ({ page, request }) => {
+  test("bulk archive by tag from its popover, and Undo restores", async ({ page, request }) => {
     const f = await setup(request, [
       { title: "A", column: "todo", tagged: true },
       { title: "B", column: "done", tagged: true },
       { title: "C", column: "done" },
     ]);
     await open(page, f.boardId);
-    await page.locator(".tag-chip", { hasText: "x" }).click({ button: "right" });
-    await expect(page.locator("#tag-modal-archive")).toHaveText("Archive 2 cards…");
-    await page.click("#tag-modal-archive");
-    await expect(page.locator("#dialog-message")).toContainText('Archive 2 cards tagged "x"?');
-    await confirmButton(page, "Cancel").click();
-    await expect(card(page, "todo", "A")).toBeVisible();
-    expect(await archivedTitles(request, f.boardId)).toBe("");
-
-    await page.click("#tag-modal-archive");
-    await confirmButton(page, "Archive").click();
-    await expect(page.locator("#tag-modal")).toBeHidden();
+    await page.locator(".tag-strip .tag-chip", { hasText: "x" }).click({ button: "right" });
+    const archive = page.locator("#popover button", { hasText: "Archive 2 cards" });
+    await archive.click();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
+    await expect(page.locator("#popover")).toBeHidden();
     await expect(card(page, "todo", "A")).toHaveCount(0);
     await expect(card(page, "done", "B")).toHaveCount(0);
     await expect(card(page, "done", "C")).toBeVisible();
@@ -916,27 +902,50 @@ test.describe("archive", () => {
     expect(await archivedTitles(request, f.boardId)).toBe("");
   });
 
-  test("bulk archive by column asks first; an empty column offers nothing", async ({ page, request }) => {
+  test("bulk archive by column from its header; an empty column offers nothing", async ({ page, request }) => {
     const f = await setup(request, [
       { title: "A", column: "done" },
       { title: "B", column: "done" },
       { title: "T", column: "todo" },
     ]);
     await open(page, f.boardId);
-    await page.click('[data-col-title="backlog"]');
-    await expect(page.locator("#column-modal-archive")).toBeHidden();
-    await page.click("#column-modal-cancel");
+    await expect(page.locator('[data-col-archive="backlog"]')).toHaveCount(0);
+    // The color popover holds only colors.
+    await page.click('[data-col-color="done"]');
+    await expect(page.locator("#popover button:not(.swatch)")).toHaveCount(0);
+    await page.keyboard.press("Escape");
 
-    await page.click('[data-col-title="done"]');
-    await expect(page.locator("#column-modal-archive")).toHaveText("Archive all 2 cards…");
-    await page.click("#column-modal-archive");
-    await expect(page.locator("#dialog-message")).toContainText('Archive all 2 cards in "Done"?');
-    await confirmButton(page, "Archive").click();
-    await expect(page.locator("#column-modal")).toBeHidden();
+    const archive = page.locator('[data-col-archive="done"]');
+    await expect(archive).toHaveCSS("opacity", "0"); // shown on hover, like a card's buttons
+    await page.locator('[data-col="done"]').hover();
+    await expect(archive).toHaveCSS("opacity", "1");
+    await archive.click();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
     await expect(page.locator('[data-dropzone="done"] .card')).toHaveCount(0);
     await expect(card(page, "todo", "T")).toBeVisible();
     await expect(toolbarButton(page)).toHaveText("Archive (2)");
+    await expect(page.locator("#toast-message")).toHaveText("Archived 2 cards");
     expect(await archivedTitles(request, f.boardId)).toBe("AB");
+    await expect(archive).toHaveCount(0); // nothing left to archive
+    await expect(page.locator('[data-add="done"]')).toBeFocused(); // the focus stays in the column
+    await page.click("#toast-undo");
+    await expect(page.locator('[data-dropzone="done"] .card')).toHaveCount(2);
+  });
+
+  test("a column's header: + after the count, archive and × on the right", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const header = page.locator('[data-col="todo"] .column-header');
+    const count = await box(header.locator(".count"));
+    const add = await box(header.locator("[data-add]"));
+    const archive = await box(header.locator("[data-col-archive]"));
+    const del = await box(header.locator("[data-col-delete]"));
+    const h = await box(header);
+    expect(add.x).toBeGreaterThan(count.x + count.width - 1);
+    expect(add.x - (count.x + count.width)).toBeLessThan(20);
+    expect(archive.x).toBeGreaterThan(add.x + 40);
+    expect(del.x).toBeGreaterThan(archive.x);
+    expect(h.x + h.width - (del.x + del.width)).toBeLessThan(10);
   });
 });
 
@@ -1081,7 +1090,7 @@ test.describe("search", () => {
   test("combines with the tag filter; a filtered tag stays visible; Reset clears both", async ({ page, request }) => {
     const f = await searchBoard(request);
     await open(page, f.boardId);
-    await page.locator(`[data-filter="${f.tagId}"]`).click(); // with x
+    await page.locator(`[data-filter="${f.tagId}"] .tag-filter`).click(); // with x
     await expect(titles(page)).toHaveText(["Other", "Fix crash"]);
     await search(page).fill("crash");
     await expect(titles(page)).toHaveText(["Fix crash"]);
@@ -1295,20 +1304,25 @@ test.describe("click outside the drawer", () => {
     await expect(page.locator("#card-title")).toHaveValue("Half typed");
   });
 
-  test("opening a column's or a tag's edit window keeps it, like a dialog", async ({ page, request }) => {
+  test("a column's or a tag's popover keeps it, and the press that closes the popover only closes it", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
-    await page.click('[data-col-title="todo"]');
-    await expect(page.locator("#column-modal")).toBeVisible();
+    await page.click('[data-col-color="todo"]');
+    await expect(page.locator("#popover")).toBeVisible();
     await expect(drawerEl(page)).toBeVisible();
-    await page.keyboard.press("Escape"); // closes the window first
-    await expect(page.locator("#column-modal")).toBeHidden();
+    await page.keyboard.press("Escape"); // closes the popover first
+    await expect(page.locator("#popover")).toBeHidden();
     await expect(drawerEl(page)).toBeVisible();
 
     await page.locator(`[data-filter="${f.tagId}"]`).click({ button: "right" });
-    await expect(page.locator("#tag-modal")).toBeVisible();
+    await expect(page.locator("#popover")).toBeVisible();
     await expect(drawerEl(page)).toBeVisible();
+    await empty(page);
+    await expect(page.locator("#popover")).toBeHidden();
+    await expect(drawerEl(page)).toBeVisible();
+    await empty(page);
+    await expect(drawerEl(page)).toBeHidden();
   });
 
   test("in the archive, the table keeps it and a click outside the table closes it", async ({ page, request }) => {
@@ -1338,7 +1352,7 @@ test.describe("click outside the drawer", () => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
-    await page.locator(`[data-filter="${f.tagId}"]`).click();
+    await page.locator(`[data-filter="${f.tagId}"] .tag-filter`).click();
     await expect(drawerEl(page)).toBeHidden();
     await expect(page.locator(`[data-filter="${f.tagId}"]`)).toHaveClass(/with/);
   });
@@ -1508,7 +1522,7 @@ test.describe("filter bar and add column", () => {
     await open(page, f.boardId);
     await expect(page.locator(".tag-strip-label")).toHaveText("Filter");
     await expect(page.locator(".tag-reset")).toHaveCount(0);
-    await chip(page, f.tagId).click();
+    await chip(page, f.tagId).locator(".tag-filter").click();
     await expect(page.locator(".tag-reset")).toBeVisible();
     await page.click(".tag-reset");
     await expect(page.locator(".tag-reset")).toHaveCount(0);
@@ -1523,20 +1537,21 @@ test.describe("filter bar and add column", () => {
     await expect(page.locator(".tag-strip")).toHaveCount(0);
   });
 
-  test("chips carry no delete button; a tag is deleted from its window", async ({ page, request }) => {
+  test("a tag is deleted from its popover, after a confirm", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
-    await expect(chip(page, f.tagId).locator("button")).toHaveCount(0);
-    await chip(page, f.tagId).click({ button: "right" });
-    await page.fill("#edit-tag-name", "renamed");
-    // Cancel keeps the window and its edits.
-    await page.click("#tag-modal-delete");
+    await chip(page, f.tagId).hover();
+    await chip(page, f.tagId).locator(".tag-edit").click();
+    await page.locator("#popover button", { hasText: "Delete tag" }).click();
+    await expect(page.locator("#dialog-title")).toHaveText('Delete tag "x"?');
+    await expect(page.locator("#dialog-message")).toHaveText("It is removed from 1 card. This can't be undone.");
     await page.locator("#dialog-actions button", { hasText: "Cancel" }).click();
-    await expect(page.locator("#tag-modal")).toBeVisible();
-    await expect(page.locator("#edit-tag-name")).toHaveValue("renamed");
-    await page.click("#tag-modal-delete");
+    await expect(chip(page, f.tagId)).toBeVisible();
+    await chip(page, f.tagId).hover();
+    await chip(page, f.tagId).locator(".tag-edit").click();
+    await page.locator("#popover button", { hasText: "Delete tag" }).click();
     await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
-    await expect(page.locator("#tag-modal")).toBeHidden();
+    await expect(page.locator("#popover")).toBeHidden();
     await expect(chip(page, f.tagId)).toHaveCount(0);
     const d = await (await request.get(`/api/boards/${f.boardId}`)).json();
     expect(d.tags).toEqual([]);
@@ -1552,7 +1567,7 @@ test.describe("filter bar and add column", () => {
     const col = await box(page.locator(".column").first());
     expect(b.width).toBeLessThan(col.width / 4);
     await add.click();
-    await expect(page.locator("#column-modal")).toBeVisible();
+    await expect(page.locator(".new-column .rename-input")).toBeFocused();
   });
 
   test("a column dragged to the end lands before the add-column button", async ({ page, request }) => {
@@ -1602,3 +1617,208 @@ test.describe("archive panel", () => {
   });
 });
 
+
+test.describe("columns and tags in place", () => {
+  const boardData = async (request: APIRequestContext, boardId: number) =>
+    (await (await request.get(`/api/boards/${boardId}`)).json()) as {
+      columns: { id: string; title: string; color: string }[];
+      tags: { id: number; name: string; color: string }[];
+    };
+  const popover = (page: Page) => page.locator("#popover");
+
+  test("a column is renamed in its header: Enter saves, Escape cancels, a taken name is refused", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.click('[data-col-title="todo"]');
+    const input = page.locator('[data-col="todo"] .rename-input');
+    await expect(input).toBeFocused();
+    await input.fill("Next");
+    await input.press("Enter");
+    await expect(page.locator('[data-col-title="todo"]')).toHaveText("Next");
+    expect((await boardData(request, f.boardId)).columns.find((c) => c.id === "todo")!.title).toBe("Next");
+
+    await page.click('[data-col-title="todo"]');
+    await input.fill("Ignored");
+    await input.press("Escape");
+    await expect(page.locator('[data-col-title="todo"]')).toHaveText("Next");
+
+    await page.click('[data-col-title="todo"]');
+    await input.fill("done");
+    await input.press("Enter");
+    await expect(page.locator("#toast-message")).toHaveText('Column "done" already exists on this board.');
+    await expect(page.locator('[data-col-title="todo"]')).toHaveText("Next");
+    await expect(page.locator("#dialog")).toBeHidden();
+  });
+
+  test("a column's color is picked in its popover, which stays open", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click('[data-col-color="todo"]');
+    await expect(popover(page)).toBeVisible();
+    await expect(page.locator('[data-col-color="todo"]')).toHaveAttribute("aria-expanded", "true");
+    await popover(page).locator('.swatch[title="pink"]').click();
+    await expect.poll(async () => (await boardData(request, f.boardId)).columns.find((c) => c.id === "todo")!.color).toBe("#d347b2");
+    await expect(popover(page).locator('.swatch[title="pink"]')).toHaveAttribute("aria-pressed", "true");
+    // A second click on the dot closes it.
+    await page.click('[data-col-color="todo"]');
+    await expect(popover(page)).toBeHidden();
+  });
+
+  test("the popover sits next to its anchor, inside the window", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    await page.click('[data-col-color="backlog"]');
+    const a = await box(page.locator('[data-col-color="backlog"]'));
+    const p = await box(popover(page));
+    expect(p.y).toBeGreaterThanOrEqual(a.y + a.height - 1);
+    expect(p.y - (a.y + a.height)).toBeLessThan(20);
+    expect(p.x).toBeGreaterThanOrEqual(0);
+    expect(p.x + p.width).toBeLessThanOrEqual(390);
+  });
+
+  test("a new column is named in place at the end of the row", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.click("[data-add-column]");
+    const input = page.locator(".new-column .rename-input");
+    await input.press("Escape");
+    await expect(page.locator(".new-column")).toHaveCount(0);
+
+    await page.click("[data-add-column]");
+    await input.fill("To Do");
+    await input.press("Enter");
+    await expect(page.locator("#toast-message")).toHaveText('Column "To Do" already exists on this board.');
+    await expect(input).toHaveValue("To Do"); // what was typed is kept
+    await input.fill("Review");
+    await input.press("Enter");
+    await expect(page.locator(".new-column")).toHaveCount(0);
+    await expect(page.locator(".column-header h3").last()).toContainText("Review");
+    expect(await columnTitles(request, f.boardId)).toEqual(["Backlog", "To Do", "In Progress", "Done", "Review"]);
+    await expect(page.locator(".columns > :last-child")).toHaveClass(/add-column/);
+  });
+
+  test("a tag's popover is reached by keyboard, renames it and changes its color", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    const chipEl = page.locator(`.tag-strip [data-filter="${f.tagId}"]`);
+    await chipEl.locator(".tag-filter").focus();
+    await page.keyboard.press("Tab");
+    const edit = chipEl.locator(".tag-edit");
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Enter");
+    const name = popover(page).locator(".popover-name");
+    await expect(name).toBeFocused();
+    await name.fill("renamed");
+    await name.press("Enter");
+    await expect(chipEl.locator(".tag-name")).toHaveText("renamed");
+    await expect(card(page, "todo", "A").locator(".card-tag")).toHaveText("renamed");
+    await popover(page).locator('.swatch[title="teal"]').click();
+    await expect.poll(async () => (await boardData(request, f.boardId)).tags[0].color).toBe("#308d8a");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toBeHidden();
+    await expect(edit).toBeFocused(); // back where it came from
+  });
+
+  test("a tag name typed in the popover is saved when it closes, and dropped on Escape", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    const chipEl = page.locator(`.tag-strip [data-filter="${f.tagId}"]`);
+    await chipEl.click({ button: "right" });
+    await popover(page).locator(".popover-name").fill("kept");
+    await page.click(".tag-strip-label"); // a press outside
+    await expect(popover(page)).toBeHidden();
+    await expect.poll(async () => (await boardData(request, f.boardId)).tags[0].name).toBe("kept");
+
+    await chipEl.click({ button: "right" });
+    await popover(page).locator(".popover-name").fill("dropped");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toBeHidden();
+    expect((await boardData(request, f.boardId)).tags[0].name).toBe("kept");
+  });
+
+  test("tabbing out of a tag's popover closes it and saves the name", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    await page.locator(`.tag-strip [data-filter="${f.tagId}"]`).click({ button: "right" });
+    await popover(page).locator(".popover-name").fill("tabbed");
+    await popover(page).click({ position: { x: 3, y: 3 } }); // its padding keeps it open
+    await page.waitForTimeout(50);
+    await expect(popover(page)).toBeVisible();
+    await page.locator("#popover .danger").focus(); // the last control
+    await page.keyboard.press("Tab");
+    await expect(popover(page)).toBeHidden();
+    await expect.poll(async () => (await boardData(request, f.boardId)).tags[0].name).toBe("tabbed");
+  });
+
+  test("Escape in a column rename cancels it and keeps the open card", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.focus('[data-col-title="todo"]');
+    await page.keyboard.press("Enter"); // a keyboard click keeps the drawer
+    await expect(page.locator('[data-col="todo"] .rename-input')).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-col-title="todo"]')).toHaveText("To Do");
+    await expect(page.locator("#drawer")).toBeVisible();
+  });
+
+  test("after deleting a tag is cancelled, the focus is back on its ⋯", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    const edit = page.locator(`[data-tag-edit="${f.tagId}"]`);
+    await edit.focus();
+    await page.keyboard.press("Enter");
+    await popover(page).locator(".popover-name").fill("not saved");
+    await popover(page).locator("button", { hasText: "Delete tag" }).click();
+    await expect(page.locator("#dialog-title")).toHaveText('Delete tag "x"?');
+    await page.keyboard.press("Escape");
+    await expect(edit).toBeFocused();
+    expect((await boardData(request, f.boardId)).tags[0].name).toBe("x");
+  });
+
+  test("a column with cards isn't offered for delete; an empty one asks first", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.locator('[data-col="todo"]').hover();
+    await page.click('[data-col-delete="todo"]');
+    await expect(page.locator("#toast-message")).toHaveText('Column "To Do" has cards: move or archive them first.');
+    await expect(page.locator("#dialog")).toBeHidden();
+    await page.locator('[data-col="backlog"]').hover();
+    await page.click('[data-col-delete="backlog"]');
+    await expect(page.locator("#dialog-title")).toHaveText('Delete column "Backlog"?');
+    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator('[data-col="backlog"]')).toHaveCount(0);
+  });
+
+  test("the confirm and split windows share one layout", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#drawer-delete");
+    await expect(page.locator("#dialog-title")).toHaveText("Delete card #1?");
+    await expect(page.locator("#dialog-actions button").first()).toBeFocused(); // Cancel
+    const confirm = await page.locator("#dialog .modal-card").evaluate((e) => [getComputedStyle(e).width, e.firstElementChild!.tagName]);
+    await page.keyboard.press("Escape");
+    await page.click("#drawer-split");
+    const split = await page.locator("#split-modal .modal-card").evaluate((e) => [getComputedStyle(e).width, e.firstElementChild!.tagName]);
+    expect(split).toEqual(confirm);
+    await expect(page.locator("#split-modal .modal-actions button")).toHaveText(["Cancel", "Split"]);
+  });
+});
+
+test.describe("touch", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("controls shown on hover are always shown without one", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+    await expect(page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-edit`)).toHaveCSS("opacity", "1");
+    await expect(page.locator('[data-col-delete="todo"]')).toHaveCSS("opacity", "1");
+    await expect(card(page, "todo", "A").locator(".card-archive")).toHaveCSS("opacity", "1");
+    await page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-edit`).tap();
+    await expect(page.locator("#popover .popover-name")).toBeVisible();
+  });
+});

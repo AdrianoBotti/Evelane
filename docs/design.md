@@ -14,7 +14,7 @@ The tokens are at the top of `public/style.css`, in `:root`. Every other rule us
 
 ## Rules a test can't check
 
-1. **As few windows as possible.** A window (modal) only for destructive operations; everything else in place, for example rename a column inline. No windows inside the drawer.
+1. **As few windows as possible.** A window (modal) only to confirm what can't be undone, plus split; both share one layout (title, a line of text, Cancel then the action). Everything else happens in place: rename a column or start a new one inline; pick a color or a tag's actions in a popover anchored to its control (no backdrop, Escape or a press outside closes it). Undoable actions such as archiving don't confirm: the toast offers Undo. No windows inside the drawer.
 2. **Every action is reachable by mouse, keyboard and touch.** Nothing only on hover: a control that appears on hover also appears on focus and is reachable on touch.
 3. **One primary button per surface.**
 4. **Data is never truncated.** Titles, tag names and column names wrap; long notes may be clamped on the board only where the drawer shows them whole.

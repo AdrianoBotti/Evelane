@@ -101,8 +101,8 @@
     </aside>
 
     <div id="split-modal" class="modal hidden">
-      <div class="modal-card">
-        <h2>Split card into tasks</h2>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="split-title">
+        <h2 id="split-title">Split card into tasks</h2>
         <p class="hint">One task per line. Tasks will be tagged with: <span id="split-tag-name"></span></p>
         <textarea id="split-tasks" rows="6" placeholder="Task 1&#10;Task 2"></textarea>
         <label for="split-column">Target column</label>
@@ -113,47 +113,21 @@
         </label>
         <div class="modal-actions">
           <span class="spacer"></span>
-          <button id="split-cancel">Cancel</button>
-          <button id="split-confirm" class="primary">Split</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="tag-modal" class="modal hidden">
-      <div class="modal-card">
-        <h2>Edit tag</h2>
-        <input id="edit-tag-name" placeholder="Tag name..." />
-        <div id="edit-tag-palette"></div>
-        <div class="modal-actions">
-          <button id="tag-modal-archive" type="button" class="danger"></button>
-          <button id="tag-modal-delete" type="button" class="danger">Delete</button>
-          <span class="spacer"></span>
-          <button id="tag-modal-cancel">Cancel</button>
-          <button id="tag-modal-save" class="primary">Save</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="column-modal" class="modal hidden">
-      <div class="modal-card">
-        <h2 id="column-modal-heading">Edit column</h2>
-        <input id="column-name" placeholder="Column name..." />
-        <div id="column-palette"></div>
-        <div class="modal-actions">
-          <button id="column-modal-archive" type="button" class="danger"></button>
-          <span class="spacer"></span>
-          <button id="column-modal-cancel">Cancel</button>
-          <button id="column-modal-save" class="primary">Save</button>
+          <button id="split-cancel" type="button">Cancel</button>
+          <button id="split-confirm" type="button" class="primary">Split</button>
         </div>
       </div>
     </div>
 
     <div id="dialog" class="modal hidden">
-      <div class="modal-card dialog-card">
-        <p id="dialog-message"></p>
+      <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-message">
+        <h2 id="dialog-title"></h2>
+        <p id="dialog-message" class="hint"></p>
         <div id="dialog-actions" class="modal-actions"></div>
       </div>
     </div>
+
+    <div id="popover" class="popover hidden" role="dialog" tabindex="-1"></div>
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite">
       <span id="toast-message"></span>

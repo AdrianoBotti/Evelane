@@ -141,29 +141,36 @@ test("split window", async ({ page }) => {
   await shot(page, "13-split-window", "Split window over the drawer, with three tasks typed in.");
 });
 
-test("tag window", async ({ page, request: api }) => {
+test("tag popover", async ({ page, request: api }) => {
   const board = await boardData(api, ids[MAIN]!);
   const tag = board.tags.find((t) => t.name === "design")!.id;
   await open(page, MAIN);
-  await page.locator(`[data-filter="${tag}"]`).click({ button: "right" });
-  await expect(page.locator("#tag-modal")).not.toHaveClass(/hidden/);
-  await shot(page, "14-tag-window", "Edit tag window (right click on a tag chip): name, color, archive its cards.");
+  await page.locator(`[data-tag-edit="${tag}"]`).click();
+  await expect(page.locator("#popover")).not.toHaveClass(/hidden/);
+  await shot(page, "14-tag-popover", "Tag popover, from the ⋯ on a filter chip (or a right click): name, color, archive its cards, delete.");
 });
 
-test("column window", async ({ page, request: api }) => {
+test("column popover", async ({ page, request: api }) => {
+  const board = await boardData(api, ids[MAIN]!);
+  const column = board.columns.find((c) => c.title === "In Progress")!.id;
+  await open(page, MAIN);
+  await page.locator(`[data-col-color="${column}"]`).click();
+  await expect(page.locator("#popover")).not.toHaveClass(/hidden/);
+  await shot(page, "15-column-popover", "Column color popover, from the column's color dot.");
+});
+
+test("rename column and new column", async ({ page, request: api }) => {
   const board = await boardData(api, ids[MAIN]!);
   const column = board.columns.find((c) => c.title === "In Progress")!.id;
   await open(page, MAIN);
   await page.locator(`[data-col-title="${column}"]`).click();
-  await expect(page.locator("#column-modal")).not.toHaveClass(/hidden/);
-  await shot(page, "15-column-window", "Edit column window (click on a column title): name, color, archive its cards.");
-});
-
-test("new column window", async ({ page }) => {
-  await open(page, MAIN);
+  await expect(page.locator(".column-header .rename-input")).toBeFocused();
+  await shot(page, "16-rename-column", "Column title being renamed in place.");
+  await page.keyboard.press("Escape");
   await page.locator("[data-add-column]").click();
-  await expect(page.locator("#column-modal")).not.toHaveClass(/hidden/);
-  await shot(page, "16-new-column-window", "New column window, opened from '+ Column'.");
+  await page.locator(".new-column .rename-input").fill("Review");
+  await shot(page, "16b-new-column", "New column being named in place at the end of the row.");
+  await page.keyboard.press("Escape");
 });
 
 test("confirm dialog", async ({ page }) => {
