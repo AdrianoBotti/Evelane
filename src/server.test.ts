@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { unlinkSync } from "node:fs";
+import { readdirSync, unlinkSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { createApp, createDb } from "./server";
 
@@ -2232,10 +2232,95 @@ describe("request stats", () => {
 
 // ---------- Agent skill ----------
 
+describe("card search", () => {
+  type Row = { id: number; number: number; column_id: string; title: string; archived_at: string | null; tag_ids: number[] };
+  const search = async (app: Fresh["app"], boardId: number, qs = "") => {
+    const r = await req(app, "GET", `/api/boards/${boardId}/cards${qs}`);
+    expect(r.status).toBe(200);
+    return (await r.json()) as Row[];
+  };
+
+  test("lists the board's cards in board order, compact and without notes", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const tag = await createTag(app, b.id, { name: "t" });
+    await createCard(app, b.id, { title: "later", column_id: "todo" });
+    const first = await createCard(app, b.id, { title: "first", notes: "long notes", tag_ids: [tag.id] });
+    const rows = await search(app, b.id);
+    expect(rows.map((r) => r.title)).toEqual(["first", "later"]);
+    expect(rows[0]).toEqual({
+      id: first.id,
+      number: first.number,
+      column_id: "backlog",
+      title: "first",
+      archived_at: null,
+      tag_ids: [tag.id],
+    });
+  });
+
+  test("filters by text in title or notes, number, column and tags", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t1 = await createTag(app, b.id, { name: "t1" });
+    const t2 = await createTag(app, b.id, { name: "t2" });
+    const a = await createCard(app, b.id, { title: "Fix Login", tag_ids: [t1.id, t2.id] });
+    const n = await createCard(app, b.id, { title: "Other", notes: "about the LOGIN page", column_id: "todo", tag_ids: [t1.id] });
+    await createCard(app, b.id, { title: "Unrelated", notes: "100% done_" });
+    expect((await search(app, b.id, "?q=login")).map((r) => r.id)).toEqual([a.id, n.id]);
+    expect((await search(app, b.id, "?q=100%25")).map((r) => r.title)).toEqual(["Unrelated"]);
+    expect((await search(app, b.id, "?q=%25")).map((r) => r.title)).toEqual(["Unrelated"]);
+    expect((await search(app, b.id, `?number=${n.number}`)).map((r) => r.id)).toEqual([n.id]);
+    expect((await search(app, b.id, `?number=%23${n.number}`)).map((r) => r.id)).toEqual([n.id]);
+    expect((await search(app, b.id, "?column=todo")).map((r) => r.id)).toEqual([n.id]);
+    expect((await search(app, b.id, `?tag=${t1.id}`)).map((r) => r.id)).toEqual([a.id, n.id]);
+    expect((await search(app, b.id, `?tag=${t1.id}&tag=${t2.id}`)).map((r) => r.id)).toEqual([a.id]);
+    expect((await search(app, b.id, `?q=login&column=backlog`)).map((r) => r.id)).toEqual([a.id]);
+  });
+
+  test("leaves archived cards out unless asked", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const kept = await createCard(app, b.id, { title: "kept" });
+    const gone = await createCard(app, b.id, { title: "gone" });
+    await req(app, "PATCH", `/api/cards/${gone.id}`, { archived: true });
+    expect((await search(app, b.id)).map((r) => r.id)).toEqual([kept.id]);
+    const archived = await search(app, b.id, "?archived=1");
+    expect(archived.map((r) => r.id)).toEqual([gone.id]);
+    expect(archived[0].archived_at).toMatch(/Z$/);
+    expect((await search(app, b.id, "?archived=all")).map((r) => r.id)).toEqual([kept.id, gone.id]);
+  });
+
+  test("rejects bad filters and unknown boards", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    expect((await req(app, "GET", `/api/boards/${b.id}/cards?archived=yes`)).status).toBe(400);
+    expect((await req(app, "GET", `/api/boards/${b.id}/cards?number=x`)).status).toBe(400);
+    expect((await req(app, "GET", `/api/boards/${b.id}/cards?tag=t1`)).status).toBe(400);
+    expect((await req(app, "GET", "/api/boards/999/cards")).status).toBe(404);
+  });
+
+  test("reads one full card, archived or not", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const tag = await createTag(app, b.id, { name: "t" });
+    const card = await createCard(app, b.id, { title: "one", notes: "the notes", tag_ids: [tag.id] });
+    let r = await req(app, "GET", `/api/cards/${card.id}`);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ...card, archived_at: null, tag_ids: [tag.id] });
+    await req(app, "PATCH", `/api/cards/${card.id}`, { archived: true });
+    r = await req(app, "GET", `/api/cards/${card.id}`);
+    expect(((await r.json()) as Row).archived_at).toMatch(/Z$/);
+    expect((await req(app, "GET", "/api/cards/999")).status).toBe(404);
+  });
+});
+
 describe("evelane skill", () => {
   test("documents every API route", async () => {
     const { app } = fresh();
-    const skill = await Bun.file(join(import.meta.dir, "..", "skills", "evelane", "SKILL.md")).text();
+    const dir = join(import.meta.dir, "..", "skills", "evelane");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+    expect(files).toContain("SKILL.md");
+    const skill = (await Promise.all(files.map((f) => Bun.file(join(dir, f)).text()))).join("\n");
     const routes = app.routes
       .filter((r) => r.path.startsWith("/api/") && r.method !== "ALL")
       .map((r) => `${r.method} ${r.path}`);

@@ -32,7 +32,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
-- `skills/evelane/SKILL.md` — the agent skill: how to use the board over HTTP
+- `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them
 - `agents/ui-reviewer.md` — the visual reviewer; it also holds the design rules the checks can't enforce
 
@@ -41,7 +41,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - Every API route has tests in `src/server.test.ts`.
 - A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
 - A schema change needs a migration in `createDb` that upgrades existing databases, plus a test that opens a database in the old shape.
-- An API change updates `skills/evelane/SKILL.md` in the same commit. A test fails if a route is not documented there.
+- An API change updates the skill (`skills/evelane/`: `SKILL.md` for everyday routes, `reference.md` for the rest) in the same commit. A test fails if a route is not documented in one of its `.md` files.
 - Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow the design rules in `agents/ui-reviewer.md` for the rest.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.
 - Never edit `evelane.db` by hand; use the API.

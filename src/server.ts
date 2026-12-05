@@ -876,6 +876,49 @@ export function createApp(
     return c.json(cards.map((card) => ({ ...card, tag_ids: cardTagIds(db, card.id) })));
   });
 
+  // Card search: compact rows (no notes) so agents can find a card without
+  // reading the whole board or the whole archive.
+  app.get("/api/boards/:id/cards", (c) => {
+    const id = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
+    if (!board) return c.text("Board not found", 404);
+    const where = ["c.board_id = ?"];
+    const args: (string | number)[] = [id];
+    const archived = c.req.query("archived") ?? "0";
+    if (archived === "0") where.push("c.archived_at IS NULL");
+    else if (archived === "1") where.push("c.archived_at IS NOT NULL");
+    else if (archived !== "all") return c.text("archived must be 0, 1 or all", 400);
+    const q = c.req.query("q");
+    if (q !== undefined && q.trim() !== "") {
+      where.push("(instr(lower(c.title), lower(?)) > 0 OR instr(lower(c.notes), lower(?)) > 0)");
+      args.push(q.trim(), q.trim());
+    }
+    const number = c.req.query("number");
+    if (number !== undefined) {
+      if (!/^#?\d+$/.test(number)) return c.text("number must be a card number", 400);
+      where.push("c.number = ?");
+      args.push(Number(number.replace("#", "")));
+    }
+    const column = c.req.query("column");
+    if (column !== undefined) {
+      where.push("c.column_id = ?");
+      args.push(column);
+    }
+    for (const tag of c.req.queries("tag") ?? []) {
+      if (!/^\d+$/.test(tag)) return c.text("tag must be a tag id", 400);
+      where.push("EXISTS (SELECT 1 FROM card_tags ct WHERE ct.card_id = c.id AND ct.tag_id = ?)");
+      args.push(Number(tag));
+    }
+    const rows = db
+      .query(
+        `SELECT c.id, c.number, c.column_id, c.title, c.archived_at FROM cards c
+         LEFT JOIN columns col ON col.id = c.column_id AND col.board_id = c.board_id
+         WHERE ${where.join(" AND ")} ORDER BY col.position, c.position, c.id`,
+      )
+      .all(...args) as Pick<CardRow, "id" | "number" | "column_id" | "title" | "archived_at">[];
+    return c.json(rows.map((r) => ({ ...r, tag_ids: cardTagIds(db, r.id) })));
+  });
+
   // Bulk archive: every card on the board with the tag and/or in the column.
   app.post("/api/boards/:id/archive", async (c) => {
     const boardId = Number(c.req.param("id"));
@@ -1243,6 +1286,16 @@ export function createApp(
     })();
 
     return c.json(result, 201);
+  });
+
+  app.get("/api/cards/:id", (c) => {
+    const card = db
+      .query(
+        "SELECT id, board_id, number, column_id, position, title, notes, archived_at FROM cards WHERE id = ?",
+      )
+      .get(Number(c.req.param("id"))) as CardRow | undefined;
+    if (!card) return c.text("Card not found", 404);
+    return c.json({ ...card, tag_ids: cardTagIds(db, card.id) });
   });
 
   app.get("/api/cards/:id/events", (c) => {
