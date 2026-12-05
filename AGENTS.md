@@ -8,6 +8,7 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 - `bun run check` — typecheck and tests; must pass before reporting work as done
 - `bun test` — server/API tests only
 - `bun run e2e` — Playwright UI suite (`tests/e2e/*.e2e.ts`, headless Chromium); starts its own server on port 4848 with an in-memory database, never the real one. First time on a machine: `bunx playwright install chromium`
+- `bun run screenshots` — capture every screen and state of the UI at HD, 2K and phone size for design review (`tests/screenshots/`, same throwaway server as e2e, port 4849). Output in `screenshots/<set>/<size>-<theme>/` (gitignored) with a `manifest.json` describing each shot; `SHOTS_SET` names the set (default `current`)
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)

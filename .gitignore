@@ -8,3 +8,4 @@ src/assets.ts
 /evelane.exe
 test-results/
 playwright-report/
+/screenshots/

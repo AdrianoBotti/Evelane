@@ -15,7 +15,8 @@
     "install-skill": "bun scripts/install-agent-assets.ts",
     "server": "bash scripts/server.sh",
     "install-agent-assets": "bun scripts/install-agent-assets.ts",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "screenshots": "playwright test -c playwright.screenshots.config.ts"
   },
   "dependencies": {
     "hono": "^4.8.0"
