@@ -585,12 +585,18 @@ body {
   padding: 1px 8px;
 }
 
+/* Long notes are cut at four lines on the board; the drawer shows them whole. */
 .card-notes {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 13px;
   white-space: pre-wrap;
   word-wrap: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
 }
 
 /* Tag picker */

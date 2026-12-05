@@ -1122,3 +1122,31 @@ test.describe("search", () => {
     await expect(titles(page)).toHaveText(["Elsewhere"]);
   });
 });
+
+test.describe("card size", () => {
+  test("long notes are cut at four lines on the board and shown whole in the drawer", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "Long", column: "todo" },
+      { title: "Short", column: "todo" },
+    ]);
+    const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the notes`).join("\n");
+    await request.patch(`/api/cards/${f.cards.Long}`, { data: { notes: long } });
+    await request.patch(`/api/cards/${f.cards.Short}`, { data: { notes: "one\ntwo" } });
+    await open(page, f.boardId);
+
+    const notes = (title: string) => card(page, "todo", title).locator(".card-notes");
+    const box = async (title: string) => {
+      const el = notes(title);
+      return el.evaluate((n) => ({
+        lines: Math.round(n.clientHeight / parseFloat(getComputedStyle(n).lineHeight)),
+        cut: n.scrollHeight > n.clientHeight + 1,
+      }));
+    };
+    expect(await box("Long")).toEqual({ lines: 4, cut: true });
+    expect(await box("Short")).toEqual({ lines: 2, cut: false });
+    await expect(card(page, "todo", "Long").locator(".card-id")).toBeVisible(); // the number stays below
+
+    await card(page, "todo", "Long").click();
+    await expect(page.locator("#card-notes")).toHaveValue(long);
+  });
+});
