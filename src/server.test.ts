@@ -1872,6 +1872,101 @@ describe("card log", () => {
   });
 });
 
+// ---------- Change feed ----------
+
+describe("change feed", () => {
+  // Reads server-sent events from /api/changes until `count` change events arrived.
+  function watch(app: Fresh["app"]) {
+    const abort = new AbortController();
+    const res = app.request("/api/changes", { signal: abort.signal });
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let buffer = "";
+    const decoder = new TextDecoder();
+    return {
+      async res() {
+        return res;
+      },
+      async next(): Promise<{ version: number }> {
+        reader ??= (await res).body!.getReader();
+        for (;;) {
+          const m = buffer.match(/event: change\ndata: (.*)\n\n/);
+          if (m) {
+            buffer = buffer.slice(m.index! + m[0].length);
+            return JSON.parse(m[1]);
+          }
+          const { value, done } = await reader.read();
+          if (done) throw new Error("stream ended");
+          buffer += decoder.decode(value, { stream: true });
+        }
+      },
+      close() {
+        abort.abort();
+        void reader?.cancel().catch(() => {});
+      },
+    };
+  }
+
+  test("streams the current version, then one event per successful write", async () => {
+    const { app } = fresh();
+    const feed = watch(app);
+    const res = await feed.res();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/event-stream");
+    expect(await feed.next()).toEqual({ version: 0 });
+
+    const board = await createBoard(app);
+    expect(await feed.next()).toEqual({ version: 1 });
+    const card = await createCard(app, board.id, { title: "A" });
+    expect(await feed.next()).toEqual({ version: 2 });
+    await req(app, "POST", `/api/cards/${card.id}/events`, { text: "log entry" });
+    expect(await feed.next()).toEqual({ version: 3 });
+    feed.close();
+  });
+
+  test("reads and failed writes are not changes", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const feed = watch(app);
+    expect(await feed.next()).toEqual({ version: 1 });
+    await req(app, "GET", `/api/boards/${board.id}`);
+    expect((await req(app, "POST", "/api/boards", { name: "" })).status).toBe(400);
+    expect((await req(app, "PATCH", "/api/cards/9999", { title: "x" })).status).toBe(404);
+    await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Renamed" });
+    expect(await feed.next()).toEqual({ version: 2 });
+    feed.close();
+  });
+
+  test("a burst of writes reaches the stream without waiting for the next ping", async () => {
+    const { app } = fresh();
+    const feed = watch(app);
+    expect(await feed.next()).toEqual({ version: 0 });
+    for (let i = 0; i < 20; i++) void createBoard(app, `B${i}`);
+    const deadline = Date.now() + 1000; // the keepalive ping comes every 5 s
+    let last = 0;
+    while (last < 20) {
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`stuck at version ${last}`)), deadline - Date.now()),
+      );
+      last = (await Promise.race([feed.next(), timeout])).version;
+    }
+    expect(last).toBe(20);
+    feed.close();
+  });
+
+  test("every open stream gets the change", async () => {
+    const { app } = fresh();
+    const a = watch(app);
+    const b = watch(app);
+    expect(await a.next()).toEqual({ version: 0 });
+    expect(await b.next()).toEqual({ version: 0 });
+    await createBoard(app);
+    expect(await a.next()).toEqual({ version: 1 });
+    expect(await b.next()).toEqual({ version: 1 });
+    a.close();
+    b.close();
+  });
+});
+
 // ---------- Agent skill ----------
 
 describe("evelane skill", () => {

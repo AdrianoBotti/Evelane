@@ -707,8 +707,10 @@ test.describe("card log", () => {
     ).json();
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
-    await request.delete(`/api/cards/${f.cards.A}/events/${note.id}`); // deleted elsewhere first
     await entries(page).locator(".log-delete").click();
+    await expect(page.locator("#dialog-message")).toBeVisible();
+    // Deleted elsewhere while the confirmation is open.
+    await request.delete(`/api/cards/${f.cards.A}/events/${note.id}`);
     await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
     await expect(page.locator("#dialog-message")).toContainText("Could not delete the entry");
     await page.locator("#dialog-actions button", { hasText: "OK" }).click();
@@ -903,5 +905,98 @@ test.describe("archive", () => {
     await expect(card(page, "todo", "T")).toBeVisible();
     await expect(toolbarButton(page)).toHaveText("Archive (2)");
     expect(await archivedTitles(request, f.boardId)).toBe("AB");
+  });
+});
+
+test.describe("live refresh", () => {
+  // `request` doesn't send the web UI's header, so these are an agent's changes.
+  test("cards an agent creates, moves and archives show up without a reload", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }, { title: "B", column: "todo" }]);
+    await open(page, f.boardId);
+    await request.post(`/api/boards/${f.boardId}/cards`, { data: { title: "New", column_id: "backlog" } });
+    await expect(card(page, "backlog", "New")).toBeVisible();
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { column_id: "doing" } });
+    await expect(card(page, "doing", "A")).toBeVisible();
+    await expect(card(page, "todo", "A")).toHaveCount(0);
+    await request.patch(`/api/cards/${f.cards.B}`, { data: { archived: true } });
+    await expect(card(page, "todo", "B")).toHaveCount(0);
+    await expect(page.locator("#archive-toggle")).toHaveText("Archive (1)");
+  });
+
+  test("boards renamed, added or deleted elsewhere update the sidebar and the title", async ({ page, request }) => {
+    await setup(request, [{ title: "A", column: "todo" }]);
+    const b = await setup(request, [{ title: "B", column: "todo" }]);
+    await open(page, b.boardId, { sidebarOpen: true });
+    await request.patch(`/api/boards/${b.boardId}`, { data: { name: "Renamed elsewhere" } });
+    await expect(page.locator("#board-title")).toHaveText("Renamed elsewhere");
+    await expect(page.locator(".board-name", { hasText: "Renamed elsewhere" })).toBeVisible();
+    await request.post("/api/boards", { data: { name: "Added elsewhere" } });
+    await expect(page.locator(".board-name", { hasText: "Added elsewhere" })).toBeVisible();
+    await request.delete(`/api/boards/${b.boardId}`);
+    await expect(page.locator(".board-name", { hasText: "Renamed elsewhere" })).toHaveCount(0);
+    await expect(page.locator("#board-title")).not.toHaveText("Renamed elsewhere");
+    await expect(page.locator(".column").first()).toBeVisible();
+  });
+
+  test("the open drawer picks up notes and log entries, but keeps unsaved typing", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }, { title: "B", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await expect(page.locator("#drawer")).toBeVisible();
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { notes: "from the agent", title: "A2" } });
+    await expect(page.locator("#card-notes")).toHaveValue("from the agent");
+    await expect(page.locator("#card-title")).toHaveValue("A2");
+    await expect(page.locator("#drawer-status")).toHaveText("Saved ✓");
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "agent note" } });
+    await expect(page.locator("#log-list .log-entry .log-text")).toHaveText(["agent note"]);
+
+    // Typing in the notes: a change elsewhere doesn't overwrite it.
+    await page.locator("#card-notes").fill("mine");
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { title: "A3", notes: "theirs" } });
+    await expect(page.locator("#card-title")).toHaveValue("A3");
+    await expect(page.locator("#card-notes")).toHaveValue("mine");
+  });
+
+  test("with no board left, a board created elsewhere opens", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    for (const b of await (await request.get("/api/boards")).json()) {
+      await request.delete(`/api/boards/${b.id}`);
+    }
+    await expect(page.locator(".empty")).toHaveText("Select a board or create one.");
+    const board = await (await request.post("/api/boards", { data: { name: "Made elsewhere" } })).json();
+    await expect(page.locator("#board-title")).toHaveText("Made elsewhere");
+    await expect(page.locator(".column").first()).toBeVisible();
+    await request.delete(`/api/boards/${board.id}`);
+  });
+
+  test("a refresh during a board switch doesn't cancel the switch", async ({ page, request }) => {
+    const a = await setup(request, [{ title: "A", column: "todo" }]);
+    const b = await setup(request, [{ title: "B", column: "todo" }]);
+    await open(page, a.boardId, { sidebarOpen: true });
+    // Board B loads slowly, so a change event arrives while the switch is in flight.
+    await page.route(`**/api/boards/${b.boardId}`, async (route) => {
+      await new Promise((r) => setTimeout(r, 800));
+      await route.continue();
+    });
+    const nameB = (await (await request.get(`/api/boards/${b.boardId}`)).json()).board.name;
+    await page.locator(".board-name", { hasText: nameB }).click();
+    await request.post(`/api/boards/${b.boardId}/tags`, { data: { name: "elsewhere" } });
+    await expect(page.locator("#board-title")).toHaveText(nameB);
+    await expect(card(page, "todo", "B")).toBeVisible();
+  });
+
+  test("a change elsewhere waits while the user renames the board", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.click("#board-title");
+    const input = page.locator("#board-title input");
+    await expect(input).toBeFocused();
+    await request.post(`/api/boards/${f.boardId}/cards`, { data: { title: "New", column_id: "todo" } });
+    await page.waitForTimeout(600);
+    await expect(input).toBeFocused();
+    await expect(card(page, "todo", "New")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(card(page, "todo", "New")).toBeVisible();
   });
 });

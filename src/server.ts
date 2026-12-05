@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { serveStatic } from "hono/bun";
+import { streamSSE } from "hono/streaming";
 import { Database } from "bun:sqlite";
 import { appendFileSync } from "node:fs";
 
@@ -72,6 +73,7 @@ export const CLIENT_HEADER = "X-Evelane-Client";
 // the change (e.g. "approved, move it to Done"). The server still decides the
 // author, so an agent can't pose as You; the web UI's own changes ignore it.
 export const ON_BEHALF_HEADER = "X-Evelane-On-Behalf";
+const CHANGES_PING_MS = 5000;
 
 interface Actor {
   author: Author;
@@ -425,6 +427,57 @@ export function createApp(
     }
     await next();
   });
+
+  // Change feed: every successful write bumps `version` and tells the open
+  // streams, so a UI (or an agent) sees changes made by anyone else.
+  let version = 0;
+  const watchers = new Set<(v: number) => void>();
+  app.use("/api/*", async (c, next) => {
+    await next();
+    if (c.req.method === "GET" || c.res.status >= 400) return;
+    version++;
+    for (const notify of watchers) notify(version);
+  });
+
+  app.get("/api/changes", (c) =>
+    streamSSE(c, async (stream) => {
+      let wake: (() => void) | null = null;
+      let latest = version;
+      const notify = (v: number) => {
+        latest = v;
+        wake?.();
+      };
+      watchers.add(notify);
+      stream.onAbort(() => {
+        watchers.delete(notify);
+        wake?.();
+      });
+      let sent = -1;
+      try {
+        while (!stream.aborted) {
+          if (latest !== sent) {
+            sent = latest;
+            await stream.writeSSE({ event: "change", data: JSON.stringify({ version: sent }) });
+          } else {
+            // A comment line keeps idle connections open (Bun drops them after 10 s).
+            await stream.write(": ping\n\n");
+          }
+          // A change during the write above: send it now, not after the ping wait.
+          if (latest !== sent || stream.aborted) continue;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, CHANGES_PING_MS);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          wake = null;
+        }
+      } finally {
+        watchers.delete(notify);
+      }
+    }),
+  );
 
   app.get("/api/boards", (c) => {
     // Optional `?name=` filter: case-insensitive exact match. Names are not

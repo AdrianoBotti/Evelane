@@ -69,6 +69,9 @@ Card log (oldest first; not included in the board response)
 
 The server records automatic events itself: card created, moved to another column, title edited, notes edited (never the text itself), tags changed, created by a split, archived, restored. Reordering within a column is not logged. Deleting a card deletes its log. `author` is set by the server, never by the request: `You` for the web UI, `Agent` for any other client (including you).
 
+Change feed
+- `GET /api/changes` — a server-sent events stream (`text/event-stream`). It sends `event: change` with `data: {"version": n}` once on connect, then again after every successful write (any non-GET `/api` request that doesn't fail), from any client, on any board. `version` is a counter that starts at 0 when the server starts, so it only tells you that something changed: re-read what you care about. Comment lines (`: ping`) keep the connection open. The web UI uses it to refresh the board on its own; you rarely need it
+
 ### Acting on the user's instruction
 
 When a change is the user's decision and you only carry it out (the user approves and you move the card to the done column, the user tells you to add a log entry or retag a card), send the header `X-Evelane-On-Behalf: user` with that request. The log then shows the change as `Agent, for You` (`on_behalf_of: "You"`), so it can be told apart from your own decisions. Don't send it for changes you decide yourself (moving a card to in-progress when you start work, your own progress notes). The header works on every request that writes to the log; any other value, empty included, is rejected (400) on every `/api` request, reads too.

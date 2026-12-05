@@ -263,6 +263,8 @@ function renderBoard() {
     for (const t of filterWithout) if (c.tag_ids.includes(t)) return false;
     return true;
   });
+  // Redraws also come from changes made elsewhere: keep the horizontal scroll.
+  const scrollLeft = main.querySelector(".columns")?.scrollLeft ?? 0;
   main.innerHTML = `
     <div class="tag-strip">
       <button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>
@@ -273,6 +275,7 @@ function renderBoard() {
       ${current.columns.map((col) => renderColumn(col, visible)).join("")}
     </div>
   `;
+  main.querySelector(".columns")!.scrollLeft = scrollLeft;
 
   for (const b of document.querySelectorAll<HTMLElement>("[data-filter]")) {
     b.addEventListener("click", () => {
@@ -714,7 +717,8 @@ function setPref(key: string, value: string) {
   }
 }
 
-async function loadBoard(id: number) {
+// Returns whether the board was redrawn (an `ifChanged` load may skip it).
+async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promise<boolean> {
   if (drawer && current && current.board.id !== id) {
     await flushDrawer();
     dropDrawer();
@@ -724,14 +728,32 @@ async function loadBoard(id: number) {
     archiveSort = { key: "archived", dir: -1 };
   }
   await filterSave; // a pending filter save must land before we read it back
+  // A newer load that started meanwhile wins. A live refresh never counts as
+  // newer: it gives way to the user's loads (a board switch, a reload after a
+  // write) and never cancels them.
+  const seq = opts.ifChanged ? loadSeq : ++loadSeq;
   const data = await api<BoardData>(`/api/boards/${id}`);
-  archivedCards = view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
+  const archived = view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
+  if (seq !== loadSeq) return false;
+  const snapshot = JSON.stringify([view, data, archived]);
+  if (opts.ifChanged) {
+    // A refresh for a change made elsewhere: skip it if this board didn't change,
+    // and wait if the user started dragging or renaming in the meantime.
+    if (current?.board.id !== id || snapshot === lastSnapshot) return false;
+    if (liveBusy()) {
+      scheduleLiveRefresh(LIVE_RETRY_MS);
+      return false;
+    }
+  }
+  lastSnapshot = snapshot;
+  archivedCards = archived;
   current = data;
   applyFilters(data);
   setPref(PREF_BOARD, String(id));
   syncDrawer();
   renderSidebar();
   renderBoard();
+  return true;
 }
 
 // A card on the board, or in the archive list when it is shown.
@@ -750,11 +772,101 @@ function syncDrawer() {
   }
   drawer.archived = Boolean(card.archived_at);
   drawer.column = card.column_id;
-  if (pendingSaves === 0) drawer.tagIds = [...card.tag_ids];
+  if (pendingSaves === 0) {
+    drawer.tagIds = [...card.tag_ids];
+    // Title or notes edited elsewhere: show them, unless the field is being
+    // edited here (focused, or holding text that isn't saved yet).
+    syncDrawerField("#card-title", card.title, "savedTitle");
+    syncDrawerField("#card-notes", card.notes, "savedNotes");
+  }
   void loadLog();
   renderDrawerChrome();
   renderCardTags();
   renderTagChips();
+}
+
+function syncDrawerField(sel: string, value: string, key: "savedTitle" | "savedNotes") {
+  if (!drawer || drawer[key] === value) return;
+  const field = $<HTMLTextAreaElement>(sel);
+  if (document.activeElement === field || field.value !== drawer[key]) return;
+  field.value = value;
+  drawer[key] = value;
+  autoGrow(field);
+  refreshDrawerStatus();
+}
+
+// ---------- Live refresh ----------
+// The server streams a change event after every write, whoever made it (an
+// agent over the API, another tab). Each one re-reads the boards and the open
+// board, and redraws only what actually changed. A redraw would throw away a
+// drag or a rename in progress, so it waits until the user is done.
+
+const LIVE_DEBOUNCE_MS = 150;
+const LIVE_RETRY_MS = 300;
+let liveTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSnapshot = ""; // the board data last rendered
+let loadSeq = 0;
+
+function liveBusy(): boolean {
+  return (
+    draggingId !== null ||
+    draggingColId !== null ||
+    document.activeElement?.classList.contains("rename-input") === true
+  );
+}
+
+function scheduleLiveRefresh(delay = LIVE_DEBOUNCE_MS) {
+  if (liveTimer) clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    liveTimer = null;
+    void liveRefresh();
+  }, delay);
+}
+
+async function liveRefresh() {
+  if (liveBusy()) return scheduleLiveRefresh(LIVE_RETRY_MS);
+  try {
+    const list = await api<Board[]>("/api/boards");
+    if (liveBusy()) return scheduleLiveRefresh(LIVE_RETRY_MS);
+    const boardsChanged = JSON.stringify(list) !== JSON.stringify(boards);
+    boards = list;
+    if (current && !boards.some((b) => b.id === current!.board.id)) {
+      // The open board was deleted elsewhere.
+      dropDrawer();
+      current = null;
+      resetFilters();
+      if (boards.length > 0) {
+        await loadBoard(boards[0].id);
+      } else {
+        renderSidebar();
+        renderBoard();
+      }
+      return;
+    }
+    if (!current && boards.length > 0) {
+      // No board was open and one was created elsewhere: open it, as at startup.
+      await loadBoard(boards[0].id);
+      return;
+    }
+    if (boardsChanged) {
+      if (current) current.board.name = boards.find((b) => b.id === current!.board.id)!.name;
+      renderSidebar();
+      renderBoard();
+    }
+    const redrawn = current ? await loadBoard(current.board.id, { ifChanged: true }) : false;
+    // Log entries aren't in the board data; a redraw already reloaded the log.
+    if (!redrawn && drawer?.mode === "edit") void loadLog();
+  } catch {
+    // the server may be restarting; the stream reconnects and asks again
+  }
+}
+
+function watchChanges() {
+  if (typeof EventSource === "undefined") return;
+  const source = new EventSource("/api/changes");
+  // The first event comes on every (re)connect, so changes missed while
+  // disconnected are picked up too.
+  source.addEventListener("change", () => scheduleLiveRefresh());
 }
 
 async function renameBoard(id: number, name: string) {
@@ -1881,6 +1993,7 @@ async function init() {
   } else {
     renderBoard();
   }
+  watchChanges();
 }
 
 void init();
