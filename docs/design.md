@@ -15,7 +15,7 @@ The tokens are at the top of `public/style.css`, in `:root`. Every other rule us
 ## Rules a test can't check
 
 1. **As few windows as possible.** A window (modal) only to confirm what can't be undone, plus split; both share one layout (title, a line of text, Cancel then the action). Everything else happens in place: rename a column or start a new one inline; pick a color or a tag's actions in a popover anchored to its control (no backdrop, Escape or a press outside closes it). Undoable actions such as archiving don't confirm: the toast offers Undo. No windows inside the drawer.
-2. **Every action is reachable by mouse, keyboard and touch.** Nothing only on hover: a control that appears on hover also appears on focus and is reachable on touch.
+2. **Every action is reachable by mouse, keyboard and touch.** Nothing only on hover: a control that appears on hover also appears while its item (card, column header, board, tag) has keyboard focus (`:focus-visible`, not mouse focus) and is always shown on touch screens (`@media (hover: none)`). Cards and archive rows take focus; Enter or Space opens them, and Esc gives focus back. Focus shows with one ring, `--focus-ring` on `:focus-visible`, never a per-control style. Esc closes the innermost thing open (a field's edit, the tag picker, a popover, a window, the drawer); Enter confirms (Ctrl+Enter where Enter starts a new line).
 3. **One primary button per surface.**
 4. **Data is never truncated.** Titles, tag names and column names wrap; long notes may be clamped on the board only where the drawer shows them whole.
 5. **Motion is 150 ms** and turns off under `prefers-reduced-motion` (the tokens do this).

@@ -1822,3 +1822,179 @@ test.describe("touch", () => {
     await expect(page.locator("#popover .popover-name")).toBeVisible();
   });
 });
+
+test.describe("keyboard", () => {
+  const ring = (l: ReturnType<Page["locator"]>) =>
+    l.evaluate((e) => {
+      const s = getComputedStyle(e);
+      return [s.outlineStyle, s.outlineWidth, s.outlineColor, s.outlineOffset].join(" ");
+    });
+
+  test("a card is reached with Tab, shows its actions, opens with Enter and gets focus back on Escape", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }, { title: "B", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.locator('[data-add="todo"]').focus();
+    await page.keyboard.press("Tab"); // past the column's archive and delete
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    const a = card(page, "todo", "A");
+    await expect(a).toBeFocused();
+    await expect(a.locator(".card-archive")).toHaveCSS("opacity", "1");
+    await expect(a.locator(".card-delete")).toHaveCSS("opacity", "1");
+    await expect(card(page, "todo", "B").locator(".card-archive")).toHaveCSS("opacity", "0");
+    await page.keyboard.press("Tab"); // into the card: its own actions stay shown
+    await expect(a.locator(".card-archive")).toBeFocused();
+    await expect(a.locator(".card-delete")).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#drawer")).toBeVisible();
+    await expect(page.locator("#card-title")).toBeFocused();
+    await expect(page.locator("#card-title")).toHaveValue("A");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeHidden();
+    await expect(a).toBeFocused();
+    await page.keyboard.press(" "); // Space opens it too
+    await expect(page.locator("#drawer")).toBeVisible();
+  });
+
+  test("a mouse click on a card shows no ring and leaves its actions to hover", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const a = card(page, "todo", "A");
+    await a.locator(".card-title").click();
+    await expect(page.locator("#drawer")).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(a.locator(".card-delete")).toHaveCSS("opacity", "0");
+    await expect(a).toHaveCSS("outline-style", "none");
+  });
+
+  test("an archived card's row opens with Enter and gets focus back on Escape", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    await page.click("#archive-toggle");
+    const row = page.locator(`[data-archived-card="${f.cards.A}"]`);
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#card-title")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeHidden();
+    await expect(row).toBeFocused();
+  });
+
+  test("a column's actions show while its header has keyboard focus", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const archive = page.locator('[data-col-archive="todo"]');
+    await expect(archive).toHaveCSS("opacity", "0");
+    await page.locator('[data-col-color="todo"]').focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('[data-col-title="todo"]')).toBeFocused();
+    await expect(archive).toHaveCSS("opacity", "1");
+    await expect(page.locator('[data-col-delete="todo"]')).toHaveCSS("opacity", "1");
+  });
+
+  test("a board in the sidebar is renamed and deleted by keyboard", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId, { sidebarOpen: true });
+    const item = page.locator(".board-item.active");
+    await expect(item.locator(".board-rename")).toHaveCSS("opacity", "0");
+    await item.locator(".board-name").focus();
+    await page.keyboard.press("Tab");
+    await expect(item.locator(".board-rename")).toBeFocused();
+    await expect(item.locator(".board-rename")).toHaveCSS("opacity", "1");
+    await expect(item.locator(".board-delete")).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Enter");
+    const input = item.locator(".rename-input");
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(input).toBeHidden();
+    await page.locator(".board-item.active .board-name").focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".board-item.active .board-delete")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#dialog")).toBeHidden();
+  });
+
+  test("the board's name is a button: Enter renames it and the focus comes back to it", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    await page.locator("#sidebar-toggle").focus();
+    await page.keyboard.press("Tab");
+    const btn = page.locator("#board-title button");
+    await expect(btn).toBeFocused();
+    await page.keyboard.press("Enter");
+    const input = page.locator("#board-title .rename-input");
+    await expect(input).toBeFocused();
+    await input.fill("Keyed");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#board-title button")).toHaveText("Keyed");
+    await expect(page.locator("#board-title button")).toBeFocused();
+    await expect.poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).board.name).toBe("Keyed");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape"); // cancels the rename
+    await expect(page.locator("#board-title button")).toHaveText("Keyed");
+    await expect(page.locator("#board-title button")).toBeFocused();
+  });
+
+  test("Escape in the tag picker closes the picker only; Enter adds the one matching tag", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: "other" } });
+    await open(page, f.boardId);
+    await card(page, "todo", "A").click();
+    await page.click("#tag-toggle");
+    await expect(page.locator("#tag-search")).toBeFocused();
+    await page.keyboard.type("oth");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#card-tags")).toContainText("other");
+    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#tag-picker")).toBeHidden();
+    await expect(page.locator("#drawer")).toBeVisible();
+    await expect(page.locator("#tag-toggle")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeHidden();
+  });
+
+  test("Ctrl+Enter in the task list splits", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Epic", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "Epic").click();
+    await page.click("#drawer-split");
+    await page.keyboard.type("one");
+    await page.keyboard.press("Enter"); // a new line, not a split
+    await page.keyboard.type("two");
+    await expect(page.locator("#split-modal")).toBeVisible();
+    await page.keyboard.press("Control+Enter");
+    await expect(page.locator("#split-modal")).toBeHidden();
+    await expect(card(page, "todo", "one")).toBeVisible();
+    await expect(card(page, "todo", "two")).toBeVisible();
+  });
+
+  test("Escape in the new board field clears it", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId, { sidebarOpen: true });
+    const input = page.locator("#new-board-name");
+    await input.fill("half typed");
+    await input.press("Escape");
+    await expect(input).toHaveValue("");
+    await expect(input).not.toBeFocused();
+  });
+
+  test("one focus ring on cards, buttons and fields", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.locator('[data-add="todo"]').focus();
+    await page.keyboard.press("Tab");
+    const button = await ring(page.locator('[data-col-archive="todo"]'));
+    expect(button.startsWith("solid")).toBe(true);
+    await page.locator('[data-col-delete="todo"]').focus();
+    await page.keyboard.press("Tab");
+    expect(await ring(card(page, "todo", "A"))).toBe(button);
+    await page.keyboard.press("/");
+    expect(await ring(page.locator("#board-search"))).toBe(button);
+  });
+});

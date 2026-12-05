@@ -177,10 +177,17 @@ function makeRenameInput(
 
 function renderSidebar() {
   const list = $("#board-list");
+  // A redraw (a change from another client) keeps the keyboard focus on the
+  // same control of the same board. An open rename input is dropped, as before.
+  const focused = document.activeElement as HTMLElement | null;
+  const keep = focused && list.contains(focused) && focused.tagName === "BUTTON"
+    ? { board: focused.closest<HTMLElement>(".board-item")?.dataset.board, cls: focused.className }
+    : null;
   list.innerHTML = "";
   for (const b of boards) {
     const li = document.createElement("li");
     li.className = "board-item" + (current?.board.id === b.id ? " active" : "");
+    li.dataset.board = String(b.id);
     const name = document.createElement("button");
     name.className = "board-name";
     name.textContent = b.name;
@@ -224,6 +231,7 @@ function renderSidebar() {
     li.append(name, rename, del);
     list.appendChild(li);
   }
+  if (keep?.board) list.querySelector<HTMLElement>(`[data-board="${keep.board}"] .${CSS.escape(keep.cls)}`)?.focus();
 }
 
 function renderBoard() {
@@ -239,7 +247,7 @@ function renderBoard() {
     return;
   }
   const { board, cards, tags } = current;
-  $("#board-title").textContent = board.name;
+  if (!document.querySelector("#board-title .rename-input")) renderBoardTitle(board.name);
   show(archiveToggle);
   show(searchBox);
   archiveToggle.textContent = view === "archive" ? "← Back to board" : `Archive (${current.archived_count})`;
@@ -363,6 +371,11 @@ function renderBoard() {
       if (cancelled && current) void loadBoard(current.board.id);
     });
     elCard.addEventListener("click", () => void openDrawer({ card }));
+    elCard.addEventListener("keydown", (e) => {
+      if (e.target !== elCard || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      void openDrawer({ card }, { focus: true });
+    });
     elCard.querySelector<HTMLButtonElement>("[data-archive]")!.addEventListener("click", (e) => {
       e.stopPropagation();
       void archiveFromCard(card);
@@ -379,7 +392,10 @@ function renderBoard() {
 function focusedBoardControl(): string | null {
   const el = document.activeElement as HTMLElement | null;
   if (!el || !$("#board-content").contains(el)) return null;
-  for (const attr of ["data-tag-edit", "data-col-color", "data-col-title", "data-add", "data-add-column"]) {
+  for (const attr of [
+    "data-card", "data-archive", "data-delete", "data-archived-card", "data-restore", "data-sort",
+    "data-tag-edit", "data-col-color", "data-col-title", "data-col-archive", "data-col-delete", "data-add", "data-add-column",
+  ]) {
     const v = el.getAttribute(attr);
     if (v !== null) return `[${attr}="${CSS.escape(v)}"]`;
   }
@@ -510,13 +526,13 @@ function renderCard(card: Card): string {
   const chips = cardChips(card);
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
-    <div class="card${drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}">
+    <div class="card${drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}" tabindex="0" aria-labelledby="card-title-${card.id}" aria-describedby="card-number-${card.id}">
       <button class="card-archive" data-archive="${card.id}" title="Archive card" aria-label="Archive card">${ARCHIVE_ICON}</button>
       <button class="card-delete" data-delete="${card.id}" title="Delete card">×</button>
-      <div class="card-title">${esc(card.title)}</div>
+      <div class="card-title" id="card-title-${card.id}">${esc(card.title)}</div>
       ${chips}
       ${notes}
-      <div class="card-id">#${card.number}</div>
+      <div class="card-id" id="card-number-${card.id}">#${card.number}</div>
     </div>
   `;
 }
@@ -599,7 +615,9 @@ function renderArchive() {
     const row = main.querySelector<HTMLElement>(`[data-archived-card="${card.id}"]`)!;
     row.addEventListener("click", () => void openDrawer({ card }));
     row.addEventListener("keydown", (e) => {
-      if (e.target === row && e.key === "Enter") void openDrawer({ card });
+      if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      void openDrawer({ card }, { focus: true });
     });
     row.querySelector<HTMLButtonElement>("[data-restore]")!.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -936,18 +954,31 @@ async function renameBoard(id: number, name: string) {
   renderBoard();
 }
 
+// The board's name is a button that turns into an input to rename the board.
+function renderBoardTitle(name: string, focus = false) {
+  const titleEl = $("#board-title");
+  focus ||= titleEl.contains(document.activeElement); // a redraw keeps the focus
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "board-title-button";
+  btn.title = "Rename board";
+  btn.textContent = name;
+  titleEl.replaceChildren(btn);
+  if (focus) btn.focus();
+}
+
 function editBoardTitle(board: Board) {
   const titleEl = $("#board-title");
+  if (titleEl.querySelector(".rename-input")) return;
+  // Back to the button, keeping keyboard focus on it when the input had it.
+  const restore = (name: string) => renderBoardTitle(name);
   const input = makeRenameInput(
     board.name,
     (name) => {
-      void renameBoard(board.id, name).catch(() => {
-        titleEl.textContent = board.name;
-      });
+      restore(name);
+      void renameBoard(board.id, name).catch(() => restore(board.name));
     },
-    () => {
-      titleEl.textContent = board.name;
-    },
+    () => restore(board.name),
   );
   titleEl.textContent = "";
   titleEl.appendChild(input);
@@ -1444,8 +1475,13 @@ function positionPopover() {
   el.style.top = `${top}px`;
 }
 
-async function openDrawer(target: { card: Card } | { column: string }) {
+// Opened from the keyboard (focus: true), the drawer takes focus, and Esc
+// gives it back to what opened it: the card, the archive row or the column's +.
+let drawerOpener: string | null = null;
+
+async function openDrawer(target: { card: Card } | { column: string }, opts: { focus?: boolean } = {}) {
   await flushDrawer();
+  drawerOpener = focusedBoardControl();
   const isEdit = "card" in target;
   drawer = {
     mode: isEdit ? "edit" : "create",
@@ -1477,8 +1513,8 @@ async function openDrawer(target: { card: Card } | { column: string }) {
   show($("#drawer"));
   autoGrow($<HTMLTextAreaElement>("#card-title"));
   autoGrow($<HTMLTextAreaElement>("#card-notes"));
-  if (!isEdit) $<HTMLTextAreaElement>("#card-title").focus();
   renderBoard(); // highlight the open card
+  if (!isEdit || opts.focus) $<HTMLTextAreaElement>("#card-title").focus();
 }
 
 // Parts of the drawer that depend on the mode and the card's column.
@@ -1698,6 +1734,9 @@ function renderPalette() {
     sw.type = "button";
     sw.className = "swatch" + (drawer.newTagColor === color ? " selected" : "");
     sw.style.background = color;
+    sw.title = COLOR_NAMES.get(color) ?? color;
+    sw.setAttribute("aria-label", sw.title);
+    sw.setAttribute("aria-pressed", String(drawer.newTagColor === color));
     sw.addEventListener("click", () => {
       drawer!.newTagColor = color;
       renderPalette();
@@ -1928,11 +1967,13 @@ async function deleteLogEntry(ev: CardEvent) {
   await loadLog(); // show the log as it is now, either way
 }
 
-async function closeDrawer() {
+async function closeDrawer(opts: { refocus?: boolean } = {}) {
   if (!drawer) return;
   await flushDrawer();
   drawer = null;
+  const hadFocus = $("#drawer").contains(document.activeElement);
   hide($("#drawer"));
+  if (opts.refocus && hadFocus && drawerOpener) document.querySelector<HTMLElement>(drawerOpener)?.focus();
   // Only the open card's highlight changes. No full redraw: it would drop
   // inline editing started by the same click (renaming the board).
   for (const el of document.querySelectorAll(".card.open, .archive-row.open")) el.classList.remove("open");
@@ -2086,6 +2127,19 @@ function wireDrawer() {
     $<HTMLInputElement>("#tag-search").focus();
   });
   $("#new-tag-create").addEventListener("click", () => void createTagFromDrawer());
+  // Esc in the tag picker closes the picker only, not the drawer.
+  $("#tag-picker").addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    hide($("#tag-picker"));
+    $("#tag-toggle").focus();
+  });
+  // Enter in the search toggles the tag when only one matches.
+  $<HTMLInputElement>("#tag-search").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return;
+    const chips = $("#tag-chips").querySelectorAll<HTMLButtonElement>("button");
+    if (chips.length === 1) chips[0].click();
+  });
   const logText = $<HTMLTextAreaElement>("#log-text");
   logText.addEventListener("input", () => autoGrow(logText));
   logText.addEventListener("keydown", (e) => {
@@ -2169,6 +2223,13 @@ function wire() {
   });
 
   const form = $("#new-board-form");
+  $<HTMLInputElement>("#new-board-name").addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    const input = e.target as HTMLInputElement;
+    input.value = "";
+    input.blur();
+  });
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2192,6 +2253,15 @@ function wire() {
 
   $("#split-cancel").addEventListener("click", closeSplit);
   $("#split-confirm").addEventListener("click", () => void confirmSplit());
+  // Enter splits; in the task list, where Enter starts a new task, Ctrl+Enter.
+  $("#split-modal").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return;
+    const t = e.target as HTMLElement;
+    if (t.tagName === "BUTTON" || t.tagName === "SELECT") return; // they act on Enter themselves
+    if (t.tagName === "TEXTAREA" && !e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    void confirmSplit();
+  });
 
   $("#archive-toggle").addEventListener("click", () => void toggleArchiveView());
   $("#toast-undo").addEventListener("click", async () => {
@@ -2302,7 +2372,7 @@ function wire() {
     else if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
     else if (splitCard) closeSplit();
     else if (popover) closePopover({ focusAnchor: true, cancel: true });
-    else if (drawer) void closeDrawer();
+    else if (drawer) void closeDrawer({ refocus: true });
   });
 }
 

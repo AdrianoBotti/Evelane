@@ -78,6 +78,9 @@
   --radius-pill: 999px;
   --border-thin: 1px;
   --border-medium: 0.125rem;
+  /* The one focus ring, on every control reached by keyboard. */
+  --focus-ring: var(--border-medium) solid var(--accent);
+  --focus-offset: var(--border-medium);
   --scrollbar-size: 0.625rem;
   --sidebar-width: 15rem;
   --drawer-width: min(30rem, 100vw);
@@ -323,6 +326,12 @@ body {
   opacity: 1;
 }
 
+/* Kept apart from :hover: a browser without :has() drops only this rule. */
+.board-item:has(:focus-visible) .board-delete,
+.board-item:has(:focus-visible) .board-rename {
+  opacity: 1;
+}
+
 .board-delete:hover {
   color: var(--fg-danger);
 }
@@ -396,10 +405,20 @@ body {
   font-size: var(--text-2xl);
   font-weight: 600;
   overflow-wrap: anywhere;
-  cursor: pointer;
 }
 
-#board-title:hover {
+/* The name is a button: it turns into an input to rename the board. */
+.board-title-button {
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.board-title-button:hover {
   color: var(--fg-accent);
 }
 
@@ -515,8 +534,11 @@ body {
 }
 
 .tag-chip:hover .tag-edit,
-.tag-edit:focus-visible,
 .tag-edit[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.tag-chip:has(:focus-visible) .tag-edit {
   opacity: 1;
 }
 
@@ -747,9 +769,12 @@ body {
 }
 
 .column:hover .column-delete,
-.column:hover .column-archive,
-.column-delete:focus-visible,
-.column-archive:focus-visible {
+.column:hover .column-archive {
+  opacity: 1;
+}
+
+.column-header:has(:focus-visible) .column-delete,
+.column-header:has(:focus-visible) .column-archive {
   opacity: 1;
 }
 
@@ -808,8 +833,13 @@ body {
 
 .card:hover .card-delete,
 .card:hover .card-archive,
-.card-delete:focus-visible,
-.card-archive:focus-visible {
+.card:focus-visible .card-delete,
+.card:focus-visible .card-archive {
+  opacity: 1;
+}
+
+.card:has(:focus-visible) .card-delete,
+.card:has(:focus-visible) .card-archive {
   opacity: 1;
 }
 
@@ -969,10 +999,6 @@ select {
   padding: var(--space-8) var(--space-10);
 }
 
-select:focus {
-  outline: none;
-  border-color: var(--accent);
-}
 
 .checkbox-label {
   display: flex;
@@ -1119,10 +1145,10 @@ textarea {
   padding: var(--space-8) var(--space-10);
 }
 
-input:focus,
-textarea:focus {
-  outline: none;
-  border-color: var(--accent);
+/* One focus ring for every control: buttons, fields, cards, rows. */
+:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 /* Browser autofill paints a light background/foreground that can't be
