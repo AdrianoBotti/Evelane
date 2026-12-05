@@ -68,6 +68,7 @@ Each fact lives where it cannot go missing: where a card stands, decisions inclu
 - Every decision the user makes about a card, in any words, lands on the board in the same turn, sent with the `X-Evelane-On-Behalf: user` header (see the skill) so the log shows it was theirs: agreed → **To Do**; "work on #N" → **In Progress**; approved → **Done**; rejected or dropped → archived, with a log note on why. Never make one of these moves on your own judgment, and don't ask again once the user has decided.
 - Starting a task: move its card to **In Progress** and leave it there until the user approves.
 - Feedback rounds reuse the existing card. Genuinely new tasks get a new card.
+- After a split, the epic card's own task is the plan: it waits in **In Progress** for the user's approval like any task, and the epic's tag carries the membership from then on.
 - No gate cards and no "awaiting approval" text in notes: a card in **In Progress** is already waiting for the user.
 - Update the board before reporting work as done, and end the report with one line listing the cards waiting in **In Progress** (`#number title`, the card's per-board number), so the user can approve several at once.
 
