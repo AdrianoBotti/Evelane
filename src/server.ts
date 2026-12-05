@@ -24,6 +24,8 @@ interface ColumnRow {
 interface CardRow {
   id: number;
   board_id: number;
+  // The card's number on its board (#1, #2...), shown to people. Never reused.
+  number: number;
   column_id: string;
   position: number;
   title: string;
@@ -185,6 +187,14 @@ function validateTagIds(db: Database, boardId: number, value: unknown): number[]
   return unique;
 }
 
+// Takes the board's next card number. Call inside the transaction that inserts the card.
+function takeCardNumber(db: Database, boardId: number): number {
+  const { n } = db
+    .query("UPDATE boards SET next_card_number = next_card_number + 1 WHERE id = ? RETURNING next_card_number - 1 AS n")
+    .get(boardId) as { n: number };
+  return n;
+}
+
 export function createDb(path: string): Database {
   const db = new Database(path, { create: true });
   db.exec("PRAGMA journal_mode = WAL;");
@@ -193,7 +203,9 @@ export function createDb(path: string): Database {
     CREATE TABLE IF NOT EXISTS boards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      -- Number for the board's next card; only grows, so numbers are never reused.
+      next_card_number INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS tags (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -213,6 +225,7 @@ export function createDb(path: string): Database {
     CREATE TABLE IF NOT EXISTS cards (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
       column_id TEXT NOT NULL,
       position REAL NOT NULL DEFAULT 0,
       title TEXT NOT NULL,
@@ -256,6 +269,23 @@ export function createDb(path: string): Database {
     );
     db.exec("ALTER TABLE cards DROP COLUMN tag_id");
   }
+  // Per-board card numbers: existing cards are numbered in creation order.
+  const boardCols = db.query("PRAGMA table_info(boards)").all() as { name: string }[];
+  if (!boardCols.some((c) => c.name === "next_card_number")) {
+    db.exec("ALTER TABLE boards ADD COLUMN next_card_number INTEGER NOT NULL DEFAULT 1");
+  }
+  if (!cardCols.some((c) => c.name === "number")) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE cards ADD COLUMN number INTEGER NOT NULL DEFAULT 0");
+      db.exec(
+        "UPDATE cards SET number = (SELECT COUNT(*) FROM cards c2 WHERE c2.board_id = cards.board_id AND c2.id <= cards.id)",
+      );
+      db.exec(
+        "UPDATE boards SET next_card_number = 1 + (SELECT COUNT(*) FROM cards WHERE cards.board_id = boards.id)",
+      );
+    })();
+  }
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_board_number ON cards(board_id, number)");
   const eventCols = db.query("PRAGMA table_info(card_events)").all() as { name: string }[];
   if (!eventCols.some((c) => c.name === "edited_at")) {
     db.exec("ALTER TABLE card_events ADD COLUMN edited_at TEXT");
@@ -306,9 +336,11 @@ export function seed(db: Database) {
   );
   DEFAULT_COLUMNS.forEach((col, i) => insertColumn.run(col.id, boardId, col.title, i, col.color));
   const insert = db.query(
-    "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO cards (board_id, number, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?, ?)",
   );
-  examples.forEach((e) => insert.run(boardId, e.column, 0, e.title, e.notes));
+  db.transaction(() => {
+    examples.forEach((e) => insert.run(boardId, takeCardNumber(db, boardId), e.column, 0, e.title, e.notes));
+  })();
 }
 
 export function createApp(
@@ -508,7 +540,7 @@ export function createApp(
     if (!board) return c.text("Board not found", 404);
     const cards = db
       .query(
-        "SELECT id, board_id, column_id, position, title, notes FROM cards WHERE board_id = ?",
+        "SELECT id, board_id, number, column_id, position, title, notes FROM cards WHERE board_id = ?",
       )
       .all(id) as CardRow[];
     const links = db
@@ -638,22 +670,24 @@ export function createApp(
     const { max } = db
       .query("SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ?")
       .get(boardId, column) as { max: number };
-    const id = db.transaction(() => {
+    const { id, number } = db.transaction(() => {
+      const number = takeCardNumber(db, boardId);
       const info = db
         .query(
-          "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO cards (board_id, number, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?, ?)",
         )
-        .run(boardId, column, max + 1, title.trim(), notes);
+        .run(boardId, number, column, max + 1, title.trim(), notes);
       const id = Number(info.lastInsertRowid);
       const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
       for (const t of tagIds) insertLink.run(id, t);
       addEvent(db, id, "created", `Created in ${columnTitle(db, boardId, column)}`, actor);
-      return id;
+      return { id, number };
     })();
     return c.json(
       {
         id,
         board_id: boardId,
+        number,
         column_id: column,
         position: max + 1,
         title: title.trim(),
@@ -808,15 +842,16 @@ export function createApp(
         )
         .get(epic.board_id, column) as { max: number };
       const insert = db.query(
-        "INSERT INTO cards (board_id, column_id, position, title, notes) VALUES (?, ?, ?, ?, '')",
+        "INSERT INTO cards (board_id, number, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?, '')",
       );
       const insertLink = db.query("INSERT INTO card_tags (card_id, tag_id) VALUES (?, ?)");
       const created = titles.map((t, i) => {
-        const info = insert.run(epic.board_id, column, max + i + 1, t);
+        const number = takeCardNumber(db, epic.board_id);
+        const info = insert.run(epic.board_id, number, column, max + i + 1, t);
         const cid = Number(info.lastInsertRowid);
         for (const tagId of tagIds) insertLink.run(cid, tagId);
-        addEvent(db, cid, "split", `Created by split from #${epic.id} (${epic.title})`, actor);
-        return { id: cid, title: t };
+        addEvent(db, cid, "split", `Created by split from #${epic.number} (${epic.title})`, actor);
+        return { id: cid, number, title: t };
       });
 
       if (delete_epic) db.query("DELETE FROM cards WHERE id = ?").run(id);

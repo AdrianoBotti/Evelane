@@ -5,6 +5,7 @@ interface Board {
 interface Card {
   id: number;
   board_id: number;
+  number: number; // per board, what people see as #n
   column_id: string;
   position: number;
   title: string;
@@ -84,6 +85,7 @@ const COLUMN_PALETTE = [
 interface DrawerState {
   mode: "edit" | "create";
   cardId: number | null;
+  cardNumber: number | null; // per-board number shown as #n
   column: string;
   tagIds: number[];
   newTagColor: string;
@@ -428,7 +430,7 @@ function renderCard(card: Card): string {
       <div class="card-title">${esc(card.title)}</div>
       ${chips}
       ${notes}
-      <div class="card-id">#${card.id}</div>
+      <div class="card-id">#${card.number}</div>
     </div>
   `;
 }
@@ -837,6 +839,7 @@ async function openDrawer(target: { card: Card } | { column: string }) {
   drawer = {
     mode: isEdit ? "edit" : "create",
     cardId: isEdit ? target.card.id : null,
+    cardNumber: isEdit ? target.card.number : null,
     column: isEdit ? target.card.column_id : target.column,
     tagIds: isEdit ? [...target.card.tag_ids] : [],
     newTagColor: TAG_PALETTE[0],
@@ -874,7 +877,7 @@ function renderDrawerChrome() {
   colEl.textContent = col ? col.title : "";
   colEl.style.setProperty("--col-color", safeColor(col?.color ?? ""));
   const isEdit = drawer.mode === "edit";
-  $("#drawer-card-id").textContent = isEdit ? `#${drawer.cardId}` : "";
+  $("#drawer-card-id").textContent = isEdit ? `#${drawer.cardNumber}` : "";
   $("#drawer-create-hint").style.display = isEdit ? "none" : "";
   $("#drawer-split").style.display = isEdit ? "" : "none";
   $("#drawer-delete").style.display = isEdit ? "" : "none";
@@ -996,6 +999,7 @@ async function createFromDrawer(title: string) {
   if (drawer !== state) return;
   drawer.mode = "edit";
   drawer.cardId = card.id;
+  drawer.cardNumber = card.number;
   drawer.column = card.column_id;
   drawer.savedTitle = card.title;
   drawer.savedNotes = card.notes;

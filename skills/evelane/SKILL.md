@@ -31,7 +31,7 @@ Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`
 Boards
 - `GET /api/boards` — list boards `[{id, name}]`; optional `?name=` filter (see above)
 - `POST /api/boards` — create `{name}` → `{id, name}`; the board gets the starter columns
-- `GET /api/boards/:id` — `{board, columns, cards, tags, filters}`; cards are ordered by column, then position, and each has `tag_ids`; `filters` is the board's saved tag filter `{with, without}` (tag ids)
+- `GET /api/boards/:id` — `{board, columns, cards, tags, filters}`; cards are ordered by column, then position, and each has `number` and `tag_ids`; `filters` is the board's saved tag filter `{with, without}` (tag ids)
 - `PUT /api/boards/:id/filters` — replace the saved tag filter `{with?: number[], without?: number[]}`; the UI shows cards having any `with` tag and hides cards having a `without` tag. It is a view setting: the API always returns every card
 - `PATCH /api/boards/:id` — rename `{name}`
 - `DELETE /api/boards/:id` — delete the board with its columns, cards and tags
@@ -42,10 +42,13 @@ Columns
 - `DELETE /api/boards/:id/columns/:colId` — only when the column is empty and is not the board's last column (409 otherwise)
 
 Cards
-- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}`; without a valid `column_id` the card goes to the board's first column; appended at the end
+
+Each card has two identifiers. `id` is global and is what every `/api/cards/:id` route takes. `number` is the card's number on its own board (1, 2, 3...; never reused after a delete): the UI shows it as `#number`, and that is what the user means by "#12". Map a number to an `id` with the board's `cards` list; never send a number where an `id` is expected.
+
+- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without a valid `column_id` the card goes to the board's first column; appended at the end
 - `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?}`; `position` is the 0-based index among the other cards of the target column (clamped); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list
 - `DELETE /api/cards/:id`
-- `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
+- `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks: [{id, number, title}]}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
 
 Card log (oldest first; not included in the board response)
 - `GET /api/cards/:id/events` — the card's manual entries; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of}`; `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags` or `split`; `created_at` and `edited_at` are UTC ISO 8601; `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf (see below), else null
@@ -79,7 +82,7 @@ A convention that works well for agent-driven development. The project's instruc
 3. A feedback round reuses the existing card instead of creating a new one.
 4. A genuinely new task gets a new card, tagged however fits (area, phase).
 5. Large tasks: create an epic card, then split it into tasks.
-6. Update the board before reporting work as done, and end the report with one line listing the cards waiting for approval (`#id title`), so the user can approve several at once.
+6. Update the board before reporting work as done, and end the report with one line listing the cards waiting for approval (`#number title`), so the user can approve several at once.
 
 ## Examples
 

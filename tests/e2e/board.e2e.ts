@@ -362,13 +362,14 @@ test.describe("card drawer", () => {
     await expect(status).not.toHaveClass(/\berror\b/);
   });
 
-  test("the card number is shown on the card and in the drawer", async ({ page, request }) => {
+  test("the card's per-board number is shown on the card and in the drawer", async ({ page, request }) => {
+    // Another board's cards must not affect this board's numbering.
+    await setup(request, [{ title: "Other", column: "todo" }]);
     const f = await setup(request, [{ title: "A", column: "todo" }]);
     await open(page, f.boardId);
-    const id = f.cards.A;
-    await expect(card(page, "todo", "A").locator(".card-id")).toHaveText(`#${id}`);
+    await expect(card(page, "todo", "A").locator(".card-id")).toHaveText("#1");
     await card(page, "todo", "A").click();
-    await expect(page.locator("#drawer-card-id")).toHaveText(`#${id}`);
+    await expect(page.locator("#drawer-card-id")).toHaveText("#1");
 
     // A new card has no number until it is created.
     await page.click('[data-add="todo"]');
@@ -376,11 +377,8 @@ test.describe("card drawer", () => {
     await page.fill("#card-title", "N");
     await page.locator("#card-title").press("Enter");
     await expect(page.locator("#drawer-status")).toHaveText("Saved ✓");
-    const created = (await (await request.get(`/api/boards/${f.boardId}`)).json()).cards.find(
-      (c: { title: string }) => c.title === "N",
-    );
-    await expect(page.locator("#drawer-card-id")).toHaveText(`#${created.id}`);
-    await expect(card(page, "todo", "N").locator(".card-id")).toHaveText(`#${created.id}`);
+    await expect(page.locator("#drawer-card-id")).toHaveText("#2");
+    await expect(card(page, "todo", "N").locator(".card-id")).toHaveText("#2");
   });
 
   test("a new card shows Not created until Enter", async ({ page, request }) => {

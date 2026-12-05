@@ -14,6 +14,7 @@ interface Board {
 interface Card {
   id: number;
   board_id: number;
+  number: number;
   column_id: string;
   position: number;
   title: string;
@@ -1110,6 +1111,91 @@ describe("persistence", () => {
   });
 });
 
+// ---------- Card numbers ----------
+
+describe("card numbers", () => {
+  test("each board numbers its cards from 1, independent of other boards", async () => {
+    const { app } = fresh();
+    const a = await createBoard(app, "A");
+    const b = await createBoard(app, "B");
+    const a1 = await createCard(app, a.id, { title: "a1" });
+    const b1 = await createCard(app, b.id, { title: "b1" });
+    const a2 = await createCard(app, a.id, { title: "a2" });
+    expect([a1.number, a2.number, b1.number]).toEqual([1, 2, 1]);
+    const data = (await (await req(app, "GET", `/api/boards/${a.id}`)).json()) as BoardData;
+    expect(data.cards.map((c) => [c.title, c.number])).toEqual([["a1", 1], ["a2", 2]]);
+  });
+
+  test("numbers are never reused after a delete, and moves keep them", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await createCard(app, board.id, { title: "1" });
+    const second = await createCard(app, board.id, { title: "2" });
+    expect((await req(app, "DELETE", `/api/cards/${second.id}`)).status).toBe(200);
+    const third = await createCard(app, board.id, { title: "3" });
+    expect(third.number).toBe(3);
+    const moved = (await (
+      await req(app, "PATCH", `/api/cards/${third.id}`, { column_id: "done" })
+    ).json()) as Card;
+    expect(moved.number).toBe(3);
+  });
+
+  test("split numbers the new cards and logs the epic's number", async () => {
+    const { app } = fresh();
+    const other = await createBoard(app, "Other");
+    await createCard(app, other.id, { title: "noise" });
+    const board = await createBoard(app);
+    const epic = await createCard(app, board.id, { title: "Epic" });
+    const r = await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["x", "y"] });
+    const { tasks } = (await r.json()) as { tasks: { id: number; number: number }[] };
+    expect(tasks.map((t) => t.number)).toEqual([2, 3]);
+    const log = (await (await req(app, "GET", `/api/cards/${tasks[0].id}/events?all=1`)).json()) as {
+      kind: string;
+      text: string;
+    }[];
+    expect(log.find((e) => e.kind === "split")!.text).toBe("Created by split from #1 (Epic)");
+  });
+
+  test("numbers existing cards per board when upgrading an old database", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const legacy = new Database(file, { create: true });
+    legacy.exec(`
+      CREATE TABLE boards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        column_id TEXT NOT NULL,
+        position REAL NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO boards (name) VALUES ('One'), ('Two');
+      INSERT INTO cards (board_id, column_id, title) VALUES
+        (1, 'todo', 'one-a'), (2, 'todo', 'two-a'), (1, 'todo', 'gone'), (1, 'todo', 'one-b'), (2, 'todo', 'two-b');
+      DELETE FROM cards WHERE title = 'gone';
+    `);
+    legacy.close();
+
+    createDb(file).close();
+    const db = createDb(file); // reopening must not renumber
+    const app = createApp(db, { seed: false });
+    const one = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
+    const two = (await (await req(app, "GET", "/api/boards/2")).json()) as BoardData;
+    expect(one.cards.map((c) => [c.title, c.number])).toEqual([["one-a", 1], ["one-b", 2]]);
+    expect(two.cards.map((c) => [c.title, c.number])).toEqual([["two-a", 1], ["two-b", 2]]);
+    expect((await createCard(app, 1, { title: "new" })).number).toBe(3);
+    db.close();
+
+    unlinkSync(file);
+  });
+});
+
 // ---------- Board filters ----------
 
 describe("board filters", () => {
@@ -1406,7 +1492,7 @@ describe("card log", () => {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     )`);
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
-    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Card')");
+    old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Card')");
     old.exec("INSERT INTO card_events (card_id, kind, text, author) VALUES (1, 'note', 'old entry', 'Agent')");
     old.close();
 
@@ -1429,7 +1515,7 @@ describe("card log", () => {
     const old = createDb(file);
     old.exec("ALTER TABLE card_events DROP COLUMN edited_by");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
-    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Card')");
+    old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Card')");
     old.exec(
       "INSERT INTO card_events (card_id, kind, text, author, edited_at) VALUES (1, 'note', 'was edited', 'You', '2026-12-04T20:00:00Z')",
     );
@@ -1452,7 +1538,7 @@ describe("card log", () => {
     old.exec("DROP TABLE card_events");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
-    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Old card')");
+    old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Old card')");
     old.close();
 
     const db = createDb(file);
@@ -1556,7 +1642,7 @@ describe("card log", () => {
     old.exec("ALTER TABLE card_events DROP COLUMN on_behalf_of");
     old.exec("ALTER TABLE card_events DROP COLUMN edited_on_behalf_of");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
-    old.exec("INSERT INTO cards (board_id, column_id, position, title) VALUES (1, 'backlog', 0, 'Card')");
+    old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Card')");
     old.exec("INSERT INTO card_events (card_id, kind, text, author) VALUES (1, 'note', 'old', 'Agent')");
     old.close();
 
