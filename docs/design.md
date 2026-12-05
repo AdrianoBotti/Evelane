@@ -6,8 +6,9 @@ Temporary: a working aid for the UI/UX redesign epic, removed when the epic ends
 
 The tokens are at the top of `public/style.css`, in `:root`. Every other rule uses them, and the test enforces it:
 
-- **Colors** are roles, named by what they paint: `--bg-*` backgrounds, `--fg-*` text, `--fill-*` filled buttons with `--on-fill` text, `--line-*` borders. `--accent` and `--danger` are for rings, borders and tints. Each theme sets every color role. Every `--fg-*` must reach 4.5:1 on every `--bg-*`, and `--on-fill` on every `--fill-*`. A new role is checked as soon as it exists.
+- **Colors** are roles, named by what they paint: `--bg-*` backgrounds, `--fg-*` text, `--fill-*` filled buttons with `--on-fill` text, `--line-*` borders. `--accent` and `--danger` are for rings, borders and tints. Each theme sets every color role; the light theme is the `:root` block inside `@media (prefers-color-scheme: light)`, so the app follows the system setting. Every `--fg-*` must reach 4.5:1 on every `--bg-*`, and `--on-fill` on every `--fill-*`. A new role is checked as soon as it exists.
 - **Column and tag colors** are data: the defaults are in `src/palette.ts`, shared by server and client. Each palette color must reach 3:1 against the backgrounds, and the text on its tints (`--tint-bg-*`) 4.5:1, in both themes.
+- **Phone layout** starts below 720px (`@media (max-width: 720px)`): the sidebar slides over the board, toolbar actions take their own row, a column takes most of the width. The client uses the same breakpoint (`overlaySidebar` in `src/client/index.ts`); change both together.
 - **Sizes** are in rem. The root size scales from 16px at HD (1920×1080, the reference) to 2K (2560×1440), by the smaller side of the screen. Smaller screens keep 16px and reflow instead of shrinking. px is allowed only inside the tokens.
 - **Spacing** (`--space-N`, N = px at the reference), **type** (`--text-*`, `--font-*`), **radius** (`--radius-*`), **borders** (`--border-*`), **elevation** (`--elevation-*`) and **motion** (`--duration`, `--ease`) come from the tokens only.
 

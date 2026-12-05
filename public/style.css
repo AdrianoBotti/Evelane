@@ -13,30 +13,31 @@
   color-scheme: dark;
 
   /* Dark theme colors (the light theme overrides each one below) */
-  --bg-app: #16181d;
-  --bg-surface: #1e2128;
-  --bg-raised: #242833;
-  --bg-state-selected: color-mix(in srgb, var(--accent) 14%, var(--bg-raised));
-  --bg-state-excluded: color-mix(in srgb, var(--danger) 12%, var(--bg-raised));
-  --fg: #e6e8ee;
-  --fg-muted: #a3aab8;
-  --fg-accent: #7fa8f5;
-  --fg-danger: #f28585;
-  --fill-accent: #3d6fd6;
-  --fill-accent-hover: #345fb8;
+  --bg-app: #141417;
+  --bg-surface: #1b1b20;
+  --bg-column: #1b1b20;
+  --bg-card: #25252c;
+  --bg-raised: #25252c;
+  --bg-state-selected: color-mix(in srgb, var(--accent) 16%, var(--bg-raised));
+  --fg: #ececf1;
+  --fg-muted: #a3a3ae;
+  --fg-accent: #9eabff;
+  --fg-danger: #f48a8a;
+  --fill-accent: #4c5bd4;
+  --fill-accent-hover: #4150c2;
   --on-fill: #ffffff;
-  --line: #333845;
-  --line-hover: #3c5f9e;
-  --accent: #5b8def;
-  --danger: #e05c5c;
-  --overlay: rgba(0, 0, 0, 0.55);
-  --shadow: rgba(0, 0, 0, 0.4);
+  --line: #303038;
+  --line-subtle: #2a2a31;
+  --line-hover: #4d5594;
+  --accent: #7080f2;
+  --danger: #e25d5d;
+  --overlay: rgba(6, 6, 10, 0.6);
+  --shadow: rgba(0, 0, 0, 0.35);
 
   /* Palette tints: how much of a column's or tag's color tints a surface */
-  --tint-bg-card: 9%;
+  --tint-bg-card: 5%;
   --tint-bg-chip: 20%;
-  --tint-line-card: 35%;
-  --tint-line-chip: 55%;
+  --tint-line-card: 22%;
 
   /* Sizing: everything is in rem, and the root size scales with the screen,
      from 16px at HD (1920x1080, the reference) to 2K (2560x1440), by the
@@ -73,16 +74,19 @@
   --radius-sm: 0.25rem;
   --radius-md: 0.375rem;
   --radius: 0.5rem;
+  --radius-lg: 0.75rem;
   --radius-pill: 999px;
   --border-thin: 1px;
   --border-medium: 0.125rem;
-  --border-thick: 0.1875rem;
   --scrollbar-size: 0.625rem;
+  --sidebar-width: 15rem;
   --drawer-width: min(30rem, 100vw);
 
   /* Elevation */
+  --elevation-0: 0 1px 2px var(--shadow);
   --elevation-1: 0 0.375rem 1.5rem var(--shadow);
   --elevation-2: -0.75rem 0 2rem var(--shadow);
+  --elevation-2-start: 0.75rem 0 2rem var(--shadow);
   /* Hides the browser's autofill background behind the input's own. */
   --autofill-cover: 0 0 0 62.5rem var(--bg-raised) inset;
 
@@ -100,30 +104,32 @@
   }
 }
 
-/* Light theme colors. Checked but not shown yet: the redesign switches the
-   app to it when the system asks for light. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg-app: #f4f5f8;
-  --bg-surface: #ffffff;
-  --bg-raised: #eef0f4;
-  --bg-state-selected: color-mix(in srgb, var(--accent) 14%, var(--bg-raised));
-  --bg-state-excluded: color-mix(in srgb, var(--danger) 12%, var(--bg-raised));
-  --fg: #1d2129;
-  --fg-muted: #5a6170;
-  --fg-accent: #2a55ad;
-  --fg-danger: #a52a2a;
-  --fill-accent: #2f5fc4;
-  --fill-accent-hover: #264fa6;
-  --on-fill: #ffffff;
-  --line: #d6dae2;
-  --line-hover: #9db5e8;
-  --accent: #3f73dc;
-  --danger: #c94242;
-  --overlay: rgba(20, 24, 32, 0.4);
-  --shadow: rgba(20, 24, 32, 0.16);
+/* Light theme colors, when the system asks for light. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg-app: #f6f6f3;
+    --bg-surface: #ffffff;
+    --bg-column: #ebebe7;
+    --bg-card: #ffffff;
+    --bg-raised: #f1f1ee;
+    --bg-state-selected: color-mix(in srgb, var(--accent) 14%, var(--bg-surface));
+    --fg: #1c1c22;
+    --fg-muted: #54545f;
+    --fg-accent: #3a46c0;
+    --fg-danger: #b02a2a;
+    --fill-accent: #4450cf;
+    --fill-accent-hover: #3843b4;
+    --on-fill: #ffffff;
+    --line: #dcdcd6;
+    --line-subtle: #e6e6e1;
+    --line-hover: #a4abe6;
+    --accent: #5563e0;
+    --danger: #cc4444;
+    --overlay: rgba(20, 20, 28, 0.35);
+    --shadow: rgba(20, 20, 28, 0.1);
+  }
 }
-
 
 * {
   box-sizing: border-box;
@@ -187,27 +193,58 @@ body {
   padding: var(--space-16) var(--space-12);
   display: flex;
   flex-direction: column;
-  gap: var(--space-12);
-  width: 14.375rem;
+  gap: var(--space-16);
+  width: var(--sidebar-width);
   overflow: hidden;
-  white-space: nowrap;
-  transition: width var(--duration) var(--ease), padding var(--duration) var(--ease);
+  /* Visibility switches at the end of a collapse (and at the start of an
+     opening), so a collapsed sidebar's controls leave the tab order. */
+  transition: width var(--duration) var(--ease), padding var(--duration) var(--ease), visibility var(--duration);
+}
+
+/* Children keep their width while the sidebar collapses, so names don't reflow. */
+#sidebar > * {
+  width: calc(var(--sidebar-width) - 2 * var(--space-12));
+  max-width: 100%;
+  flex-shrink: 0;
 }
 
 #sidebar.collapsed {
+  visibility: hidden;
   width: 0;
   padding-left: 0;
   padding-right: 0;
   border-right: none;
 }
 
+/* On a phone the sidebar slides over the board instead of squeezing it. */
+@media (max-width: 720px) {
+  #app {
+    grid-template-columns: 1fr;
+  }
+
+  #sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 6; /* above the drawer (5), below modals (10) */
+    box-shadow: var(--elevation-2-start);
+  }
+
+  #sidebar.collapsed {
+    box-shadow: none;
+  }
+}
+
 #sidebar h1 {
   margin: 0;
+  padding: 0 var(--space-6);
   font-size: var(--text-xl);
-  letter-spacing: 0.0187rem;
+  font-weight: 600;
   display: flex;
   align-items: center;
   gap: var(--space-8);
+  white-space: nowrap;
 }
 
 #sidebar h1 .logo {
@@ -222,7 +259,7 @@ body {
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  flex: 1;
+  flex: 1 1 0;
 }
 
 .board-item {
@@ -232,8 +269,16 @@ body {
   margin-bottom: var(--space-2);
 }
 
-.board-item.active {
+.board-item:hover {
   background: var(--bg-raised);
+}
+
+.board-item.active {
+  background: var(--bg-state-selected);
+}
+
+.board-item.active .board-name {
+  font-weight: 600;
 }
 
 .board-name {
@@ -243,11 +288,10 @@ body {
   border: none;
   color: inherit;
   font: inherit;
-  padding: var(--space-8) var(--space-10);
+  padding: var(--space-6) var(--space-10);
   cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .board-delete {
@@ -327,30 +371,31 @@ body {
 }
 
 #board-toolbar {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  padding: var(--space-12) var(--space-20) 0;
+  gap: var(--space-8) var(--space-12);
+  padding: var(--space-14) var(--space-24) 0;
   flex-shrink: 0;
 }
 
 #sidebar-toggle {
-  justify-self: start;
   background: none;
-  border: var(--border-thin) solid var(--line);
-  border-radius: var(--radius-md);
+  border: var(--border-thin) solid transparent;
+  border-radius: var(--radius);
   color: var(--fg-muted);
-  padding: var(--space-6) var(--space-12);
+  padding: var(--space-4) var(--space-10);
   font-size: var(--text-lg);
 }
 
+/* The title and the actions stay on the left: the drawer covers the right. */
 #board-title {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
-  font-size: var(--text-xl);
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: var(--text-2xl);
+  font-weight: 600;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -360,13 +405,23 @@ body {
 
 #sidebar-toggle:hover {
   color: var(--fg);
-  border-color: var(--line-hover);
+  background: var(--bg-raised);
 }
 
 #board-content {
   flex: 1;
   overflow-y: auto;
   padding: var(--space-16) var(--space-24) var(--space-24);
+}
+
+@media (max-width: 720px) {
+  #board-toolbar {
+    padding: var(--space-10) var(--space-12) 0;
+  }
+
+  #board-content {
+    padding: var(--space-12);
+  }
 }
 
 .empty {
@@ -378,96 +433,76 @@ body {
 .tag-strip {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-6);
   margin-bottom: var(--space-16);
 }
 
+.tag-strip-label {
+  margin-right: var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+/* Tag chips everywhere (filter bar, drawer, tag picker) are the same family
+   as the tags on cards: a tint of the tag's color, no outline. The border is
+   kept transparent so a state ring doesn't shift the layout. */
 .tag-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  background: var(--bg-raised);
-  border: var(--border-thin) solid var(--line);
+  background: color-mix(in srgb, var(--chip-color, var(--line)) var(--tint-bg-chip), transparent);
+  border: var(--border-thin) solid transparent;
   border-radius: var(--radius-pill);
-  padding: var(--space-4) var(--space-10);
+  padding: var(--space-2) var(--space-10);
   font-size: var(--text-sm);
+  font-weight: 500;
   color: var(--fg);
+  overflow-wrap: anywhere;
   cursor: pointer;
+  transition: border-color var(--duration) var(--ease);
 }
 
 .tag-chip:hover {
   border-color: var(--line-hover);
 }
 
-.tag-chip.active {
-  border-color: var(--accent);
-}
-
+.tag-chip.active,
 .tag-chip.with {
   border-color: var(--accent);
-  background: var(--bg-state-selected);
 }
 
 .tag-chip.without {
   border-color: var(--danger);
-  background: var(--bg-state-excluded);
 }
 
 .tag-chip.without .tag-name {
   text-decoration: line-through;
-  color: var(--fg-muted);
-}
-
-.tag-delete {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  background: none;
-  border: none;
-  color: var(--fg-muted);
-  font-size: var(--text-md);
-  line-height: 1;
-  padding: 0 var(--space-2);
-  cursor: pointer;
-  border-radius: 50%;
-}
-
-.tag-delete:hover {
-  color: var(--fg-danger);
 }
 
 .tag-reset {
-  align-self: center;
   background: none;
   border: var(--border-thin) solid transparent;
   border-radius: var(--radius-pill);
-  color: var(--fg-muted);
+  color: var(--fg-accent);
   font-size: var(--text-sm);
-  padding: var(--space-4) var(--space-10);
+  padding: var(--space-2) var(--space-10);
 }
 
 .tag-reset:hover {
-  color: var(--fg);
   border-color: var(--line);
-}
-
-.tag-chip .dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--chip-color, var(--fg-muted));
-  flex-shrink: 0;
 }
 
 .tag-count {
   color: var(--fg-muted);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .columns {
   display: flex;
-  gap: var(--space-12);
+  gap: var(--space-14);
   align-items: flex-start;
   overflow-x: auto;
   padding-bottom: var(--space-4);
@@ -477,22 +512,38 @@ body {
   --col-color: var(--line);
   flex: 1 1 0;
   min-width: 15rem;
-  background: var(--bg-surface);
-  border: var(--border-thin) solid var(--line);
-  border-top: var(--border-thick) solid var(--col-color);
-  border-radius: var(--radius);
-  padding: var(--space-10);
+  background: var(--bg-column);
+  border: var(--border-thin) solid var(--line-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--space-12) var(--space-10) var(--space-10);
   min-height: 12.5rem;
 }
 
+/* On a phone a column takes most of the width; the columns area scrolls. */
+@media (max-width: 720px) {
+  .columns {
+    scroll-snap-type: x mandatory;
+  }
+
+  .column {
+    min-width: min(19rem, 85vw);
+    scroll-snap-align: start;
+  }
+}
+
+/* Ends the columns row; slim, since it is rarely needed after setup. */
 .add-column {
   flex: 0 0 auto;
   align-self: flex-start;
-  margin-left: auto;
-  white-space: nowrap;
+  width: var(--space-32);
+  height: var(--space-32);
+  padding: 0;
+  border-radius: var(--radius);
   background: none;
   border: var(--border-thin) dashed var(--line);
   color: var(--fg-muted);
+  font-size: var(--text-lg);
+  line-height: 1;
 }
 
 .add-column:hover {
@@ -504,6 +555,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 0 var(--space-2) 0 var(--space-4);
   margin-bottom: var(--space-10);
 }
 
@@ -523,15 +575,16 @@ body {
   gap: var(--space-8);
   margin: 0;
   font-size: var(--text-md);
-  text-transform: uppercase;
-  letter-spacing: 0.0375rem;
-  color: var(--fg-muted);
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
 }
 
 .column-header h3::before {
   content: "";
-  width: 0.5625rem;
-  height: 0.5625rem;
+  flex-shrink: 0;
+  width: 0.625rem;
+  height: 0.625rem;
   border-radius: 50%;
   background: var(--col-color);
 }
@@ -541,20 +594,19 @@ body {
 }
 
 .column-header h3[data-col-title]:hover {
-  color: var(--fg);
+  color: var(--fg-accent);
 }
 
 .column-header .rename-input {
   font-size: var(--text-sm);
-  text-transform: none;
-  letter-spacing: normal;
 }
 
 .count {
   background: color-mix(in srgb, var(--col-color) var(--tint-bg-chip), var(--bg-raised));
   border-radius: var(--radius-pill);
-  padding: var(--space-2) var(--space-8);
+  padding: 0 var(--space-8);
   font-size: var(--text-xs);
+  font-weight: 600;
   color: var(--fg);
 }
 
@@ -610,13 +662,14 @@ body {
 
 .card {
   position: relative;
-  background: color-mix(in srgb, var(--col-color, var(--line)) var(--tint-bg-card), var(--bg-raised));
-  border: var(--border-thin) solid color-mix(in srgb, var(--col-color, var(--line)) var(--tint-line-card), var(--line));
-  border-left: var(--border-thick) solid var(--col-color, var(--line));
+  background: color-mix(in srgb, var(--col-color, var(--line)) var(--tint-bg-card), var(--bg-card));
+  border: var(--border-thin) solid color-mix(in srgb, var(--col-color, var(--line)) var(--tint-line-card), var(--line-subtle));
   border-radius: var(--radius);
-  padding: var(--space-10) var(--space-12);
+  box-shadow: var(--elevation-0);
+  padding: var(--space-12) var(--space-12) var(--space-10);
   cursor: grab;
   user-select: none;
+  transition: border-color var(--duration) var(--ease);
 }
 
 .card:hover {
@@ -679,7 +732,8 @@ body {
 
 .card-title {
   font-weight: 600;
-  word-wrap: break-word;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   padding-right: var(--space-40);
 }
 
@@ -694,18 +748,19 @@ body {
 
 .card-tag {
   display: inline-block;
-  margin-top: var(--space-6);
+  margin-top: var(--space-8);
   margin-right: var(--space-4);
   font-size: var(--text-xs);
+  font-weight: 500;
   background: color-mix(in srgb, var(--chip-color) var(--tint-bg-chip), transparent);
-  border: var(--border-thin) solid color-mix(in srgb, var(--chip-color) var(--tint-line-chip), transparent);
   border-radius: var(--radius-pill);
   padding: var(--space-2) var(--space-8);
+  overflow-wrap: anywhere;
 }
 
 /* Long notes are cut at four lines on the board; the drawer shows them whole. */
 .card-notes {
-  margin: var(--space-6) 0 0;
+  margin: var(--space-8) 0 0;
   color: var(--fg-muted);
   font-size: var(--text-md);
   white-space: pre-wrap;
@@ -849,8 +904,9 @@ select:focus {
   position: relative;
   background: var(--bg-surface);
   border: var(--border-thin) solid var(--line);
-  border-radius: var(--radius);
-  padding: var(--space-20);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elevation-1);
+  padding: var(--space-24);
   width: 26.25rem;
   max-width: 92vw;
   display: flex;
@@ -910,7 +966,7 @@ input,
 textarea {
   background: var(--bg-raised);
   border: var(--border-thin) solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius);
   color: var(--fg);
   font: inherit;
   padding: var(--space-8) var(--space-10);
@@ -945,11 +1001,12 @@ textarea {
 button {
   background: var(--bg-raised);
   border: var(--border-thin) solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius);
   color: var(--fg);
   font: inherit;
   padding: var(--space-8) var(--space-14);
   cursor: pointer;
+  transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
 }
 
 button:hover {
@@ -1026,13 +1083,13 @@ button.danger {
   align-items: center;
   gap: var(--space-8);
   font-size: var(--text-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.0375rem;
+  font-weight: 600;
   color: var(--fg-muted);
 }
 
 .drawer-column::before {
   content: "";
+  flex-shrink: 0;
   width: 0.5625rem;
   height: 0.5625rem;
   border-radius: 50%;
@@ -1140,8 +1197,9 @@ button.danger {
   display: contents;
 }
 
+/* A card's own tags are not a selection: no ring. */
 .card-tags .tag-chip {
-  border-radius: var(--radius-pill);
+  border-color: transparent;
   cursor: default;
 }
 
@@ -1332,16 +1390,17 @@ button.danger {
 
 /* Archive */
 
-.toolbar-left {
-  justify-self: start;
+.toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-8);
+  margin-left: var(--space-12);
 }
 
 #archive-toggle {
   background: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius);
   color: var(--fg-muted);
   padding: var(--space-6) var(--space-12);
   font-size: var(--text-md);
@@ -1358,6 +1417,24 @@ button.danger {
 #board-search-box {
   position: relative;
   display: inline-flex;
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .toolbar-actions {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  #board-search-box {
+    flex: 1;
+  }
+
+  #board-search {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
 }
 
 #board-search-box.hidden {
@@ -1365,7 +1442,8 @@ button.danger {
 }
 
 #board-search {
-  width: 12.5rem;
+  width: 15rem;
+  max-width: 100%;
   font-size: var(--text-md);
   padding: var(--space-6) var(--space-32) var(--space-6) var(--space-10);
   background: transparent;
@@ -1397,15 +1475,31 @@ button.danger {
   background: var(--bg-raised);
 }
 
+/* A panel like a column. It always has the width left of the open drawer:
+   centered while the drawer is closed, it moves left when the drawer opens,
+   so the Restore buttons stay clear of it. On a medium screen that width
+   would be cramped: it keeps at least 40rem (the drawer then covers part). */
 .archive-view {
-  max-width: 60rem;
+  width: max(100% - var(--drawer-width), min(100%, 40rem));
   margin: 0 auto;
+  background: var(--bg-column);
+  border: var(--border-thin) solid var(--line-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--space-16) var(--space-20) var(--space-8);
 }
 
-/* The drawer overlays the right side: keep the list (and its Restore buttons) clear of it. */
 body:has(#drawer:not(.hidden)) .archive-view {
-  margin: 0;
-  max-width: min(60rem, 100% - var(--drawer-width));
+  margin-left: 0;
+}
+
+/* On a phone the drawer covers the whole screen: the panel takes the width. */
+@media (max-width: 720px) {
+  .archive-view,
+  body:has(#drawer:not(.hidden)) .archive-view {
+    width: auto;
+    margin-left: 0;
+    padding: var(--space-12) var(--space-12) var(--space-4);
+  }
 }
 
 .archive-header {
@@ -1493,6 +1587,8 @@ body:has(#drawer:not(.hidden)) .archive-view {
 
 .archive-table td.col-title {
   font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .archive-table .col-tags {
@@ -1575,7 +1671,7 @@ body:has(#drawer:not(.hidden)) .archive-view {
   gap: var(--space-14);
   background: var(--bg-surface);
   border: var(--border-thin) solid var(--line);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   padding: var(--space-10) var(--space-12) var(--space-10) var(--space-16);
   box-shadow: var(--elevation-1);
 }

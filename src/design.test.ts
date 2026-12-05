@@ -12,9 +12,9 @@ const root = join(import.meta.dir, "..");
 const css = await Bun.file(join(root, "public", "style.css")).text();
 const html = await Bun.file(join(root, "public", "index.html")).text();
 
-// The block that holds the light theme's colors. Until the redesign turns the
-// light theme on, nothing sets this attribute: the colors are checked, not shown.
-const LIGHT_SELECTOR = ':root[data-theme="light"]';
+// The light theme's colors: a :root block inside this media query, so the app
+// follows the system setting.
+const LIGHT_MEDIA = /^@media \(prefers-color-scheme:\s*light\)$/;
 
 // ---------- A small CSS reader ----------
 
@@ -71,7 +71,8 @@ const decls = parseCss(css);
 const at = (d: Decl) => `style.css:${d.line} (${d.selector} { ${d.prop}: ${d.value} })`;
 
 const isDarkTokens = (d: Decl) => d.selector === ":root" && d.atRules.length === 0;
-const isLightTokens = (d: Decl) => d.selector === LIGHT_SELECTOR && d.atRules.length === 0;
+const isLightTokens = (d: Decl) =>
+  d.selector === ":root" && d.atRules.length === 1 && LIGHT_MEDIA.test(d.atRules[0]!);
 const isReducedMotion = (d: Decl) =>
   d.selector === ":root" && d.atRules.some((a) => /prefers-reduced-motion:\s*reduce/.test(a));
 const isTokenBlock = (d: Decl) => isDarkTokens(d) || isLightTokens(d) || isReducedMotion(d);
@@ -380,7 +381,7 @@ describe.each(themes)("contrast, $name theme", (theme) => {
   });
 
   test("tinted surfaces use only the text colors checked on tints", () => {
-    const tinted = /\.(card|card-title|card-notes|card-id|card-tag|count)(?![\w-])/;
+    const tinted = /\.(card|card-title|card-notes|card-id|card-tag|count|tag-chip|tag-name|tag-count)(?![\w-])/;
     const bad = styles
       .filter((d) => d.prop === "color" && tinted.test(d.selector.split(",").pop()!.trim().split(" ").pop()!))
       .filter((d) => !/^(var\(--fg(-muted)?\)|inherit)$/.test(d.value))
@@ -411,7 +412,10 @@ describe.each(themes)("contrast, $name theme", (theme) => {
       for (const col of COLUMN_PALETTE) {
         const card = mix(parseColor(col, theme.tokens)!, base, cardT);
         for (const fg of ["--fg", "--fg-muted"]) check(fg, card, `card ${col} over ${bg}`);
-        check("--fg", mix(parseColor(col, theme.tokens)!, base, chipT), `count ${col} over ${bg}`);
+        // A count on a column, and a tag chip (name and muted count) on any background.
+        const chip = mix(parseColor(col, theme.tokens)!, base, chipT);
+        check("--fg", chip, `count or chip ${col} over ${bg}`);
+        check("--fg-muted", chip, `chip count ${col} over ${bg}`);
         for (const tag of COLUMN_PALETTE) {
           check("--fg", mix(parseColor(tag, theme.tokens)!, card, chipT), `chip ${tag} on card ${col} over ${bg}`);
         }

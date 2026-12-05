@@ -1362,7 +1362,7 @@ test.describe("design tokens", () => {
     // Sizes follow the root: a card's padding is in rem.
     await page.setViewportSize({ width: 2560, height: 1440 });
     const pad = await card(page, "todo", "A").evaluate((e) => parseFloat(getComputedStyle(e).paddingTop));
-    expect(pad).toBeCloseTo(10 * (21.333 / 16), 0);
+    expect(pad).toBeCloseTo(12 * (21.333 / 16), 0);
   });
 
   test("reduced motion turns animations off", async ({ page, request }) => {
@@ -1375,3 +1375,230 @@ test.describe("design tokens", () => {
     expect(await duration()).toBe("0ms");
   });
 });
+
+test.describe("redesign", () => {
+  const drawerEl = (page: Page) => page.locator("#drawer");
+  test("the theme follows the system setting", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const look = () =>
+      page.evaluate(() => {
+        const root = getComputedStyle(document.documentElement);
+        return { scheme: root.colorScheme, bg: getComputedStyle(document.body).backgroundColor };
+      });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await open(page, f.boardId);
+    const dark = await look();
+    expect(dark.scheme).toBe("dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    const light = await look();
+    expect(light.scheme).toBe("light");
+    expect(light.bg).not.toBe(dark.bg);
+  });
+
+  // Every element but the columns area (which scrolls) stays inside the
+  // viewport, and the page itself never scrolls sideways.
+  const overflowing = (page: Page) =>
+    page.evaluate(() => {
+      const width = document.documentElement.clientWidth;
+      const bad: string[] = [];
+      if (document.documentElement.scrollWidth > width) bad.push(`page ${document.documentElement.scrollWidth}`);
+      for (const el of document.querySelectorAll("body *")) {
+        if (el.closest(".columns, .collapsed, .hidden")) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (r.left < -0.5 || r.right > width + 0.5) {
+          bad.push(`${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${[...el.classList].join(".")} ${Math.round(r.left)}..${Math.round(r.right)}`);
+        }
+      }
+      return bad;
+    });
+
+  for (const size of [
+    { name: "HD", width: 1920, height: 1080 },
+    { name: "2K", width: 2560, height: 1440 },
+    { name: "phone", width: 390, height: 844 },
+  ]) {
+    test(`no horizontal overflow at ${size.name}`, async ({ page, request }) => {
+      const long = "A rather long name that someone typed without thinking about how wide it gets";
+      const f = await setup(request, [
+        { title: long, column: "backlog", tagged: true },
+        { title: "Archived one", column: "todo", tagged: true },
+      ]);
+      await request.patch(`/api/boards/${f.boardId}`, { data: { name: long } });
+      await request.patch(`/api/tags/${f.tagId}`, { data: { name: "an-unusually-long-tag-name-without-spaces" } });
+      await request.patch(`/api/cards/${f.cards["Archived one"]}`, { data: { archived: true } });
+      await page.setViewportSize({ width: size.width, height: size.height });
+      await open(page, f.boardId);
+      expect(await overflowing(page)).toEqual([]);
+
+      await page.click("#sidebar-toggle");
+      await expect(page.locator("#sidebar")).not.toHaveClass(/collapsed/);
+      await page.waitForTimeout(300); // the sidebar's width transition
+      expect(await overflowing(page)).toEqual([]);
+      // On a phone the sidebar covers the toggle: a tap outside closes it.
+      if (size.name === "phone") await page.mouse.click(size.width - 10, size.height - 10);
+      else await page.click("#sidebar-toggle");
+      await expect(page.locator("#sidebar")).toHaveClass(/collapsed/);
+
+      await card(page, "backlog", long).click();
+      await expect(drawerEl(page)).toBeVisible();
+      await page.waitForTimeout(300); // the drawer's slide-in
+      expect(await overflowing(page)).toEqual([]);
+      await page.click("#drawer-close");
+
+      await page.click("#archive-toggle");
+      await expect(page.locator(".archive-row")).toHaveCount(1);
+      expect(await overflowing(page)).toEqual([]);
+    });
+  }
+
+  test("on a phone the sidebar slides over the board and closes on a tap outside, Esc or a board choice", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const other = await (await request.post("/api/boards", { data: { name: `other ${Date.now()}` } })).json();
+    const sidebar = page.locator("#sidebar");
+    const savedOpen = () => page.evaluate(() => localStorage.getItem("evelane.sidebarOpen"));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    const boardLeft = async () => (await page.locator("#board").boundingBox())!.x;
+    const before = await boardLeft();
+    // Collapsed, its controls are out of the tab order.
+    await expect(page.locator("#new-board-name")).toBeHidden();
+    await page.click("#sidebar-toggle");
+    await expect(sidebar).not.toHaveClass(/collapsed/);
+    expect(await boardLeft()).toBe(before); // over the board, not beside it
+    expect(await savedOpen()).toBe("1");
+
+    // A tap on a card outside the sidebar only closes the sidebar.
+    const box = (await card(page, "todo", "A").boundingBox())!;
+    await page.mouse.click(box.x + box.width - 10, box.y + 10);
+    await expect(sidebar).toHaveClass(/collapsed/);
+    await expect(drawerEl(page)).toBeHidden();
+    expect(await savedOpen()).toBe("1"); // the overlay's own close is not saved
+    await card(page, "todo", "A").click(); // the next tap acts normally
+    await expect(drawerEl(page)).toBeVisible();
+    await page.click("#drawer-close");
+
+    await page.click("#sidebar-toggle");
+    await expect(sidebar).not.toHaveClass(/collapsed/);
+    await page.keyboard.press("Escape");
+    await expect(sidebar).toHaveClass(/collapsed/);
+
+    await page.click("#sidebar-toggle");
+    await page.locator(".board-name", { hasText: other.name }).click();
+    await expect(sidebar).toHaveClass(/collapsed/);
+    await expect(page.locator("#board-title")).toHaveText(other.name);
+  });
+
+  test("on a wide screen the sidebar sits beside the board and stays open", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId, { sidebarOpen: true });
+    const sidebar = await page.locator("#sidebar").boundingBox();
+    const board = await page.locator("#board").boundingBox();
+    expect(board!.x).toBeGreaterThanOrEqual(sidebar!.x + sidebar!.width - 1);
+    await page.mouse.click(board!.x + board!.width - 20, board!.y + board!.height - 20);
+    await expect(page.locator("#sidebar")).not.toHaveClass(/collapsed/);
+  });
+});
+
+test.describe("filter bar and add column", () => {
+  const chip = (page: Page, tagId: number) => page.locator(`.tag-chip[data-filter="${tagId}"]`);
+
+  test("Reset shows only while a filter or a search is on", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    await expect(page.locator(".tag-strip-label")).toHaveText("Filter");
+    await expect(page.locator(".tag-reset")).toHaveCount(0);
+    await chip(page, f.tagId).click();
+    await expect(page.locator(".tag-reset")).toBeVisible();
+    await page.click(".tag-reset");
+    await expect(page.locator(".tag-reset")).toHaveCount(0);
+    await page.fill("#board-search", "A");
+    await expect(page.locator(".tag-reset")).toBeVisible();
+  });
+
+  test("a board without tags shows no filter bar", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.delete(`/api/tags/${f.tagId}`);
+    await open(page, f.boardId);
+    await expect(page.locator(".tag-strip")).toHaveCount(0);
+  });
+
+  test("chips carry no delete button; a tag is deleted from its window", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    await expect(chip(page, f.tagId).locator("button")).toHaveCount(0);
+    await chip(page, f.tagId).click({ button: "right" });
+    await page.fill("#edit-tag-name", "renamed");
+    // Cancel keeps the window and its edits.
+    await page.click("#tag-modal-delete");
+    await page.locator("#dialog-actions button", { hasText: "Cancel" }).click();
+    await expect(page.locator("#tag-modal")).toBeVisible();
+    await expect(page.locator("#edit-tag-name")).toHaveValue("renamed");
+    await page.click("#tag-modal-delete");
+    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#tag-modal")).toBeHidden();
+    await expect(chip(page, f.tagId)).toHaveCount(0);
+    const d = await (await request.get(`/api/boards/${f.boardId}`)).json();
+    expect(d.tags).toEqual([]);
+    await expect(card(page, "todo", "A").locator(".card-tag")).toHaveCount(0);
+  });
+
+  test("the add-column button is a slim button that ends the columns row", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const add = page.locator(".columns > :last-child");
+    await expect(add).toHaveClass(/add-column/);
+    const b = await box(add);
+    const col = await box(page.locator(".column").first());
+    expect(b.width).toBeLessThan(col.width / 4);
+    await add.click();
+    await expect(page.locator("#column-modal")).toBeVisible();
+  });
+
+  test("a column dragged to the end lands before the add-column button", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const header = await box(page.locator('[data-col-drag="backlog"]'));
+    const last = await box(page.locator(".column").last());
+    await drag(page, { x: header.x + 30, y: header.y + header.height / 2 }, { x: last.x + last.width - 10, y: last.y + 20 });
+    await expect
+      .poll(() => columnTitles(request, f.boardId))
+      .toEqual(["To Do", "In Progress", "Done", "Backlog"]);
+    await expect(page.locator(".columns > :last-child")).toHaveClass(/add-column/);
+  });
+});
+
+test.describe("archive panel", () => {
+  test("the panel keeps the open-drawer width: centered when closed, left when the drawer opens", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Gone", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.Gone}`, { data: { archived: true } });
+    await page.emulateMedia({ reducedMotion: "reduce" }); // the drawer's slide-in: measure where it ends
+    for (const size of [
+      { width: 1920, height: 1080 },
+      { width: 2560, height: 1440 },
+    ]) {
+      await page.setViewportSize(size);
+      await open(page, f.boardId);
+      const gutter = (await box(page.locator(".columns"))).x;
+      await page.click("#archive-toggle");
+      const panel = page.locator(".archive-view");
+      await expect(page.locator(".archive-row")).toHaveCount(1);
+      const bg = await panel.evaluate((e) => getComputedStyle(e).backgroundColor);
+      expect(bg).not.toBe("rgba(0, 0, 0, 0)");
+      const closed = await box(panel);
+      // Centered in the board.
+      expect(closed.x - gutter).toBeCloseTo(size.width - gutter - (closed.x + closed.width), 0);
+
+      await page.locator(".archive-row").click();
+      await expect(page.locator("#drawer")).toBeVisible();
+      const opened = await box(panel);
+      const drawer = await box(page.locator("#drawer"));
+      expect(opened.width).toBeCloseTo(closed.width, 0);
+      expect(opened.x).toBeCloseTo(gutter, 0);
+      expect(opened.x + opened.width).toBeCloseTo(drawer.x - gutter, 0); // same gutter from the drawer
+      await page.click("#drawer-close");
+      await page.click("#archive-toggle");
+    }
+  });
+});
+

@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
     <title>Evelane</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/style.css" />
@@ -27,15 +28,15 @@
       </aside>
       <main id="board">
         <div id="board-toolbar">
-          <div class="toolbar-left">
-            <button id="sidebar-toggle" type="button" title="Toggle sidebar">☰</button>
-            <button id="archive-toggle" type="button" class="hidden" title="Archived cards">Archive</button>
+          <button id="sidebar-toggle" type="button" title="Toggle sidebar">☰</button>
+          <h2 id="board-title"></h2>
+          <div class="toolbar-actions">
             <span id="board-search-box" class="hidden">
               <input id="board-search" type="search" placeholder="Search cards and tags" aria-label="Search cards and tags" aria-keyshortcuts="/" autocomplete="off" spellcheck="false" />
               <kbd class="search-key" title="Press / to search" aria-hidden="true">/</kbd>
             </span>
+            <button id="archive-toggle" type="button" class="hidden" title="Archived cards">Archive</button>
           </div>
-          <h2 id="board-title"></h2>
         </div>
         <div id="board-content"></div>
       </main>
@@ -125,6 +126,7 @@
         <div id="edit-tag-palette"></div>
         <div class="modal-actions">
           <button id="tag-modal-archive" type="button" class="danger"></button>
+          <button id="tag-modal-delete" type="button" class="danger">Delete</button>
           <span class="spacer"></span>
           <button id="tag-modal-cancel">Cancel</button>
           <button id="tag-modal-save" class="primary">Save</button>

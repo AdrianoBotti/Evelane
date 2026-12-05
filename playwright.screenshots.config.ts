@@ -21,9 +21,8 @@ const sizes = [
   },
 ];
 
-// The system color scheme each size is captured in. Add "light" when the app
-// has a light theme.
-const themes: ("dark" | "light")[] = ["dark"];
+// The system color scheme each size is captured in: the app follows it.
+const themes: ("dark" | "light")[] = ["dark", "light"];
 
 export default defineConfig({
   testDir: "./tests/screenshots",

@@ -188,7 +188,10 @@ function renderSidebar() {
     name.className = "board-name";
     name.textContent = b.name;
     name.title = b.name;
-    name.addEventListener("click", () => void loadBoard(b.id));
+    name.addEventListener("click", () => {
+      closeOverlaySidebar();
+      void loadBoard(b.id);
+    });
     const rename = document.createElement("button");
     rename.className = "board-rename";
     rename.textContent = "✎";
@@ -257,14 +260,20 @@ function renderBoard() {
   );
   // Redraws also come from changes made elsewhere: keep the horizontal scroll.
   const scrollLeft = main.querySelector(".columns")?.scrollLeft ?? 0;
-  main.innerHTML = `
-    <div class="tag-strip">
-      <button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>
+  const filtering = filterWith.size > 0 || filterWithout.size > 0 || terms.length > 0;
+  const strip =
+    shownTags.length > 0 || filtering
+      ? `<div class="tag-strip">
+      <span class="tag-strip-label">Filter</span>
       ${shownTags.map(tagChip).join("")}
-      <button class="add-column" data-add-column title="Add column">+ Column</button>
-    </div>
+      ${filtering ? `<button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>` : ""}
+    </div>`
+      : "";
+  main.innerHTML = `
+    ${strip}
     <div class="columns">
       ${current.columns.map((col) => renderColumn(col, visible)).join("")}
+      <button class="add-column" data-add-column title="Add column" aria-label="Add column">+</button>
     </div>
   `;
   main.querySelector(".columns")!.scrollLeft = scrollLeft;
@@ -286,13 +295,6 @@ function renderBoard() {
       e.preventDefault();
       const tag = current?.tags.find((t) => t.id === Number(b.dataset.filter!));
       if (tag) openEditTag(tag);
-    });
-  }
-
-  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-tag-delete]")) {
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void deleteTag(Number(b.dataset.tagDelete!));
     });
   }
 
@@ -438,8 +440,7 @@ function applyFilters(board: BoardData) {
 function tagChip(tag: Tag): string {
   const cls = filterWith.has(tag.id) ? " with" : filterWithout.has(tag.id) ? " without" : "";
   return `<span class="tag-chip${cls}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}" tabindex="0" role="button">
-    <span class="dot"></span><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span>
-    <button class="tag-delete" data-tag-delete="${tag.id}" title="Delete tag">×</button>
+<span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span>
   </span>`;
 }
 
@@ -1037,8 +1038,10 @@ function wireColumnDrag() {
     });
     if (anchor) {
       if (draggingColEl.nextElementSibling !== anchor) container.insertBefore(draggingColEl, anchor);
-    } else if (container.lastElementChild !== draggingColEl) {
-      container.appendChild(draggingColEl);
+    } else {
+      // Last column: before the add-column button, which always ends the row.
+      const end = container.querySelector(":scope > .add-column");
+      if (draggingColEl.nextElementSibling !== end) container.insertBefore(draggingColEl, end);
     }
   });
 
@@ -1179,14 +1182,16 @@ async function deleteCard(card: Card) {
   await loadBoard(card.board_id);
 }
 
-async function deleteTag(id: number) {
+// Asks first; true once the tag is deleted.
+async function deleteTag(id: number): Promise<boolean> {
   const tag = current?.tags.find((t) => t.id === id);
-  if (!tag || !current) return;
-  if (!(await confirmDialog(`Delete tag "${tag.name}"? It will be removed from all cards.`))) return;
+  if (!tag || !current) return false;
+  if (!(await confirmDialog(`Delete tag "${tag.name}"? It will be removed from all cards.`))) return false;
   await api(`/api/tags/${id}`, { method: "DELETE" });
   filterWith.delete(id);
   filterWithout.delete(id);
   await loadBoard(current.board.id);
+  return true;
 }
 
 function openEditTag(tag: Tag) {
@@ -1451,7 +1456,7 @@ function renderCardTags() {
     const chip = document.createElement("span");
     chip.className = "tag-chip active";
     chip.style.setProperty("--chip-color", safeColor(tag.color));
-    chip.innerHTML = `<span class="dot"></span><span class="tag-name">${esc(tag.name)}</span>`;
+    chip.innerHTML = `<span class="tag-name">${esc(tag.name)}</span>`;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "tag-remove";
@@ -1478,7 +1483,7 @@ function renderTagChips() {
     const selected = drawer.tagIds.includes(tag.id);
     chip.className = "tag-chip" + (selected ? " active" : "");
     chip.style.setProperty("--chip-color", safeColor(tag.color));
-    chip.innerHTML = `<span class="dot"></span>${esc(tag.name)}`;
+    chip.innerHTML = esc(tag.name);
     chip.title = selected ? "Remove from card" : "Add to card";
     chip.addEventListener("click", () => void toggleCardTag(tag.id));
     box.appendChild(chip);
@@ -1928,11 +1933,49 @@ function wireDrawer() {
   });
 }
 
+// On a phone the sidebar slides over the board (style.css, same breakpoint):
+// choosing a board, tapping outside it or Esc closes it. That close is not
+// saved: the saved preference is the one set with the toggle.
+const overlaySidebar = () => matchMedia("(max-width: 720px)").matches;
+
+function setSidebarOpen(open: boolean) {
+  $("#sidebar").classList.toggle("collapsed", !open);
+  setPref(PREF_SIDEBAR_OPEN, open ? "1" : "0");
+}
+
+function overlaySidebarOpen() {
+  return overlaySidebar() && !$("#sidebar").classList.contains("collapsed");
+}
+
+function closeOverlaySidebar() {
+  if (overlaySidebarOpen()) $("#sidebar").classList.add("collapsed");
+}
+
+// The tap that closes the overlay only closes it: its click doesn't reach
+// what was under it.
+function swallowNextClick() {
+  const swallow = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  document.addEventListener("click", swallow, { capture: true, once: true });
+  setTimeout(() => document.removeEventListener("click", swallow, true), 600);
+}
+
 function wire() {
   $("#sidebar-toggle").addEventListener("click", () => {
-    const collapsed = $("#sidebar").classList.toggle("collapsed");
-    setPref(PREF_SIDEBAR_OPEN, collapsed ? "0" : "1");
+    setSidebarOpen($("#sidebar").classList.contains("collapsed"));
   });
+
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!overlaySidebarOpen() || (e.target as Element).closest("#sidebar, #sidebar-toggle")) return;
+      closeOverlaySidebar();
+      swallowNextClick();
+    },
+    true,
+  );
 
   $("#board-title").addEventListener("click", () => {
     if (current) editBoardTitle(current.board);
@@ -1965,6 +2008,12 @@ function wire() {
 
   $("#archive-toggle").addEventListener("click", () => void toggleArchiveView());
   $("#tag-modal-archive").addEventListener("click", () => void archiveByTag());
+  // The window stays until the delete is confirmed: Cancel keeps its edits.
+  $("#tag-modal-delete").addEventListener("click", async () => {
+    const id = editTag?.id;
+    if (id === undefined) return;
+    if ((await deleteTag(id)) && editTag?.id === id) closeEditTag();
+  });
   $("#column-modal-archive").addEventListener("click", () => void archiveColumnCards());
   $("#toast-undo").addEventListener("click", async () => {
     const undo = toastUndo;
@@ -2055,7 +2104,8 @@ function wire() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
+    if (overlaySidebarOpen()) closeOverlaySidebar();
+    else if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
     else if (splitCard) closeSplit();
     else if (editTag) closeEditTag();
     else if (editColumn || creatingColumn) closeColumnModal();
