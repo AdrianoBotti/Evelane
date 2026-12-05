@@ -731,3 +731,177 @@ test.describe("card log", () => {
     await expect(entries(page).locator(".log-text")).toHaveText(["on B"]);
   });
 });
+
+test.describe("archive", () => {
+  const toolbarButton = (page: Page) => page.locator("#archive-toggle");
+  const rows = (page: Page) => page.locator(".archive-row");
+  const confirmButton = (page: Page, label: string) => page.locator("#dialog-actions button", { hasText: label });
+  const archivedTitles = async (request: APIRequestContext, boardId: number) =>
+    ((await (await request.get(`/api/boards/${boardId}/archived`)).json()) as { title: string }[])
+      .map((c) => c.title)
+      .sort()
+      .join("");
+
+  test("archive from the drawer, then Undo", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "done" },
+      { title: "B", column: "done" },
+    ]);
+    await open(page, f.boardId);
+    await expect(toolbarButton(page)).toHaveText("Archive (0)");
+    await card(page, "done", "A").click();
+    await page.click("#drawer-archive");
+    await expect(page.locator("#drawer")).toBeHidden();
+    await expect(card(page, "done", "A")).toHaveCount(0);
+    await expect(toolbarButton(page)).toHaveText("Archive (1)");
+    await expect(page.locator("#toast-message")).toHaveText("Card #1 archived");
+    await page.click("#toast-undo");
+    await expect(card(page, "done", "A")).toBeVisible();
+    await expect(page.locator("#toast")).toBeHidden();
+    await expect(toolbarButton(page)).toHaveText("Archive (0)");
+  });
+
+  test("the card's archive button asks first, then archives with Undo", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "done" },
+      { title: "B", column: "done" },
+    ]);
+    await open(page, f.boardId);
+    const a = card(page, "done", "A");
+    await a.hover();
+    await a.locator(".card-archive").click();
+    await expect(page.locator("#dialog-message")).toContainText('Archive card #1 "A"?');
+    await confirmButton(page, "Cancel").click();
+    await expect(a).toBeVisible();
+    await expect(page.locator("#drawer")).toBeHidden(); // the click didn't open the card
+
+    await a.hover();
+    await a.locator(".card-archive").click();
+    await confirmButton(page, "Archive").click();
+    await expect(a).toHaveCount(0);
+    await expect(card(page, "done", "B")).toBeVisible();
+    await expect(page.locator("#toast-message")).toHaveText("Card #1 archived");
+    expect(await archivedTitles(request, f.boardId)).toBe("A");
+    await page.click("#toast-undo");
+    await expect(a).toBeVisible();
+  });
+
+  test("the archive table lists archived cards, sorts by header, and restores", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "Old", column: "done", tagged: true },
+      { title: "Idea", column: "backlog" },
+      { title: "Live", column: "todo" },
+    ]);
+    for (const t of ["Old", "Idea"]) await request.patch(`/api/cards/${f.cards[t]}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    await toolbarButton(page).click();
+    await expect(toolbarButton(page)).toHaveText("← Back to board");
+    await expect(page.locator(".column")).toHaveCount(0);
+    const titles = rows(page).locator(".col-title");
+    const sortBy = (label: string) => page.locator(".sort-header", { hasText: label }).click();
+    await expect(page.locator(".archive-table th")).toHaveText(["#", "Title", "Tags", "Column", "Archived▼", ""]);
+    await expect(titles).toHaveText(["Idea", "Old"]); // most recently archived first
+    await expect(rows(page).filter({ hasText: "Old" }).locator(".col-column")).toHaveText("Done");
+    await expect(rows(page).filter({ hasText: "Old" }).locator(".card-tag")).toHaveText("x");
+
+    await sortBy("Title");
+    await expect(titles).toHaveText(["Idea", "Old"]);
+    await sortBy("Title");
+    await expect(titles).toHaveText(["Old", "Idea"]);
+    await expect(page.locator('th[aria-sort="descending"]')).toHaveText("Title▼");
+    await sortBy("Column"); // board order: Backlog before Done
+    await expect(titles).toHaveText(["Idea", "Old"]);
+    await sortBy("#");
+    await expect(rows(page).locator(".col-number")).toHaveText(["#1", "#2"]);
+    await sortBy("Archived");
+    await expect(titles).toHaveText(["Idea", "Old"]);
+    await sortBy("Archived");
+    await expect(titles).toHaveText(["Old", "Idea"]);
+
+    // An archived card opens in the drawer with Restore, and no Split.
+    await rows(page).filter({ hasText: "Old" }).click();
+    await expect(page.locator("#drawer-column")).toHaveText("Done · Archived");
+    await expect(page.locator("#drawer-archive")).toHaveText("Restore");
+    await expect(page.locator("#drawer-split")).toBeHidden();
+    await page.click("#drawer-archive");
+    await expect(titles).toHaveText(["Idea"]);
+    await expect(page.locator("#drawer-column")).toHaveText("Done");
+    await expect(page.locator("#drawer-archive")).toHaveText("Archive");
+
+    // Restore from the list.
+    await rows(page).filter({ hasText: "Idea" }).locator("[data-restore]").click();
+    await expect(page.locator(".archive-view .empty")).toHaveText("No archived cards.");
+
+    await toolbarButton(page).click();
+    await expect(card(page, "done", "Old")).toBeVisible();
+    await expect(card(page, "backlog", "Idea")).toBeVisible();
+    await expect(toolbarButton(page)).toHaveText("Archive (0)");
+  });
+
+  test("leaving the archive closes the drawer of an archived card", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "done" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    await toolbarButton(page).click();
+    await rows(page).first().click();
+    await page.fill("#card-notes", "edited while archived");
+    await toolbarButton(page).click();
+    await expect(page.locator("#drawer")).toBeHidden();
+    await expect(page.locator(".column").first()).toBeVisible();
+    const list = (await (await request.get(`/api/boards/${f.boardId}/archived`)).json()) as { notes: string }[];
+    expect(list[0].notes).toBe("edited while archived");
+  });
+
+  test("bulk archive by tag asks first, and Undo restores", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo", tagged: true },
+      { title: "B", column: "done", tagged: true },
+      { title: "C", column: "done" },
+    ]);
+    await open(page, f.boardId);
+    await page.locator(".tag-chip", { hasText: "x" }).click({ button: "right" });
+    await expect(page.locator("#tag-modal-archive")).toHaveText("Archive 2 cards…");
+    await page.click("#tag-modal-archive");
+    await expect(page.locator("#dialog-message")).toContainText('Archive 2 cards tagged "x"?');
+    await confirmButton(page, "Cancel").click();
+    await expect(card(page, "todo", "A")).toBeVisible();
+    expect(await archivedTitles(request, f.boardId)).toBe("");
+
+    await page.click("#tag-modal-archive");
+    await confirmButton(page, "Archive").click();
+    await expect(page.locator("#tag-modal")).toBeHidden();
+    await expect(card(page, "todo", "A")).toHaveCount(0);
+    await expect(card(page, "done", "B")).toHaveCount(0);
+    await expect(card(page, "done", "C")).toBeVisible();
+    await expect(page.locator("#toast-message")).toHaveText("Archived 2 cards");
+    expect(await archivedTitles(request, f.boardId)).toBe("AB");
+
+    await page.click("#toast-undo");
+    await expect(card(page, "todo", "A")).toBeVisible();
+    await expect(card(page, "done", "B")).toBeVisible();
+    expect(await archivedTitles(request, f.boardId)).toBe("");
+  });
+
+  test("bulk archive by column asks first; an empty column offers nothing", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "done" },
+      { title: "B", column: "done" },
+      { title: "T", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    await page.click('[data-col-title="backlog"]');
+    await expect(page.locator("#column-modal-archive")).toBeHidden();
+    await page.click("#column-modal-cancel");
+
+    await page.click('[data-col-title="done"]');
+    await expect(page.locator("#column-modal-archive")).toHaveText("Archive all 2 cards…");
+    await page.click("#column-modal-archive");
+    await expect(page.locator("#dialog-message")).toContainText('Archive all 2 cards in "Done"?');
+    await confirmButton(page, "Archive").click();
+    await expect(page.locator("#column-modal")).toBeHidden();
+    await expect(page.locator('[data-dropzone="done"] .card')).toHaveCount(0);
+    await expect(card(page, "todo", "T")).toBeVisible();
+    await expect(toolbarButton(page)).toHaveText("Archive (2)");
+    expect(await archivedTitles(request, f.boardId)).toBe("AB");
+  });
+});

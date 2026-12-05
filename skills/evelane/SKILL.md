@@ -31,7 +31,7 @@ Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`
 Boards
 - `GET /api/boards` — list boards `[{id, name}]`; optional `?name=` filter (see above)
 - `POST /api/boards` — create `{name}` → `{id, name}`; the board gets the starter columns
-- `GET /api/boards/:id` — `{board, columns, cards, tags, filters}`; cards are ordered by column, then position, and each has `number` and `tag_ids`; `filters` is the board's saved tag filter `{with, without}` (tag ids)
+- `GET /api/boards/:id` — `{board, columns, cards, tags, filters}`; cards are ordered by column, then position, and each has `number` and `tag_ids`; archived cards are left out (see Archive) and counted in `archived_count`; tag `count`s include only cards on the board; `filters` is the board's saved tag filter `{with, without}` (tag ids)
 - `PUT /api/boards/:id/filters` — replace the saved tag filter `{with?: number[], without?: number[]}`; the UI shows cards having any `with` tag and hides cards having a `without` tag. It is a view setting: the API always returns every card
 - `PATCH /api/boards/:id` — rename `{name}`
 - `DELETE /api/boards/:id` — delete the board with its columns, cards and tags
@@ -46,17 +46,28 @@ Cards
 Each card has two identifiers. `id` is global and is what every `/api/cards/:id` route takes. `number` is the card's number on its own board (1, 2, 3...; never reused after a delete): the UI shows it as `#number`, and that is what the user means by "#12". Map a number to an `id` with the board's `cards` list; never send a number where an `id` is expected.
 
 - `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without a valid `column_id` the card goes to the board's first column; appended at the end
-- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?}`; `position` is the 0-based index among the other cards of the target column (clamped); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list
+- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `archived: true|false` archives or restores the card (see Archive); `position` is the 0-based index among the other cards of the target column (clamped); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list
 - `DELETE /api/cards/:id`
 - `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks: [{id, number, title}]}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
 
+Archive
+
+Archiving takes a card off the board without deleting it: it keeps its column, number, tags, notes and log, can still be edited and logged, and can be restored at any time. An archived card cannot be moved or split (409) until it is restored; a column whose only cards are archived can still be deleted, and its archived cards then belong to the board's first column.
+
+- `PATCH /api/cards/:id {archived: true}` — archive one card. `{archived: false}` restores it to the end of its column; add `column_id` and/or `position` to restore it elsewhere
+- `GET /api/boards/:id/archived` — the board's archived cards, most recently archived first; each card has `archived_at` (UTC ISO 8601) and `tag_ids`
+- `POST /api/boards/:id/archive` — bulk archive `{tag_id?, column_id?}` (at least one; both means cards with the tag in that column) → `{ids}` of the cards archived
+- `POST /api/boards/:id/restore` — bulk restore `{card_ids}` → `{ids}` of the cards restored, in their old order at the end of their columns; ids that are not archived cards of this board (already restored, deleted) are skipped. Use it to undo a bulk archive
+
+Archiving the user's cards is the user's decision: do it when asked (with the on-behalf header), not to tidy up on your own.
+
 Card log (oldest first; not included in the board response)
-- `GET /api/cards/:id/events` — the card's manual entries; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of}`; `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags` or `split`; `created_at` and `edited_at` are UTC ISO 8601; `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf (see below), else null
+- `GET /api/cards/:id/events` — the card's manual entries; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of}`; `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags`, `split`, `archived` or `restored`; `created_at` and `edited_at` are UTC ISO 8601; `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf (see below), else null
 - `POST /api/cards/:id/events` — add a manual entry `{text}` (plain text) → the entry, 201
 - `PATCH /api/cards/:id/events/:eventId` — edit a manual entry's text `{text}`; the entry keeps its author and `created_at` and gets `edited_at` and `edited_by` (unchanged text is not an edit); automatic events cannot be edited (409)
 - `DELETE /api/cards/:id/events/:eventId` — delete a manual entry; automatic events are permanent (409)
 
-The server records automatic events itself: card created, moved to another column, title edited, notes edited (never the text itself), tags changed, created by a split. Reordering within a column is not logged. Deleting a card deletes its log. `author` is set by the server, never by the request: `You` for the web UI, `Agent` for any other client (including you).
+The server records automatic events itself: card created, moved to another column, title edited, notes edited (never the text itself), tags changed, created by a split, archived, restored. Reordering within a column is not logged. Deleting a card deletes its log. `author` is set by the server, never by the request: `You` for the web UI, `Agent` for any other client (including you).
 
 ### Acting on the user's instruction
 

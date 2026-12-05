@@ -11,6 +11,7 @@ interface Card {
   title: string;
   notes: string;
   tag_ids: number[];
+  archived_at?: string | null; // set only on cards from the archive list
 }
 interface Column {
   id: string;
@@ -46,6 +47,7 @@ interface BoardData {
   cards: Card[];
   tags: Tag[];
   filters: { with: number[]; without: number[] };
+  archived_count: number;
 }
 
 const TAG_PALETTE = [
@@ -63,6 +65,15 @@ let boards: Board[] = [];
 let current: BoardData | null = null;
 const filterWith = new Set<number>();
 const filterWithout = new Set<number>();
+// The board shows either its columns or its archive (a list of archived cards).
+let view: "board" | "archive" = "board";
+let archivedCards: Card[] = [];
+// Archive table sort: a header click sorts by it, a second click reverses.
+type ArchiveSortKey = "number" | "title" | "column" | "archived";
+let archiveSort: { key: ArchiveSortKey; dir: 1 | -1 } = { key: "archived", dir: -1 };
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let toastUndo: (() => Promise<void>) | null = null;
+const TOAST_MS = 4000;
 let draggingId: number | null = null;
 let draggingEl: HTMLElement | null = null;
 let draggingColId: string | null = null;
@@ -86,6 +97,7 @@ interface DrawerState {
   mode: "edit" | "create";
   cardId: number | null;
   cardNumber: number | null; // per-board number shown as #n
+  archived: boolean;
   column: string;
   tagIds: number[];
   newTagColor: string;
@@ -231,13 +243,21 @@ function renderSidebar() {
 
 function renderBoard() {
   const main = $("#board-content");
+  const archiveToggle = $("#archive-toggle");
   if (!current) {
     $("#board-title").textContent = "";
+    hide(archiveToggle);
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
     return;
   }
   const { board, cards, tags } = current;
   $("#board-title").textContent = board.name;
+  show(archiveToggle);
+  archiveToggle.textContent = view === "archive" ? "← Back to board" : `Archive (${current.archived_count})`;
+  if (view === "archive") {
+    renderArchive();
+    return;
+  }
   const visible = cards.filter((c) => {
     if (filterWith.size > 0 && !c.tag_ids.some((t) => filterWith.has(t))) return false;
     for (const t of filterWithout) if (c.tag_ids.includes(t)) return false;
@@ -340,6 +360,10 @@ function renderBoard() {
       if (cancelled && current) void loadBoard(current.board.id);
     });
     elCard.addEventListener("click", () => void openDrawer({ card }));
+    elCard.querySelector<HTMLButtonElement>("[data-archive]")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void archiveFromCard(card);
+    });
     const del = elCard.querySelector<HTMLButtonElement>("[data-delete]")!;
     del.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -417,15 +441,23 @@ function renderColumn(col: Column, cards: Card[]): string {
   `;
 }
 
-function renderCard(card: Card): string {
-  const chips = card.tag_ids
+// A box with a lid: the archive action on cards.
+const ARCHIVE_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="3.5" rx="0.75"/><path d="M3 6.25v6.25c0 .41.34.75.75.75h8.5c.41 0 .75-.34.75-.75V6.25M6.25 9h3.5"/></svg>`;
+
+function cardChips(card: Card): string {
+  return card.tag_ids
     .map((id) => current?.tags.find((t) => t.id === id))
     .filter((t): t is Tag => Boolean(t))
     .map((tag) => `<span class="card-tag" style="--chip-color:${safeColor(tag.color)}">${esc(tag.name)}</span>`)
     .join("");
+}
+
+function renderCard(card: Card): string {
+  const chips = cardChips(card);
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
     <div class="card${drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}">
+      <button class="card-archive" data-archive="${card.id}" title="Archive card" aria-label="Archive card">${ARCHIVE_ICON}</button>
       <button class="card-delete" data-delete="${card.id}" title="Delete card">×</button>
       <div class="card-title">${esc(card.title)}</div>
       ${chips}
@@ -433,6 +465,227 @@ function renderCard(card: Card): string {
       <div class="card-id">#${card.number}</div>
     </div>
   `;
+}
+
+function plural(n: number): string {
+  return `${n} card${n === 1 ? "" : "s"}`;
+}
+
+// The archive replaces the columns: a table of archived cards, sortable by header.
+const ARCHIVE_HEADERS: { key: ArchiveSortKey | null; label: string; cls: string }[] = [
+  { key: "number", label: "#", cls: "col-number" },
+  { key: "title", label: "Title", cls: "col-title" },
+  { key: null, label: "Tags", cls: "col-tags" },
+  { key: "column", label: "Column", cls: "col-column" },
+  { key: "archived", label: "Archived", cls: "col-date" },
+  { key: null, label: "", cls: "col-actions" },
+];
+
+function sortedArchive(): Card[] {
+  const colIndex = new Map(current!.columns.map((c, i) => [c.id, i]));
+  const { key, dir } = archiveSort;
+  const value = (c: Card): number | string =>
+    key === "number"
+      ? c.number
+      : key === "title"
+        ? c.title.toLowerCase()
+        : key === "column"
+          ? (colIndex.get(c.column_id) ?? 0)
+          : (c.archived_at ?? "");
+  return [...archivedCards].sort((a, b) => {
+    const va = value(a);
+    const vb = value(b);
+    const cmp = va < vb ? -1 : va > vb ? 1 : 0;
+    // archived_at has one-second precision: same-second ties follow the id in
+    // the sort direction. Other ties: most recently archived first.
+    if (key === "archived") return (cmp || a.id - b.id) * dir;
+    return cmp * dir || (b.archived_at ?? "").localeCompare(a.archived_at ?? "") || b.id - a.id;
+  });
+}
+
+function renderArchive() {
+  if (!current) return;
+  const main = $("#board-content");
+  const head = ARCHIVE_HEADERS.map((h) => {
+    if (!h.key) return `<th class="${h.cls}" scope="col">${h.label}</th>`;
+    const active = archiveSort.key === h.key;
+    const sort = active ? (archiveSort.dir === 1 ? "ascending" : "descending") : "none";
+    const arrow = active ? (archiveSort.dir === 1 ? "▲" : "▼") : "";
+    return `<th class="${h.cls}" scope="col" aria-sort="${sort}"><button type="button" class="sort-header${active ? " active" : ""}" data-sort="${h.key}">${h.label}<span class="sort-arrow">${arrow}</span></button></th>`;
+  }).join("");
+  main.innerHTML = `
+    <div class="archive-view">
+      <div class="archive-header">
+        <h3>Archived cards <span class="count">${archivedCards.length}</span></h3>
+      </div>
+      ${
+        archivedCards.length === 0
+          ? `<div class="empty">No archived cards.</div>`
+          : `<table class="archive-table"><thead><tr>${head}</tr></thead><tbody>${sortedArchive().map(renderArchivedRow).join("")}</tbody></table>`
+      }
+    </div>
+  `;
+  for (const b of main.querySelectorAll<HTMLButtonElement>("[data-sort]")) {
+    b.addEventListener("click", () => {
+      const key = b.dataset.sort as ArchiveSortKey;
+      // Dates start newest first; text and numbers start ascending.
+      archiveSort =
+        archiveSort.key === key
+          ? { key, dir: archiveSort.dir === 1 ? -1 : 1 }
+          : { key, dir: key === "archived" ? -1 : 1 };
+      renderBoard();
+    });
+  }
+  for (const card of archivedCards) {
+    const row = main.querySelector<HTMLElement>(`[data-archived-card="${card.id}"]`)!;
+    row.addEventListener("click", () => void openDrawer({ card }));
+    row.addEventListener("keydown", (e) => {
+      if (e.target === row && e.key === "Enter") void openDrawer({ card });
+    });
+    row.querySelector<HTMLButtonElement>("[data-restore]")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void restoreArchived(card);
+    });
+  }
+}
+
+function renderArchivedRow(card: Card): string {
+  const col = current?.columns.find((c) => c.id === card.column_id);
+  return `
+    <tr class="archive-row${drawer?.cardId === card.id ? " open" : ""}" data-archived-card="${card.id}" tabindex="0" style="--col-color:${safeColor(col?.color ?? "")}">
+      <td class="col-number">#${card.number}</td>
+      <td class="col-title" title="${esc(card.title)}">${esc(card.title)}</td>
+      <td class="col-tags">${cardChips(card)}</td>
+      <td class="col-column"><span class="dot"></span>${esc(col?.title ?? "")}</td>
+      <td class="col-date">${card.archived_at ? formatTime(card.archived_at) : ""}</td>
+      <td class="col-actions"><button type="button" data-restore="${card.id}">Restore</button></td>
+    </tr>
+  `;
+}
+
+async function toggleArchiveView() {
+  if (!current) return;
+  if (view === "archive") {
+    // The open card may be archived, and archived cards aren't on the board.
+    if (drawer?.archived) await closeDrawer();
+    view = "board";
+  } else {
+    view = "archive";
+  }
+  await loadBoard(current.board.id);
+}
+
+async function restoreArchived(card: Card) {
+  await api(`/api/cards/${card.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: false }),
+  });
+  await loadBoard(card.board_id);
+}
+
+async function archiveFromDrawer() {
+  if (!drawer || drawer.mode !== "edit" || !current) return;
+  await flushDrawer();
+  if (!drawer) return;
+  const cardId = drawer.cardId!;
+  const boardId = current.board.id;
+  const setArchived = (archived: boolean) =>
+    api(`/api/cards/${cardId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived }),
+    });
+  if (drawer.archived) {
+    await setArchived(false);
+    await loadBoard(boardId); // the drawer stays open on the restored card
+    return;
+  }
+  const number = drawer.cardNumber!;
+  dropDrawer();
+  await archiveWithUndo(cardId, number, boardId);
+}
+
+// The card's own archive button: asks first, since it is one click from the board.
+async function archiveFromCard(card: Card) {
+  if (!(await confirmDialog(`Archive card #${card.number} "${card.title}"? It can be restored from the archive.`, "Archive"))) return;
+  if (drawer?.cardId === card.id) {
+    await flushDrawer();
+    dropDrawer();
+  }
+  await archiveWithUndo(card.id, card.number, card.board_id);
+}
+
+async function archiveWithUndo(cardId: number, number: number, boardId: number) {
+  const setArchived = (archived: boolean) =>
+    api(`/api/cards/${cardId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived }),
+    });
+  await setArchived(true);
+  await loadBoard(boardId);
+  showToast(`Card #${number} archived`, async () => {
+    await setArchived(false);
+    if (current?.board.id === boardId) await loadBoard(boardId);
+  });
+}
+
+// Archives every card matching the tag and/or column, then offers Undo.
+async function bulkArchive(body: { tag_id?: number; column_id?: string }) {
+  if (!current) return;
+  await flushDrawer();
+  const boardId = current.board.id;
+  const { ids } = await api<{ ids: number[] }>(`/api/boards/${boardId}/archive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  await loadBoard(boardId);
+  if (ids.length === 0) return;
+  showToast(`Archived ${plural(ids.length)}`, async () => {
+    await api(`/api/boards/${boardId}/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ card_ids: ids }),
+    });
+    if (current?.board.id === boardId) await loadBoard(boardId);
+  });
+}
+
+async function archiveByTag() {
+  if (!editTag) return;
+  const tag = editTag;
+  const message = `Archive ${plural(tag.count)} tagged "${tag.name}"? They leave the board and can be restored from the archive.`;
+  if (!(await confirmDialog(message, "Archive"))) return;
+  closeEditTag();
+  await bulkArchive({ tag_id: tag.id });
+}
+
+async function archiveColumnCards() {
+  if (!editColumn || !current) return;
+  const col = editColumn;
+  const n = current.cards.filter((c) => c.column_id === col.id).length;
+  const message = `Archive all ${plural(n)} in "${col.title}"? They leave the board and can be restored from the archive.`;
+  if (!(await confirmDialog(message, "Archive"))) return;
+  closeColumnModal();
+  await bulkArchive({ column_id: col.id });
+}
+
+function showToast(message: string, undo?: () => Promise<void>) {
+  $("#toast-message").textContent = message;
+  toastUndo = undo ?? null;
+  $("#toast-undo").style.display = undo ? "" : "none";
+  show($("#toast"));
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, TOAST_MS);
+}
+
+function hideToast() {
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = null;
+  toastUndo = null;
+  hide($("#toast"));
 }
 
 // ---------- Actions ----------
@@ -466,8 +719,13 @@ async function loadBoard(id: number) {
     await flushDrawer();
     dropDrawer();
   }
+  if (current?.board.id !== id) {
+    view = "board";
+    archiveSort = { key: "archived", dir: -1 };
+  }
   await filterSave; // a pending filter save must land before we read it back
   const data = await api<BoardData>(`/api/boards/${id}`);
+  archivedCards = view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
   current = data;
   applyFilters(data);
   setPref(PREF_BOARD, String(id));
@@ -476,15 +734,21 @@ async function loadBoard(id: number) {
   renderBoard();
 }
 
+// A card on the board, or in the archive list when it is shown.
+function findCard(id: number): Card | undefined {
+  return current?.cards.find((c) => c.id === id) ?? archivedCards.find((c) => c.id === id);
+}
+
 // After a board reload: close the drawer if its card is gone, otherwise pick up
 // changes made elsewhere (column moves, tags) without touching typed text.
 function syncDrawer() {
   if (!drawer || drawer.mode !== "edit" || !current) return;
-  const card = current.cards.find((c) => c.id === drawer!.cardId);
+  const card = findCard(drawer.cardId!);
   if (!card) {
     dropDrawer();
     return;
   }
+  drawer.archived = Boolean(card.archived_at);
   drawer.column = card.column_id;
   if (pendingSaves === 0) drawer.tagIds = [...card.tag_ids];
   void loadLog();
@@ -687,6 +951,7 @@ function openCreateColumn() {
   editColumnColor = COLUMN_PALETTE[0];
   $<HTMLInputElement>("#column-name").value = "";
   $("#column-modal-heading").textContent = "New column";
+  $("#column-modal-archive").style.display = "none";
   renderColumnPalette();
   show($("#column-modal"));
   $<HTMLInputElement>("#column-name").focus();
@@ -698,6 +963,10 @@ function openEditColumn(col: Column) {
   editColumnColor = col.color;
   $<HTMLInputElement>("#column-name").value = col.title;
   $("#column-modal-heading").textContent = "Edit column";
+  const n = current?.cards.filter((c) => c.column_id === col.id).length ?? 0;
+  const archiveBtn = $("#column-modal-archive");
+  archiveBtn.textContent = `Archive all ${plural(n)}…`;
+  archiveBtn.style.display = n > 0 ? "" : "none";
   renderColumnPalette();
   show($("#column-modal"));
   $<HTMLInputElement>("#column-name").focus();
@@ -789,6 +1058,9 @@ function openEditTag(tag: Tag) {
   editTag = tag;
   editTagColor = tag.color;
   $<HTMLInputElement>("#edit-tag-name").value = tag.name;
+  const archiveBtn = $("#tag-modal-archive");
+  archiveBtn.textContent = `Archive ${plural(tag.count)}…`;
+  archiveBtn.style.display = tag.count > 0 ? "" : "none";
   renderEditPalette();
   show($("#tag-modal"));
   $<HTMLInputElement>("#edit-tag-name").focus();
@@ -840,6 +1112,7 @@ async function openDrawer(target: { card: Card } | { column: string }) {
     mode: isEdit ? "edit" : "create",
     cardId: isEdit ? target.card.id : null,
     cardNumber: isEdit ? target.card.number : null,
+    archived: isEdit ? Boolean(target.card.archived_at) : false,
     column: isEdit ? target.card.column_id : target.column,
     tagIds: isEdit ? [...target.card.tag_ids] : [],
     newTagColor: TAG_PALETTE[0],
@@ -874,12 +1147,17 @@ function renderDrawerChrome() {
   if (!drawer || !current) return;
   const col = current.columns.find((c) => c.id === drawer!.column);
   const colEl = $("#drawer-column");
-  colEl.textContent = col ? col.title : "";
-  colEl.style.setProperty("--col-color", safeColor(col?.color ?? ""));
   const isEdit = drawer.mode === "edit";
+  const archived = isEdit && drawer.archived;
+  colEl.textContent = col ? (archived ? `${col.title} · Archived` : col.title) : "";
+  colEl.style.setProperty("--col-color", safeColor(col?.color ?? ""));
   $("#drawer-card-id").textContent = isEdit ? `#${drawer.cardNumber}` : "";
   $("#drawer-create-hint").style.display = isEdit ? "none" : "";
-  $("#drawer-split").style.display = isEdit ? "" : "none";
+  $("#drawer-split").style.display = isEdit && !archived ? "" : "none";
+  const archiveBtn = $("#drawer-archive");
+  archiveBtn.style.display = isEdit ? "" : "none";
+  archiveBtn.textContent = archived ? "Restore" : "Archive";
+  archiveBtn.title = archived ? "Put the card back on the board" : "Take the card off the board; it can be restored";
   $("#drawer-delete").style.display = isEdit ? "" : "none";
   $("#drawer-create").style.display = isEdit ? "none" : "";
   $("#drawer-log").style.display = isEdit ? "" : "none";
@@ -1000,6 +1278,7 @@ async function createFromDrawer(title: string) {
   drawer.mode = "edit";
   drawer.cardId = card.id;
   drawer.cardNumber = card.number;
+  drawer.archived = false;
   drawer.column = card.column_id;
   drawer.savedTitle = card.title;
   drawer.savedNotes = card.notes;
@@ -1329,7 +1608,7 @@ function dropDrawer() {
 
 async function deleteFromDrawer() {
   if (!drawer || drawer.mode !== "edit" || !current) return;
-  const card = current.cards.find((c) => c.id === drawer!.cardId);
+  const card = findCard(drawer.cardId!);
   if (!card) return;
   if (!(await confirmDialog("Delete this card?"))) return;
   dropDrawer();
@@ -1465,6 +1744,7 @@ function wireDrawer() {
   $("#drawer-close").addEventListener("click", () => void closeDrawer());
   $("#drawer-create").addEventListener("click", () => submitCreate());
   $("#drawer-delete").addEventListener("click", () => void deleteFromDrawer());
+  $("#drawer-archive").addEventListener("click", () => void archiveFromDrawer());
   $("#drawer-split").addEventListener("click", async () => {
     if (!drawer || drawer.mode !== "edit" || !current) return;
     await flushDrawer();
@@ -1546,6 +1826,20 @@ function wire() {
   $("#split-cancel").addEventListener("click", closeSplit);
   $("#split-confirm").addEventListener("click", () => void confirmSplit());
 
+  $("#archive-toggle").addEventListener("click", () => void toggleArchiveView());
+  $("#tag-modal-archive").addEventListener("click", () => void archiveByTag());
+  $("#column-modal-archive").addEventListener("click", () => void archiveColumnCards());
+  $("#toast-undo").addEventListener("click", async () => {
+    const undo = toastUndo;
+    hideToast();
+    if (!undo) return;
+    try {
+      await undo();
+    } catch {
+      showToast("Undo failed. The cards are still in the archive.");
+      if (current) await loadBoard(current.board.id);
+    }
+  });
   $("#tag-modal-save").addEventListener("click", () => void saveEditTag());
   $("#tag-modal-cancel").addEventListener("click", closeEditTag);
 

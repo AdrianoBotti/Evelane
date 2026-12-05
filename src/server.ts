@@ -30,11 +30,22 @@ interface CardRow {
   position: number;
   title: string;
   notes: string;
+  // UTC ISO 8601 when the card was archived; null while it is on the board.
+  archived_at: string | null;
 }
 
 // A card's log: manual entries (kind "note") written by people or agents, and
 // automatic events recorded by the server when a card changes.
-type EventKind = "note" | "created" | "moved" | "title" | "notes" | "tags" | "split";
+type EventKind =
+  | "note"
+  | "created"
+  | "moved"
+  | "title"
+  | "notes"
+  | "tags"
+  | "split"
+  | "archived"
+  | "restored";
 type Author = "You" | "Agent";
 interface EventRow {
   id: number;
@@ -117,6 +128,38 @@ function firstColumnId(db: Database, boardId: number): string {
     .query("SELECT id FROM columns WHERE board_id = ? ORDER BY position, id LIMIT 1")
     .get(boardId) as { id: string } | undefined;
   return row?.id ?? "backlog";
+}
+
+// Next position at the end of a column. Archived cards keep their old position
+// but are not on the board, so they never count.
+function endOfColumn(db: Database, boardId: number, colId: string): number {
+  const { max } = db
+    .query(
+      "SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ? AND archived_at IS NULL",
+    )
+    .get(boardId, colId) as { max: number };
+  return max + 1;
+}
+
+function archiveCard(db: Database, card: CardRow, actor: Actor) {
+  db.query(`UPDATE cards SET archived_at = ${NOW_ISO}, updated_at = datetime('now') WHERE id = ?`).run(card.id);
+  addEvent(db, card.id, "archived", `Archived from ${columnTitle(db, card.board_id, card.column_id)}`, actor);
+}
+
+// Puts an archived card back at the end of its column.
+function restoreCard(db: Database, card: CardRow, actor: Actor) {
+  db.query(
+    "UPDATE cards SET archived_at = NULL, position = ?, updated_at = datetime('now') WHERE id = ?",
+  ).run(endOfColumn(db, card.board_id, card.column_id), card.id);
+  addEvent(db, card.id, "restored", `Restored to ${columnTitle(db, card.board_id, card.column_id)}`, actor);
+}
+
+function cardTagIds(db: Database, cardId: number): number[] {
+  return (
+    db.query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id").all(cardId) as {
+      tag_id: number;
+    }[]
+  ).map((r) => r.tag_id);
 }
 
 function boardFilters(db: Database, boardId: number): { with: number[]; without: number[] } {
@@ -230,6 +273,9 @@ export function createDb(path: string): Database {
       position REAL NOT NULL DEFAULT 0,
       title TEXT NOT NULL,
       notes TEXT NOT NULL DEFAULT '',
+      -- Set while the card is archived: hidden from the board, kept with its
+      -- column, tags, number and log until it is restored.
+      archived_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -286,6 +332,9 @@ export function createDb(path: string): Database {
     })();
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_board_number ON cards(board_id, number)");
+  if (!cardCols.some((c) => c.name === "archived_at")) {
+    db.exec("ALTER TABLE cards ADD COLUMN archived_at TEXT");
+  }
   const eventCols = db.query("PRAGMA table_info(card_events)").all() as { name: string }[];
   if (!eventCols.some((c) => c.name === "edited_at")) {
     db.exec("ALTER TABLE card_events ADD COLUMN edited_at TEXT");
@@ -521,13 +570,20 @@ export function createApp(
       return c.text("A board needs at least one column", 409);
     }
     const { n } = db
-      .query("SELECT COUNT(*) AS n FROM cards WHERE board_id = ? AND column_id = ?")
+      .query("SELECT COUNT(*) AS n FROM cards WHERE board_id = ? AND column_id = ? AND archived_at IS NULL")
       .get(boardId, colId) as { n: number };
     if (n > 0) return c.text("Column must be empty before it can be deleted", 409);
     db.transaction(() => {
       db.query("DELETE FROM columns WHERE board_id = ? AND id = ?").run(boardId, colId);
       const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
       boardColumns(db, boardId).forEach((c, i) => setPos.run(i, c.id, boardId));
+      // Archived cards don't block the delete; they now belong to the first
+      // column, which is where a restore puts them.
+      db.query("UPDATE cards SET column_id = ? WHERE board_id = ? AND column_id = ?").run(
+        firstColumnId(db, boardId),
+        boardId,
+        colId,
+      );
     })();
     return c.json({ ok: true });
   });
@@ -540,12 +596,12 @@ export function createApp(
     if (!board) return c.text("Board not found", 404);
     const cards = db
       .query(
-        "SELECT id, board_id, number, column_id, position, title, notes FROM cards WHERE board_id = ?",
+        "SELECT id, board_id, number, column_id, position, title, notes FROM cards WHERE board_id = ? AND archived_at IS NULL",
       )
       .all(id) as CardRow[];
     const links = db
       .query(
-        "SELECT ct.card_id, ct.tag_id FROM card_tags ct JOIN cards c ON c.id = ct.card_id WHERE c.board_id = ? ORDER BY ct.card_id, ct.tag_id",
+        "SELECT ct.card_id, ct.tag_id FROM card_tags ct JOIN cards c ON c.id = ct.card_id WHERE c.board_id = ? AND c.archived_at IS NULL ORDER BY ct.card_id, ct.tag_id",
       )
       .all(id) as { card_id: number; tag_id: number }[];
     const tagMap = new Map<number, number[]>();
@@ -564,19 +620,105 @@ export function createApp(
     );
     const tags = db
       .query(
-        `SELECT t.id, t.name, t.color, COUNT(ct.card_id) AS count
-         FROM tags t LEFT JOIN card_tags ct ON ct.tag_id = t.id
+        `SELECT t.id, t.name, t.color, COUNT(c.id) AS count
+         FROM tags t
+         LEFT JOIN card_tags ct ON ct.tag_id = t.id
+         LEFT JOIN cards c ON c.id = ct.card_id AND c.archived_at IS NULL
          WHERE t.board_id = ?
          GROUP BY t.id ORDER BY t.name COLLATE NOCASE`,
       )
       .all(id);
+    const { archived } = db
+      .query("SELECT COUNT(*) AS archived FROM cards WHERE board_id = ? AND archived_at IS NOT NULL")
+      .get(id) as { archived: number };
     return c.json({
       board,
       columns: columns.map(({ id: cid, title, position, color }) => ({ id: cid, title, position, color })),
       cards: cardsOut,
       tags,
       filters: boardFilters(db, id),
+      archived_count: archived,
     });
+  });
+
+  app.get("/api/boards/:id/archived", (c) => {
+    const id = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
+    if (!board) return c.text("Board not found", 404);
+    const cards = db
+      .query(
+        `SELECT id, board_id, number, column_id, position, title, notes, archived_at FROM cards
+         WHERE board_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC`,
+      )
+      .all(id) as CardRow[];
+    return c.json(cards.map((card) => ({ ...card, tag_ids: cardTagIds(db, card.id) })));
+  });
+
+  // Bulk archive: every card on the board with the tag and/or in the column.
+  app.post("/api/boards/:id/archive", async (c) => {
+    const boardId = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
+    if (!board) return c.text("Board not found", 404);
+    const { tag_id, column_id } = await c.req.json<{ tag_id?: unknown; column_id?: unknown }>();
+    if (tag_id === undefined && column_id === undefined) {
+      return c.text("Give a tag_id, a column_id or both", 400);
+    }
+    const where = ["c.board_id = ?", "c.archived_at IS NULL"];
+    const params: (string | number)[] = [boardId];
+    if (tag_id !== undefined) {
+      const tag = db.query("SELECT id FROM tags WHERE id = ? AND board_id = ?").get(Number(tag_id), boardId);
+      if (!tag) return c.text("Tag not found", 400);
+      where.push("EXISTS (SELECT 1 FROM card_tags ct WHERE ct.card_id = c.id AND ct.tag_id = ?)");
+      params.push(Number(tag_id));
+    }
+    if (column_id !== undefined) {
+      if (typeof column_id !== "string" || !boardColumns(db, boardId).some((col) => col.id === column_id)) {
+        return c.text("Column not found", 400);
+      }
+      where.push("c.column_id = ?");
+      params.push(column_id);
+    }
+    const actor = actorOf(c);
+    const cards = db
+      .query(`SELECT c.* FROM cards c WHERE ${where.join(" AND ")} ORDER BY c.id`)
+      .all(...params) as CardRow[];
+    db.transaction(() => {
+      for (const card of cards) archiveCard(db, card, actor);
+    })();
+    return c.json({ ids: cards.map((card) => card.id) });
+  });
+
+  // Bulk restore, e.g. to undo a bulk archive. Cards go back to the end of
+  // their columns in their old order. Ids that are not archived cards of this
+  // board (already restored, deleted since) are skipped, so one deleted card
+  // doesn't block the undo of the others.
+  app.post("/api/boards/:id/restore", async (c) => {
+    const boardId = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
+    if (!board) return c.text("Board not found", 404);
+    const { card_ids } = await c.req.json<{ card_ids?: unknown }>();
+    if (!Array.isArray(card_ids) || card_ids.length === 0 || !card_ids.every((v) => Number.isInteger(v))) {
+      return c.text("card_ids must be a non-empty array of card ids", 400);
+    }
+    const cards: CardRow[] = [];
+    for (const cardId of new Set(card_ids as number[])) {
+      const card = db.query("SELECT * FROM cards WHERE id = ? AND board_id = ?").get(cardId, boardId) as
+        | CardRow
+        | undefined;
+      if (card && card.archived_at !== null) cards.push(card);
+    }
+    const colOrder = new Map(boardColumns(db, boardId).map((col, i) => [col.id, i]));
+    cards.sort(
+      (a, b) =>
+        (colOrder.get(a.column_id) ?? 0) - (colOrder.get(b.column_id) ?? 0) ||
+        a.position - b.position ||
+        a.id - b.id,
+    );
+    const actor = actorOf(c);
+    db.transaction(() => {
+      for (const card of cards) restoreCard(db, card, actor);
+    })();
+    return c.json({ ids: cards.map((card) => card.id) });
   });
 
   app.put("/api/boards/:id/filters", async (c) => {
@@ -667,9 +809,7 @@ export function createApp(
     if (tagIds === null) return c.text("Tag not found", 400);
     if (tagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
     const actor = actorOf(c);
-    const { max } = db
-      .query("SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ?")
-      .get(boardId, column) as { max: number };
+    const max = endOfColumn(db, boardId, column) - 1;
     const { id, number } = db.transaction(() => {
       const number = takeCardNumber(db, boardId);
       const info = db
@@ -692,6 +832,7 @@ export function createApp(
         position: max + 1,
         title: title.trim(),
         notes,
+        archived_at: null,
         tag_ids: tagIds,
       },
       201,
@@ -703,13 +844,24 @@ export function createApp(
     const card = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow | undefined;
     if (!card) return c.text("Card not found", 404);
 
-    const { title, notes, column_id, tag_ids, position } = await c.req.json<{
+    const { title, notes, column_id, tag_ids, position, archived } = await c.req.json<{
       title?: string;
       notes?: string;
       column_id?: string;
       tag_ids?: number[];
       position?: number;
+      archived?: unknown;
     }>();
+    if (archived !== undefined && typeof archived !== "boolean") {
+      return c.text("archived must be true or false", 400);
+    }
+    const wasArchived = card.archived_at !== null;
+    const archiving = archived === true && !wasArchived;
+    const restoring = archived === false && wasArchived;
+    const moveRequested = column_id !== undefined || position !== undefined;
+    if (moveRequested && (archiving || (wasArchived && !restoring))) {
+      return c.text("An archived card cannot be moved; restore it first", 409);
+    }
 
     const nextTitle = title?.trim() ?? card.title;
     if (!nextTitle) return c.text("Card title is required", 400);
@@ -726,7 +878,9 @@ export function createApp(
       column_id !== undefined && columns.some((col) => col.id === column_id)
         ? column_id
         : card.column_id;
-    const moving = column_id !== undefined || position !== undefined;
+    // Restoring puts the card back on the board: into column_id if given,
+    // otherwise its own column, at `position` or the end.
+    const moving = moveRequested || restoring;
     const actor = actorOf(c);
     const nextNotes = notes ?? card.notes;
     const oldTagIds = (
@@ -741,7 +895,7 @@ export function createApp(
         // column; the card is inserted there and the column is renumbered.
         const others = db
           .query(
-            "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? ORDER BY position, id",
+            "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? AND archived_at IS NULL ORDER BY position, id",
           )
           .all(card.board_id, targetColumn, id) as { id: number }[];
         let idx = others.length;
@@ -751,10 +905,10 @@ export function createApp(
         others.splice(idx, 0, { id });
         const setPos = db.query("UPDATE cards SET position = ? WHERE id = ?");
         others.forEach((r, i) => setPos.run(i, r.id));
-        if (targetColumn !== card.column_id) {
+        if (targetColumn !== card.column_id && !restoring) {
           const oldOthers = db
             .query(
-              "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? ORDER BY position, id",
+              "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? AND archived_at IS NULL ORDER BY position, id",
             )
             .all(card.board_id, card.column_id, id) as { id: number }[];
           oldOthers.forEach((r, i) => setPos.run(i, r.id));
@@ -774,9 +928,17 @@ export function createApp(
         for (const t of nextTagIds) insertLink.run(id, t);
       }
 
+      if (archiving) archiveCard(db, card, actor);
+      // Not restoreCard(): the move above has already placed the card, possibly
+      // in another column or at a given position.
+      if (restoring) {
+        db.query("UPDATE cards SET archived_at = NULL WHERE id = ?").run(id);
+        addEvent(db, id, "restored", `Restored to ${columnTitle(db, card.board_id, targetColumn)}`, actor);
+      }
+
       // Log what changed. Reordering within a column is not logged, and edits
       // never record the old or new text.
-      if (targetColumn !== card.column_id) {
+      if (targetColumn !== card.column_id && !restoring) {
         const from = columnTitle(db, card.board_id, card.column_id);
         const to = columnTitle(db, card.board_id, targetColumn);
         addEvent(db, id, "moved", `Moved from ${from} to ${to}`, actor);
@@ -804,6 +966,7 @@ export function createApp(
     const id = Number(c.req.param("id"));
     const epic = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow | undefined;
     if (!epic) return c.text("Card not found", 404);
+    if (epic.archived_at !== null) return c.text("An archived card cannot be split; restore it first", 409);
 
     const { tasks, column_id, delete_epic = true } = await c.req.json<{
       tasks?: string[];
@@ -836,11 +999,7 @@ export function createApp(
         }
       }
 
-      const { max } = db
-        .query(
-          "SELECT COALESCE(MAX(position), -1) AS max FROM cards WHERE board_id = ? AND column_id = ?",
-        )
-        .get(epic.board_id, column) as { max: number };
+      const max = endOfColumn(db, epic.board_id, column) - 1;
       const insert = db.query(
         "INSERT INTO cards (board_id, number, column_id, position, title, notes) VALUES (?, ?, ?, ?, ?, '')",
       );

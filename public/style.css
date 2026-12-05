@@ -521,8 +521,30 @@ body {
   transition: opacity 0.1s;
 }
 
-.card:hover .card-delete {
+.card-archive {
+  position: absolute;
+  top: 6px;
+  right: 26px;
+  display: flex;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.card:hover .card-delete,
+.card:hover .card-archive,
+.card-delete:focus-visible,
+.card-archive:focus-visible {
   opacity: 1;
+}
+
+.card-archive:hover {
+  color: var(--accent);
 }
 
 .card-delete:hover {
@@ -540,7 +562,7 @@ body {
 .card-title {
   font-weight: 600;
   word-wrap: break-word;
-  padding-right: 16px;
+  padding-right: 40px;
 }
 
 .card-id {
@@ -1181,4 +1203,201 @@ button.danger {
   resize: none;
   overflow: hidden;
   line-height: 1.45;
+}
+
+/* Archive */
+
+.toolbar-left {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#archive-toggle {
+  background: none;
+  border-radius: 6px;
+  color: var(--muted);
+  padding: 5px 12px;
+  font-size: 13px;
+}
+
+#archive-toggle:hover {
+  color: var(--text);
+}
+
+#archive-toggle.hidden {
+  display: none;
+}
+
+.archive-view {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+/* The drawer overlays the right side: keep the list (and its Restore buttons) clear of it. */
+body:has(#drawer:not(.hidden)) .archive-view {
+  margin: 0 min(480px, 100vw) 0 0;
+}
+
+.archive-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.archive-header h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.archive-header .count {
+  color: var(--muted);
+  font-weight: normal;
+  margin-left: 4px;
+}
+
+.archive-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 13px;
+}
+
+.archive-table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 0 10px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.sort-header {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sort-header:hover,
+.sort-header.active {
+  color: var(--text);
+}
+
+.sort-arrow {
+  font-size: 9px;
+}
+
+.archive-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-row {
+  cursor: pointer;
+}
+
+.archive-row:hover td {
+  background: var(--panel-2);
+}
+
+.archive-row.open td {
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel-2));
+}
+
+.archive-table .col-number {
+  width: 4.5em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-table td.col-title {
+  font-weight: 600;
+}
+
+.archive-table .col-tags {
+  width: 22%;
+}
+
+.archive-table td.col-tags .card-tag {
+  margin-top: 0;
+}
+
+.archive-table .col-column {
+  width: 9.5em;
+}
+
+.archive-table td.col-column .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--col-color, var(--border));
+}
+
+.archive-table .col-date {
+  width: 13.5em;
+  color: var(--muted);
+}
+
+.archive-table .col-actions {
+  width: 7em;
+  text-align: right;
+}
+
+.archive-table td.col-actions {
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.archive-table td.col-actions button {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .archive-table .col-tags,
+  .archive-table .col-date {
+    display: none;
+  }
+}
+
+/* Toast: a short confirmation, with Undo when the action can be reverted. */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px 10px 16px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+}
+
+.toast.hidden {
+  display: none;
+}
+
+#toast-undo {
+  padding: 4px 12px;
+  color: var(--accent);
 }

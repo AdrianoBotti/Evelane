@@ -1196,6 +1196,219 @@ describe("card numbers", () => {
   });
 });
 
+// ---------- Archive ----------
+
+describe("archive", () => {
+  type Full = BoardData & { archived_count: number };
+  type Archived = Card & { archived_at: string };
+  type LogEntry = { kind: string; text: string; on_behalf_of: string | null };
+  const board = async (app: Fresh["app"], id: number) =>
+    (await (await req(app, "GET", `/api/boards/${id}`)).json()) as Full;
+  const archivedList = async (app: Fresh["app"], id: number) =>
+    (await (await req(app, "GET", `/api/boards/${id}/archived`)).json()) as Archived[];
+  const log = async (app: Fresh["app"], cardId: number) =>
+    (await (await req(app, "GET", `/api/cards/${cardId}/events?all=1`)).json()) as LogEntry[];
+  const archive = (app: Fresh["app"], id: number, archived: boolean, extra = {}) =>
+    req(app, "PATCH", `/api/cards/${id}`, { archived, ...extra });
+
+  test("an archived card leaves the board and comes back to the end of its column", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const tag = await createTag(app, b.id, { name: "t" });
+    const a = await createCard(app, b.id, { title: "a", column_id: "todo", tag_ids: [tag.id] });
+    await createCard(app, b.id, { title: "b", column_id: "todo" });
+
+    const r = await archive(app, a.id, true);
+    expect(r.status).toBe(200);
+    const archived = (await r.json()) as Archived;
+    expect(archived.archived_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    expect(archived.number).toBe(a.number);
+
+    let data = await board(app, b.id);
+    expect(data.cards.map((c) => c.title)).toEqual(["b"]);
+    expect(data.archived_count).toBe(1);
+    expect(data.tags[0].count).toBe(0);
+    const list = await archivedList(app, b.id);
+    expect(list.map((c) => [c.title, c.column_id, c.tag_ids])).toEqual([["a", "todo", [tag.id]]]);
+
+    // Still editable while archived.
+    expect((await req(app, "PATCH", `/api/cards/${a.id}`, { notes: "kept" })).status).toBe(200);
+
+    expect((await archive(app, a.id, false)).status).toBe(200);
+    data = await board(app, b.id);
+    expect(data.cards.map((c) => c.title)).toEqual(["b", "a"]);
+    expect(data.archived_count).toBe(0);
+    expect(data.tags[0].count).toBe(1);
+    const kinds = (await log(app, a.id)).map((e) => [e.kind, e.text]);
+    expect(kinds).toContainEqual(["archived", "Archived from To Do"]);
+    expect(kinds).toContainEqual(["restored", "Restored to To Do"]);
+  });
+
+  test("archived cards don't take part in positions", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const x = await createCard(app, b.id, { title: "x", column_id: "todo" });
+    await createCard(app, b.id, { title: "y", column_id: "todo" });
+    const z = await createCard(app, b.id, { title: "z", column_id: "todo" });
+    await archive(app, x.id, true);
+    // Position 0 among visible cards puts z before y, whatever x's old slot was.
+    await req(app, "PATCH", `/api/cards/${z.id}`, { position: 0 });
+    expect((await board(app, b.id)).cards.map((c) => c.title)).toEqual(["z", "y"]);
+  });
+
+  test("restore can target another column and position", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const a = await createCard(app, b.id, { title: "a", column_id: "done" });
+    await createCard(app, b.id, { title: "t1", column_id: "todo" });
+    await archive(app, a.id, true);
+    const r = await archive(app, a.id, false, { column_id: "todo", position: 0 });
+    expect(r.status).toBe(200);
+    const data = await board(app, b.id);
+    expect(data.cards.filter((c) => c.column_id === "todo").map((c) => c.title)).toEqual(["a", "t1"]);
+    const entries = await log(app, a.id);
+    expect(entries.at(-1)).toMatchObject({ kind: "restored", text: "Restored to To Do" });
+    expect(entries.some((e) => e.kind === "moved")).toBe(false);
+  });
+
+  test("an archived card can't be moved or split, and archived must be a boolean", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const a = await createCard(app, b.id, { title: "a" });
+    expect((await archive(app, a.id, true, { column_id: "done" })).status).toBe(409);
+    await archive(app, a.id, true);
+    expect((await req(app, "PATCH", `/api/cards/${a.id}`, { column_id: "done" })).status).toBe(409);
+    expect((await req(app, "PATCH", `/api/cards/${a.id}`, { position: 0 })).status).toBe(409);
+    expect((await req(app, "POST", `/api/cards/${a.id}/split`, { tasks: ["x"] })).status).toBe(409);
+    expect((await req(app, "PATCH", `/api/cards/${a.id}`, { archived: "yes" })).status).toBe(400);
+    // Archiving twice keeps the first date and logs once.
+    const before = (await archivedList(app, b.id))[0].archived_at;
+    expect((await archive(app, a.id, true)).status).toBe(200);
+    expect((await archivedList(app, b.id))[0].archived_at).toBe(before);
+    expect((await log(app, a.id)).filter((e) => e.kind === "archived")).toHaveLength(1);
+  });
+
+  test("a column holding only archived cards can be deleted; they move to the first column", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const a = await createCard(app, b.id, { title: "a", column_id: "doing" });
+    expect((await req(app, "DELETE", `/api/boards/${b.id}/columns/doing`)).status).toBe(409);
+    await archive(app, a.id, true);
+    expect((await req(app, "DELETE", `/api/boards/${b.id}/columns/doing`)).status).toBe(200);
+    expect((await archivedList(app, b.id))[0].column_id).toBe("backlog");
+    await archive(app, a.id, false);
+    expect((await board(app, b.id)).cards[0].column_id).toBe("backlog");
+  });
+
+  test("bulk archive by tag, by column, or both, and bulk restore undoes it", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const other = await createBoard(app, "Other");
+    const tag = await createTag(app, b.id, { name: "old" });
+    const d1 = await createCard(app, b.id, { title: "d1", column_id: "done" });
+    const d2 = await createCard(app, b.id, { title: "d2", column_id: "done", tag_ids: [tag.id] });
+    const t1 = await createCard(app, b.id, { title: "t1", column_id: "todo", tag_ids: [tag.id] });
+    await createCard(app, other.id, { title: "elsewhere", column_id: "done" });
+
+    let r = await req(app, "POST", `/api/boards/${b.id}/archive`, { tag_id: tag.id, column_id: "done" });
+    expect(await r.json()).toEqual({ ids: [d2.id] });
+    r = await req(app, "POST", `/api/boards/${b.id}/archive`, { column_id: "done" });
+    expect(await r.json()).toEqual({ ids: [d1.id] });
+    r = await req(app, "POST", `/api/boards/${b.id}/archive`, { tag_id: tag.id });
+    expect(await r.json()).toEqual({ ids: [t1.id] });
+    expect((await board(app, b.id)).cards).toHaveLength(0);
+    expect((await board(app, other.id)).cards).toHaveLength(1);
+
+    const undo = await req(app, "POST", `/api/boards/${b.id}/restore`, { card_ids: [t1.id, d2.id, d1.id] });
+    expect(undo.status).toBe(200);
+    expect(((await undo.json()) as { ids: number[] }).ids).toEqual([t1.id, d1.id, d2.id]);
+    const data = await board(app, b.id);
+    expect(data.cards.map((c) => c.title)).toEqual(["t1", "d1", "d2"]); // old order kept
+    // A card deleted after the bulk archive doesn't block undoing the others.
+    await req(app, "POST", `/api/boards/${b.id}/archive`, { column_id: "done" });
+    await req(app, "DELETE", `/api/cards/${d1.id}`);
+    const partial = await req(app, "POST", `/api/boards/${b.id}/restore`, { card_ids: [d1.id, d2.id] });
+    expect(await partial.json()).toEqual({ ids: [d2.id] });
+    // Restoring cards already on the board does nothing.
+    const again = await req(app, "POST", `/api/boards/${b.id}/restore`, { card_ids: [t1.id] });
+    expect(await again.json()).toEqual({ ids: [] });
+  });
+
+  test("bulk routes validate their input", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const other = await createBoard(app, "Other");
+    const foreignTag = await createTag(app, other.id, { name: "x" });
+    const foreignCard = await createCard(app, other.id, { title: "x" });
+    const archiveReq = (body: unknown) => req(app, "POST", `/api/boards/${b.id}/archive`, body);
+    expect((await archiveReq({})).status).toBe(400);
+    expect((await archiveReq({ tag_id: foreignTag.id })).status).toBe(400);
+    expect((await archiveReq({ column_id: "nope" })).status).toBe(400);
+    expect((await req(app, "POST", "/api/boards/999/archive", { column_id: "todo" })).status).toBe(404);
+    const restoreReq = (body: unknown) => req(app, "POST", `/api/boards/${b.id}/restore`, body);
+    expect((await restoreReq({})).status).toBe(400);
+    expect((await restoreReq({ card_ids: [] })).status).toBe(400);
+    expect((await restoreReq({ card_ids: ["x"] })).status).toBe(400);
+    // Ids that aren't archived cards of this board are skipped, not an error.
+    const r = await restoreReq({ card_ids: [foreignCard.id, 99999] });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ids: [] });
+    expect((await req(app, "GET", "/api/boards/999/archived")).status).toBe(404);
+  });
+
+  test("the on-behalf header marks archive and restore events", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const a = await createCard(app, b.id, { title: "a", column_id: "done" });
+    const headers = { "Content-Type": "application/json", "X-Evelane-On-Behalf": "user" };
+    await app.request(`/api/boards/${b.id}/archive`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ column_id: "done" }),
+    });
+    const entry = (await log(app, a.id)).find((e) => e.kind === "archived")!;
+    expect(entry.on_behalf_of).toBe("You");
+  });
+
+  test("adds archived_at when upgrading an old database", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const legacy = new Database(file, { create: true });
+    legacy.exec(`
+      CREATE TABLE boards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        next_card_number INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        number INTEGER NOT NULL,
+        column_id TEXT NOT NULL,
+        position REAL NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO boards (name, next_card_number) VALUES ('Legacy', 2);
+      INSERT INTO cards (board_id, number, column_id, title) VALUES (1, 1, 'todo', 'Old card');
+    `);
+    legacy.close();
+
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = await board(app, 1);
+    expect(data.cards.map((c) => c.title)).toEqual(["Old card"]);
+    expect(data.archived_count).toBe(0);
+    expect((await archive(app, data.cards[0].id, true)).status).toBe(200);
+    expect((await archivedList(app, 1)).map((c) => c.title)).toEqual(["Old card"]);
+    db.close();
+
+    unlinkSync(file);
+  });
+});
+
 // ---------- Board filters ----------
 
 describe("board filters", () => {
