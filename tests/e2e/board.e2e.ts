@@ -1998,3 +1998,25 @@ test.describe("keyboard", () => {
     expect(await ring(page.locator("#board-search"))).toBe(button);
   });
 });
+
+test.describe("drawer layout", () => {
+  test("a long log scrolls the drawer and never shrinks the title or the notes", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A card with a long log", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards["A card with a long log"]}`, { data: { notes: "Some notes" } });
+    for (let i = 0; i < 30; i++) {
+      await request.post(`/api/cards/${f.cards["A card with a long log"]}/events`, { data: { text: `Entry ${i}` } });
+    }
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await open(page, f.boardId);
+    await card(page, "todo", "A card with a long log").click();
+    await expect(page.locator("#log-list .log-entry")).toHaveCount(30);
+    const body = page.locator(".drawer-body");
+    expect(await body.evaluate((e) => e.scrollHeight > e.clientHeight)).toBe(true);
+    for (const sel of ["#card-title", "#card-notes"]) {
+      const el = page.locator(sel);
+      expect(await el.evaluate((e) => e.scrollHeight - e.clientHeight)).toBeLessThanOrEqual(1);
+    }
+    const title = await box(page.locator("#card-title"));
+    expect(title.height).toBeGreaterThan(20);
+  });
+});

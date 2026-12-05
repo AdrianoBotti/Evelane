@@ -1311,6 +1311,13 @@ button.danger {
   gap: var(--space-24);
 }
 
+/* The body scrolls; its parts keep their height. Without this a long log
+   squeezes the title and the notes (fields that hide their overflow) out of
+   sight instead of scrolling. */
+.drawer-body > * {
+  flex-shrink: 0;
+}
+
 .drawer-title {
   resize: none;
   overflow: hidden;
