@@ -1376,11 +1376,30 @@ body:has(#drawer:not(.hidden)) .archive-view {
 }
 
 .archive-table .col-tags {
-  width: 22%;
+  width: 26%;
+}
+
+/* Tags and column names wrap onto more lines instead of being cut. */
+.archive-table td.col-tags,
+.archive-table td.col-column {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.archive-table td.col-tags {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+.archive-table td.col-tags .archive-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .archive-table td.col-tags .card-tag {
-  margin-top: 0;
+  margin: 0;
+  max-width: 100%;
 }
 
 .archive-table .col-column {

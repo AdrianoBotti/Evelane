@@ -840,6 +840,38 @@ test.describe("archive", () => {
     await expect(toolbarButton(page)).toHaveText("Archive (0)");
   });
 
+  test("long tags and column names wrap in the archive table instead of being cut", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "done" }]);
+    const names = ["a rather long tag name for wrapping", "AnUnbrokenTagNameThatIsLongerThanTheCell", "short", "another longish tag"];
+    const tagIds: number[] = [];
+    for (const name of names) {
+      tagIds.push((await (await request.post(`/api/boards/${f.boardId}/tags`, { data: { name } })).json()).id);
+    }
+    await request.patch(`/api/boards/${f.boardId}/columns/done`, { data: { title: "A column with a long name" } });
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { tag_ids: tagIds, archived: true } });
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await open(page, f.boardId);
+    await toolbarButton(page).click();
+
+    // Nothing in the cells is clipped: each fits inside its cell, wrapping onto more lines.
+    const cells = [rows(page).locator("td.col-tags"), rows(page).locator("td.col-column")];
+    for (const cell of [...cells, rows(page).locator("td.col-date")]) {
+      const fits = await cell.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight);
+      expect(fits).toBe(true);
+    }
+    const tagsCell = await box(cells[0]);
+    const chips = rows(page).locator(".card-tag");
+    await expect(chips).toHaveText(names);
+    const tops = new Set<number>();
+    for (let i = 0; i < names.length; i++) {
+      const chip = await box(chips.nth(i));
+      expect(chip.x).toBeGreaterThanOrEqual(tagsCell.x);
+      expect(chip.x + chip.width).toBeLessThanOrEqual(tagsCell.x + tagsCell.width + 0.5);
+      tops.add(Math.round(chip.y));
+    }
+    expect(tops.size).toBeGreaterThan(1); // the chips take more than one line
+  });
+
   test("leaving the archive closes the drawer of an archived card", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "done" }]);
     await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });

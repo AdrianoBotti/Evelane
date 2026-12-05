@@ -599,7 +599,7 @@ function renderArchivedRow(card: Card): string {
     <tr class="archive-row${drawer?.cardId === card.id ? " open" : ""}" data-archived-card="${card.id}" tabindex="0" style="--col-color:${safeColor(col?.color ?? "")}">
       <td class="col-number">#${card.number}</td>
       <td class="col-title" title="${esc(card.title)}">${esc(card.title)}</td>
-      <td class="col-tags">${cardChips(card)}</td>
+      <td class="col-tags"><div class="archive-tags">${cardChips(card)}</div></td>
       <td class="col-column"><span class="dot"></span>${esc(col?.title ?? "")}</td>
       <td class="col-date">${card.archived_at ? formatTime(card.archived_at) : ""}</td>
       <td class="col-actions"><button type="button" data-restore="${card.id}">Restore</button></td>
