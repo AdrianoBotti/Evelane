@@ -13,10 +13,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PORT="${PORT:-4747}"
 URL="http://127.0.0.1:${PORT}/api/boards"
+# Labels the health checks in the request stats (GET /api/stats/summary?agent=server-script).
+AGENT="server-script"
 cd "$ROOT"
 
 running() { pgrep -x evelane >/dev/null; }
-healthy() { curl -fs -o /dev/null --max-time 2 "$URL"; }
+healthy() { curl -fs -o /dev/null --max-time 2 -H "X-Evelane-Agent: $AGENT" "$URL"; }
 
 build() {
   echo "building ./evelane"
