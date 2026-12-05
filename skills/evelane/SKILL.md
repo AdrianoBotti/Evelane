@@ -122,6 +122,7 @@ A convention that works well for agent-driven development. The project's instruc
 4. A genuinely new task gets a new card, tagged however fits (area, phase).
 5. Large tasks: create an epic card, then split it into tasks.
 6. Update the board before reporting work as done, and end the report with one line listing the cards waiting for approval (`#number title`), so the user can approve several at once.
+7. The project's instructions decide which facts its columns and tags hold (for example that a column means "agreed, not started", or which tags every card must carry); follow them, and treat a tag they don't describe as having no agreed meaning. Prefer the column and the log for decisions: every card is in exactly one column and the server writes the log, while a tag can simply be missing. When the user decides something about a card in chat, put it on the board in the same turn, with the `X-Evelane-On-Behalf: user` header.
 
 ## Examples
 

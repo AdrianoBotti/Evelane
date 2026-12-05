@@ -53,12 +53,38 @@ Call the `reviewer` subagent **only when the user asks for a review**, never on 
 
 Track work on the **Evelane** board using the `evelane` skill (`skills/evelane/SKILL.md`). Find it with `GET /api/boards?name=Evelane`.
 
-- Starting a task: move its card to the **In Progress** column, and leave it there until the user approves.
-- Approval is the user's words; the move is yours. Never move a card to **Done** on your own judgment. When the user approves, in any words ("ok", "approved", "good, commit"), move the approved cards to **Done** in the same turn, without asking again. Send that move with the `X-Evelane-On-Behalf: user` header (see the skill), so the log shows it was the user's decision.
-- Feedback rounds reuse the existing card. Genuinely new tasks get a new card, tagged however fits (area, or phase if the user is running one).
+Each fact lives where it cannot go missing: where a card stands, decisions included, is its column (every card is in exactly one); who decided is the log (the server writes it); classification is tags, under the rules in **Tags**. The conversation happens in chat; the board is the durable record.
+
+| Column | Means |
+|---|---|
+| **Backlog** | proposed, not agreed |
+| **To Do** | agreed, not started |
+| **In Progress** | being worked on, or finished and waiting for the user's approval |
+| **Done** | approved by the user |
+| archived from any column but **Done** | rejected or dropped; the reason is in a log note |
+
+- Create cards only in **Backlog**, including the card for a task the user asks for right now.
+- Pick work only from **To Do**, or from **Backlog** when the user explicitly names the card.
+- Every decision the user makes about a card, in any words, lands on the board in the same turn, sent with the `X-Evelane-On-Behalf: user` header (see the skill) so the log shows it was theirs: agreed → **To Do**; "work on #N" → **In Progress**; approved → **Done**; rejected or dropped → archived, with a log note on why. Never make one of these moves on your own judgment, and don't ask again once the user has decided.
+- Starting a task: move its card to **In Progress** and leave it there until the user approves.
+- Feedback rounds reuse the existing card. Genuinely new tasks get a new card.
 - No gate cards and no "awaiting approval" text in notes: a card in **In Progress** is already waiting for the user.
 - Update the board before reporting work as done, and end the report with one line listing the cards waiting in **In Progress** (`#number title`, the card's per-board number), so the user can approve several at once.
 
+## Tags
+
+Tags classify cards, for searching and filtering. They never record status or decisions: that is the column's and the log's job. A tag dimension is kept only if a missing tag is impossible or easy to spot.
+
+| Dimension | Tags | Rule |
+|---|---|---|
+| kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them |
+| source | `AI Suggestion` | added by the agent when it creates its own proposal (see Dogfooding), never removed. A card without it is the user's |
+| epic | `Phase N — …`, or a split epic's tag | the tag is the membership: a card is in the phase or epic exactly when it has the tag |
+
+- Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
+- Mind the limit of 4 tags per card.
+- A tag missing from this table has no agreed meaning: ask the user before relying on it, and add it here once agreed.
+
 ## Dogfooding
 
-You use Evelane while developing it. When an idea comes up for improving the board from a user's point of view (friction, a missing feature, a confusing behavior), add a card to the **Backlog** column of the Evelane board tagged **AI Suggestion**, with a short note on what you hit and why it matters. Don't implement it unless asked.
+You use Evelane while developing it. When an idea comes up for improving the board from a user's point of view (friction, a missing feature, a confusing behavior), add a card to the **Backlog** column of the Evelane board tagged **AI Suggestion** and its kind, with a short note on what you hit and why it matters. Don't implement it unless asked.
