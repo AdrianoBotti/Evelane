@@ -16,6 +16,19 @@ import {
   type SnapshotInfo,
   type SnapshotReason,
 } from "./snapshots";
+import {
+  JournalConflict,
+  beginChangeset,
+  createJournalTables,
+  endChangeset,
+  getChangeset,
+  installJournalTriggers,
+  listChangesets,
+  redoTarget,
+  revertChangeset,
+  undoTarget,
+  type JournalActor,
+} from "./journal";
 
 const DEFAULT_COLUMNS = [
   { id: "backlog", title: "Backlog", color: PALETTE.neutral },
@@ -60,7 +73,9 @@ type EventKind =
   | "split"
   | "archived"
   | "restored"
-  | "snapshot_restored";
+  | "snapshot_restored"
+  | "undone"
+  | "redone";
 type Author = "You" | "Agent";
 interface EventRow {
   id: number;
@@ -91,6 +106,9 @@ export const ON_BEHALF_HEADER = "X-Evelane-On-Behalf";
 // request stats: an id for its conversation, and which tool/model it is.
 export const SESSION_HEADER = "X-Evelane-Session";
 export const AGENT_HEADER = "X-Evelane-Agent";
+// Every write that changed something answers with the id of its changeset
+// (see src/journal.ts), which POST /api/changesets/:id/revert takes.
+export const CHANGESET_HEADER = "X-Evelane-Changeset";
 const STATS_LABEL_MAX = 100;
 const CHANGES_PING_MS = 5000;
 
@@ -111,6 +129,20 @@ function actorOf(c: Context): Actor {
   const author: Author = c.req.header(CLIENT_HEADER)?.trim().toLowerCase() === "web" ? "You" : "Agent";
   const forUser = author === "Agent" && isOnBehalfOfUser(c.req.header(ON_BEHALF_HEADER));
   return { author, onBehalfOf: forUser ? "You" : null };
+}
+
+// Who a changeset belongs to: undo and redo act on the caller's own changes,
+// an agent's told apart by its session.
+function journalActorOf(c: Context): JournalActor {
+  const actor = actorOf(c);
+  return { ...actor, session: actor.author === "Agent" ? statsLabel(c.req.header(SESSION_HEADER)) : null };
+}
+
+// Writes that are not journaled: request stats, snapshots (they have their own
+// undo), and the saved filter, which stays out of the undo stack.
+function isJournaled(method: string, path: string): boolean {
+  if (isStatsPath(path) || path === "/api/snapshots" || path.startsWith("/api/snapshots/")) return false;
+  return !(method === "PUT" && /^\/api\/boards\/\d+\/filters$/.test(path));
 }
 
 function isStatsPath(path: string): boolean {
@@ -314,6 +346,9 @@ interface TagRow {
   color: string;
 }
 
+// The open changeset of a journaled write, for routes that revert.
+type AppEnv = { Variables: { changeset: number } };
+
 export interface StaticAssets {
   html: string;
   css: string;
@@ -486,6 +521,9 @@ export function createDb(path: string): Database {
     );
   }
 
+  createJournalTables(db);
+  installJournalTriggers(db);
+
   // Backfill the default columns for boards created before columns existed.
   const insertColumn = db.query(
     "INSERT INTO columns (id, board_id, title, position, color) VALUES (?, ?, ?, ?, ?)",
@@ -635,7 +673,7 @@ export function createApp(
     // How often to check for changes to snapshot; an hour unless set (tests).
     snapshotIntervalMs?: number;
   } = {},
-): Hono {
+): Hono<AppEnv> {
   if (options.seed !== false) seed(db);
 
   const { logFile = null, assets, snapshotDir } = options;
@@ -650,7 +688,7 @@ export function createApp(
     }
   };
 
-  const app = new Hono();
+  const app = new Hono<AppEnv>();
 
   app.use(async (c, next) => {
     const start = performance.now();
@@ -724,6 +762,87 @@ export function createApp(
     version++;
     for (const notify of watchers) notify(version);
   });
+
+  // Change journal (see src/journal.ts). Writes run one at a time, so the
+  // changeset that is open while a handler awaits is its own; each journaled
+  // write that changed something becomes one changeset.
+  let writeQueue: Promise<void> = Promise.resolve();
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method;
+    if (method === "GET" || method === "HEAD") return next();
+    const previous = writeQueue;
+    let release!: () => void;
+    writeQueue = new Promise<void>((resolve) => (release = resolve));
+    await previous;
+    try {
+      if (!isJournaled(method, c.req.path)) return await next();
+      const id = beginChangeset(db, journalActorOf(c));
+      c.set("changeset", id);
+      try {
+        await next();
+      } finally {
+        // The write has committed: a journal failure is logged, never a 500.
+        try {
+          const kept = endChangeset(db, id);
+          if (kept !== null) c.res.headers.set(CHANGESET_HEADER, String(kept));
+        } catch (err) {
+          log("error", `changeset ${id} not closed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    } finally {
+      release();
+    }
+  });
+
+  // Reverts a changeset inside the open one; a refusal is a 409 with the reason.
+  const revert = (c: Context<AppEnv>, targetId: number, refusedHint = "") => {
+    try {
+      const changeset = revertChangeset(db, targetId, c.get("changeset"), (cardId, kind, text) =>
+        addEvent(db, cardId, kind, text, actorOf(c)),
+      );
+      return c.json({ changeset, reverted: targetId });
+    } catch (err) {
+      if (err instanceof JournalConflict) return c.text(err.message + refusedHint, 409);
+      throw err;
+    }
+  };
+
+  app.get("/api/boards/:id/changesets", (c) => {
+    const id = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
+    const any = db.query("SELECT 1 FROM changesets WHERE board_id = ? LIMIT 1").get(id);
+    if (!board && !any) return c.text("Board not found", 404);
+    const limit = c.req.query("limit") === undefined ? 50 : Number(c.req.query("limit"));
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) return c.text("limit must be 1-500", 400);
+    const before = c.req.query("before");
+    if (before !== undefined && !/^\d+$/.test(before)) return c.text("before must be a changeset id", 400);
+    const changesets = listChangesets(db, id, limit, before === undefined ? null : Number(before));
+    return c.json({
+      changesets,
+      next_before: changesets.length === limit ? changesets[changesets.length - 1].id : null,
+    });
+  });
+
+  app.post("/api/changesets/:id/revert", (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id) || !getChangeset(db, id)) return c.text("Change not found", 404);
+    return revert(c, id);
+  });
+
+  // Undo and redo the caller's own changes on a board (the web UI's are
+  // "You"; an agent's are those of its X-Evelane-Session).
+  for (const action of ["undo", "redo"] as const) {
+    app.post(`/api/boards/:id/${action}`, (c) => {
+      const boardId = Number(c.req.param("id"));
+      if (!db.query("SELECT id FROM boards WHERE id = ?").get(boardId)) return c.text("Board not found", 404);
+      const find = action === "undo" ? undoTarget : redoTarget;
+      const target = find(db, boardId, journalActorOf(c), c.get("changeset"));
+      if (target === null) return c.text(action === "undo" ? "Nothing to undo" : "Nothing to redo", 409);
+      // A change that can't be reverted stops the stack there, rather than
+      // skipping to older ones; History can still revert those one by one.
+      return revert(c, target, ". Older changes can be reverted from History.");
+    });
+  }
 
   // ---------- Snapshots (see src/snapshots.ts) ----------
 

@@ -514,14 +514,20 @@ test.describe("card drawer", () => {
     expect((await (await request.get(`/api/boards/${f.boardId}`)).json()).cards).toEqual([]);
   });
 
-  test("delete from the drawer closes it", async ({ page, request }) => {
+  test("delete from the drawer closes it, without a confirm; Undo brings the card back", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post(`/api/cards/${f.cards.A}/events`, { data: { text: "kept" } });
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
     await page.click("#drawer-delete");
-    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
     await expect(drawer(page)).toBeHidden();
     await expect.poll(() => cardExists(request, f.cards.A)).toBe(false);
+    await expect(page.locator("#toast-message")).toHaveText("Card #1 deleted");
+    await page.click("#toast-undo");
+    await expect(card(page, "todo", "A")).toBeVisible();
+    const log = (await (await request.get(`/api/cards/${f.cards.A}/events`)).json()) as { text: string }[];
+    expect(log.map((e) => e.text)).toEqual(["kept"]);
   });
 
   test("splitting with delete closes the drawer; the tasks appear", async ({ page, request }) => {
@@ -631,9 +637,12 @@ test.describe("card log", () => {
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
     await entries(page).locator(".log-delete").click();
-    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
     await expect(page.locator("#log-list")).toHaveText("No entries yet.");
     expect((await events(request, f.cards.A)).filter((e) => e.kind === "note")).toEqual([]);
+    await expect(page.locator("#toast-message")).toHaveText("Log entry deleted");
+    await page.click("#toast-undo");
+    await expect(entries(page).locator(".log-text")).toHaveText("gone soon");
   });
 
   test("edits a manual entry: Enter saves and marks it edited, Escape cancels", async ({ page, request }) => {
@@ -708,11 +717,12 @@ test.describe("card log", () => {
     ).json();
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
+    // Deleted elsewhere just before this delete reaches the server.
+    await page.route(`**/api/cards/${f.cards.A}/events/${note.id}`, async (route) => {
+      if (route.request().method() === "DELETE") await request.delete(`/api/cards/${f.cards.A}/events/${note.id}`);
+      await route.continue();
+    });
     await entries(page).locator(".log-delete").click();
-    await expect(page.locator("#dialog-message")).toBeVisible();
-    // Deleted elsewhere while the confirmation is open.
-    await request.delete(`/api/cards/${f.cards.A}/events/${note.id}`);
-    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
     await expect(page.locator("#toast-message")).toContainText("Could not delete the entry");
     await expect(page.locator("#log-list")).toHaveText("No entries yet.");
   });
@@ -1306,12 +1316,12 @@ test.describe("click outside the drawer", () => {
     await page.click("#board-search");
     await expect(drawerEl(page)).toBeVisible();
 
-    await page.click("#drawer-delete");
-    await page.locator("#dialog-actions button", { hasText: "Cancel" }).click();
+    await page.click("#drawer-split");
+    await page.click("#split-cancel");
     await expect(drawerEl(page)).toBeVisible();
-    await page.click("#drawer-delete");
-    await page.mouse.click(5, 300); // the dialog's backdrop
-    await expect(page.locator("#dialog")).toBeHidden();
+    await page.click("#drawer-split");
+    await page.mouse.click(5, 300); // the window's backdrop
+    await expect(page.locator("#split-modal")).toBeHidden();
     await expect(drawerEl(page)).toBeVisible();
 
     await page.click('[data-add="backlog"]');
@@ -1625,25 +1635,22 @@ test.describe("filter bar and add column", () => {
     await expect(page.locator(".tag-strip")).toHaveCount(0);
   });
 
-  test("a tag is deleted from its popover, after a confirm", async ({ page, request }) => {
+  test("a tag is deleted from its popover without a confirm; Undo puts it back on its cards", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
     await chip(page, f.tagId).hover();
     await chip(page, f.tagId).locator(".tag-edit").click();
     await page.locator("#popover button", { hasText: "Delete tag" }).click();
-    await expect(page.locator("#dialog-title")).toHaveText('Delete tag "x"?');
-    await expect(page.locator("#dialog-message")).toHaveText("It is removed from 1 card. This can't be undone.");
-    await page.locator("#dialog-actions button", { hasText: "Cancel" }).click();
-    await expect(chip(page, f.tagId)).toBeVisible();
-    await chip(page, f.tagId).hover();
-    await chip(page, f.tagId).locator(".tag-edit").click();
-    await page.locator("#popover button", { hasText: "Delete tag" }).click();
-    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
     await expect(page.locator("#popover")).toBeHidden();
     await expect(chip(page, f.tagId)).toHaveCount(0);
     const d = await (await request.get(`/api/boards/${f.boardId}`)).json();
     expect(d.tags).toEqual([]);
     await expect(card(page, "todo", "A").locator(".card-tag")).toHaveCount(0);
+    await expect(page.locator("#toast-message")).toHaveText('Tag "x" deleted');
+    await page.click("#toast-undo");
+    await expect(chip(page, f.tagId)).toBeVisible();
+    await expect(card(page, "todo", "A").locator(".card-tag")).toHaveText("x");
   });
 
   test("the add-column button is a slim button that ends the columns row", async ({ page, request }) => {
@@ -1864,7 +1871,7 @@ test.describe("columns and tags in place", () => {
     await expect(page.locator("#drawer")).toBeVisible();
   });
 
-  test("after deleting a tag is cancelled, the focus is back on its ⋯", async ({ page, request }) => {
+  test("a name typed for a tag being deleted is dropped", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
     const edit = page.locator(`[data-tag-edit="${f.tagId}"]`);
@@ -1872,13 +1879,12 @@ test.describe("columns and tags in place", () => {
     await page.keyboard.press("Enter");
     await popover(page).locator(".popover-name").fill("not saved");
     await popover(page).locator("button", { hasText: "Delete tag" }).click();
-    await expect(page.locator("#dialog-title")).toHaveText('Delete tag "x"?');
-    await page.keyboard.press("Escape");
-    await expect(edit).toBeFocused();
-    expect((await boardData(request, f.boardId)).tags[0].name).toBe("x");
+    await expect(page.locator("#toast-message")).toHaveText('Tag "x" deleted');
+    await page.click("#toast-undo");
+    await expect.poll(async () => (await boardData(request, f.boardId)).tags.map((t) => t.name)).toEqual(["x"]);
   });
 
-  test("a column with cards isn't offered for delete; an empty one asks first", async ({ page, request }) => {
+  test("a column with cards isn't offered for delete; an empty one goes at once, with Undo", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
     await open(page, f.boardId);
     await page.locator('[data-col="todo"]').hover();
@@ -1887,20 +1893,24 @@ test.describe("columns and tags in place", () => {
     await expect(page.locator("#dialog")).toBeHidden();
     await page.locator('[data-col="backlog"]').hover();
     await page.click('[data-col-delete="backlog"]');
-    await expect(page.locator("#dialog-title")).toHaveText('Delete column "Backlog"?');
-    await page.locator("#dialog-actions button", { hasText: "Delete" }).click();
+    await expect(page.locator("#dialog")).toBeHidden(); // no confirm: the toast has Undo
     await expect(page.locator('[data-col="backlog"]')).toHaveCount(0);
+    await expect(page.locator("#toast-message")).toHaveText('Column "Backlog" deleted');
+    await page.click("#toast-undo");
+    await expect(page.locator("[data-col]").first()).toHaveAttribute("data-col", "backlog");
   });
 
   test("the confirm and split windows share one layout", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
-    await open(page, f.boardId);
-    await card(page, "todo", "A").click();
-    await page.click("#drawer-delete");
-    await expect(page.locator("#dialog-title")).toHaveText("Delete card #1?");
+    await open(page, f.boardId, { sidebarOpen: true });
+    // The board's delete is the one confirm left.
+    await page.locator(".board-item.active .board-name").hover();
+    await page.locator(".board-item.active .board-delete").click();
+    await expect(page.locator("#dialog-title")).toHaveText(/^Delete board /);
     await expect(page.locator("#dialog-actions button").first()).toBeFocused(); // Cancel
     const confirm = await page.locator("#dialog .modal-card").evaluate((e) => [getComputedStyle(e).width, e.firstElementChild!.tagName]);
     await page.keyboard.press("Escape");
+    await card(page, "todo", "A").click();
     await page.click("#drawer-split");
     const split = await page.locator("#split-modal .modal-card").evaluate((e) => [getComputedStyle(e).width, e.firstElementChild!.tagName]);
     expect(split).toEqual(confirm);
@@ -2399,10 +2409,10 @@ test.describe("history", () => {
     await page.click("#history-toggle");
     await expect(page.locator("#history-toggle")).toHaveText("← Back to board");
     await expect(page.locator("#board-search-box")).toBeHidden(); // nothing to search
-    await expect(page.locator(".history-view .empty")).toHaveText("No snapshots of this board yet.");
+    await expect(page.locator(".snapshots-section .empty")).toHaveText("No snapshots of this board yet.");
 
     await page.getByRole("button", { name: "Take snapshot" }).click();
-    const rows = page.locator(".history-row");
+    const rows = page.locator(".snapshots-table .history-row");
     await expect(rows).toHaveCount(1);
     await expect(rows.first().locator(".col-reason")).toHaveText("Taken by hand");
     await expect(rows.first().locator(".col-cards")).toHaveText("1 card");
@@ -2428,15 +2438,55 @@ test.describe("history", () => {
     await expect(page.locator(".card", { hasText: "Kept" })).toHaveCount(0);
   });
 
+  test("lists recent changes from everyone; Revert undoes one, and refuses when it changed since", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, {
+      data: { column_id: "done" },
+      headers: { "X-Evelane-On-Behalf": "user" },
+    });
+    await open(page, f.boardId);
+    await page.click("#history-toggle");
+    const rows = page.locator(".changes-table .history-row");
+    await expect(rows.first().locator(".col-what")).toHaveText('Moved #1 "A" to Done');
+    await expect(rows.first().locator(".col-who")).toHaveText("Agent, for You");
+
+    await rows.first().getByRole("button", { name: "Revert" }).click();
+    await expect(page.locator("#toast-message")).toHaveText('Undo: Moved #1 "A" to Done');
+    await expect(rows.first().locator(".col-what")).toHaveText('Undo: Moved #1 "A" to Done');
+    await expect(rows.first().locator(".col-who")).toHaveText("You");
+    await expect(rows.nth(1).locator(".reverted")).toHaveText("Undone");
+    await expect.poll(async () => (await cardData(request, f.cards.A)).column_id).toBe("todo");
+
+    // Changed again since: reverting the undo (a redo) says why and changes nothing.
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { column_id: "doing" } });
+    await expect(rows.first().locator(".col-what")).toHaveText('Moved #1 "A" to In Progress'); // the list follows live
+    await rows.filter({ hasText: 'Undo: Moved #1 "A" to Done' }).getByRole("button", { name: "Revert" }).click();
+    await expect(page.locator("#toast-message")).toHaveText(
+      `Can't redo: card #1 "A" was changed since (by Agent: Moved #1 "A" to In Progress)`,
+    );
+    expect((await cardData(request, f.cards.A)).column_id).toBe("doing");
+  });
+
+  test("lists every change the journal keeps for the board: the newest 100", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "0", column: "todo" }]);
+    for (let i = 1; i <= 105; i++) await request.patch(`/api/cards/${f.cards["0"]}`, { data: { title: String(i) } });
+    await open(page, f.boardId);
+    await page.click("#history-toggle");
+    await expect(page.locator(".changes-table .history-row")).toHaveCount(100);
+    await expect(page.locator("#changes-heading .count")).toHaveText("100");
+    await expect(page.locator(".changes-section .history-hint")).toContainText("the last 100");
+    await expect(page.locator(".changes-table .history-row").first().locator(".col-what")).toHaveText('Renamed #1 to "105"');
+  });
+
   test("Archive opens from History, and only snapshots holding the board are listed", async ({ page, request }) => {
     await setup(request, [{ title: "A", column: "todo" }]);
     await request.post("/api/snapshots");
     const other = await setup(request, []);
     await open(page, other.boardId);
     await page.click("#history-toggle");
-    await expect(page.locator(".history-view .empty")).toBeVisible(); // the snapshot predates this board
+    await expect(page.locator(".snapshots-section .empty")).toBeVisible(); // the snapshot predates this board
     await page.click("#archive-toggle");
-    await expect(page.locator(".archive-view h3")).toContainText("Archived cards");
+    await expect(page.locator(".archive-view h3", { hasText: "Archived cards" })).toBeVisible();
     await expect(page.locator("#history-toggle")).toHaveText("History");
   });
 
@@ -2448,9 +2498,9 @@ test.describe("history", () => {
       await request.post("/api/snapshots");
       await open(page, f.boardId);
       await page.locator("#history-toggle").tap();
-      const row = page.locator(".history-row").first();
+      const row = page.locator(".snapshots-table .history-row").first();
       await expect(row).toBeVisible();
-      await expect(page.locator(".history-table thead")).toBeHidden();
+      await expect(page.locator(".snapshots-table thead")).toBeHidden();
       const when = await box(row.locator(".col-when"));
       const restore = await box(row.getByRole("button", { name: "Restore" }));
       const reason = await box(row.locator(".col-reason"));
@@ -2459,5 +2509,69 @@ test.describe("history", () => {
       const panel = await box(page.locator(".history-view"));
       expect(restore.x + restore.width).toBeLessThanOrEqual(panel.x + panel.width);
     });
+
+    test("each change is a stacked row: time and Revert, then who and what", async ({ page, request }) => {
+      const f = await setup(request, [{ title: "A card with a rather long title that has to wrap on a phone", column: "todo" }]);
+      await open(page, f.boardId);
+      await page.locator("#history-toggle").tap();
+      const row = page.locator(".changes-table .history-row").first();
+      await expect(row).toBeVisible();
+      await expect(page.locator(".changes-table thead")).toBeHidden();
+      const when = await box(row.locator(".col-when"));
+      const revert = await box(row.getByRole("button", { name: "Revert" }));
+      const what = await box(row.locator(".col-what"));
+      expect(Math.abs(revert.y + revert.height / 2 - (when.y + when.height / 2))).toBeLessThan(8);
+      expect(what.y).toBeGreaterThan(when.y + when.height - 1);
+      const panel = await box(page.locator(".history-view"));
+      expect(revert.x + revert.width).toBeLessThanOrEqual(panel.x + panel.width);
+      expect(what.x + what.width).toBeLessThanOrEqual(panel.x + panel.width);
+    });
+  });
+});
+
+test.describe("undo and redo", () => {
+  test("Ctrl+Z undoes the user's own changes one by one, and Ctrl+Shift+Z redoes them", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const a = card(page, "todo", "A");
+    await a.focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(card(page, "doing", "A")).toBeVisible();
+    await card(page, "doing", "A").focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(card(page, "done", "A")).toBeVisible();
+    // An agent's change is not the user's to undo.
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { notes: "by the agent" } });
+
+    await page.keyboard.press("Control+z");
+    await expect(page.locator("#toast-message")).toHaveText('Undo: Moved #1 "A" to Done');
+    await expect(card(page, "doing", "A")).toBeVisible();
+    await page.keyboard.press("Control+z");
+    await expect(card(page, "todo", "A")).toBeVisible();
+    await page.keyboard.press("Control+z");
+    await expect(page.locator("#toast-message")).toHaveText("Nothing to undo");
+    expect((await cardData(request, f.cards.A)).notes).toBe("by the agent");
+
+    await page.keyboard.press("Control+Shift+z");
+    await expect(card(page, "doing", "A")).toBeVisible();
+    await expect(page.locator("#toast-message")).toHaveText('Redo: Moved #1 "A" to In Progress');
+    await page.keyboard.press("Control+y");
+    await expect(card(page, "done", "A")).toBeVisible();
+    await page.keyboard.press("Control+Shift+z");
+    await expect(page.locator("#toast-message")).toHaveText("Nothing to redo");
+  });
+
+  test("in a text field Ctrl+Z is the field's own undo", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "A").focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(card(page, "doing", "A")).toBeVisible();
+    await page.click("#board-search");
+    await page.keyboard.type("x");
+    await page.keyboard.press("Control+z");
+    await expect(page.locator("#board-search")).toHaveValue("");
+    await expect(page.locator("#toast")).toBeHidden();
+    expect((await cardData(request, f.cards.A)).column_id).toBe("doing");
   });
 });

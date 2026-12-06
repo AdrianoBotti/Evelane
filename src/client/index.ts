@@ -1,4 +1,4 @@
-import { MAX_TAGS_PER_CARD } from "../limits";
+import { MAX_CHANGESETS_PER_BOARD, MAX_TAGS_PER_CARD } from "../limits";
 import { COLUMN_PALETTE, PALETTE, TAG_PALETTE } from "../palette";
 
 interface Board {
@@ -52,6 +52,17 @@ interface Snapshot {
   size: number;
   boards: { id: number; name: string; cards: number }[];
 }
+// One journaled write (see src/journal.ts), as the History panel lists it.
+interface Changeset {
+  id: number;
+  at: string;
+  author: "You" | "Agent";
+  on_behalf_of: "You" | null;
+  kind: "change" | "undo" | "redo";
+  summary: string;
+  reverts: number | null;
+  reverted_by: number | null;
+}
 interface BoardData {
   board: Board;
   columns: Column[];
@@ -74,6 +85,7 @@ let search = "";
 let view: "board" | "archive" | "history" = "board";
 let archivedCards: Card[] = [];
 let snapshots: Snapshot[] = []; // those holding the open board, newest first
+let changesets: Changeset[] = []; // the open board's recent changes, newest first
 // Archive table sort: a header click sorts by it, a second click reverses.
 type ArchiveSortKey = "number" | "title" | "column" | "archived";
 let archiveSort: { key: ArchiveSortKey; dir: 1 | -1 } = { key: "archived", dir: -1 };
@@ -126,6 +138,31 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await send(url, init);
   if (!r.ok) throw new Error(await r.text());
   return r.json() as Promise<T>;
+}
+
+// A write whose changeset the toast can offer to undo. Throws the server's
+// reason when it fails; returns the changeset id (null if nothing changed).
+async function write(url: string, init: RequestInit): Promise<number | null> {
+  const r = await send(url, init);
+  if (!r.ok) throw new Error(await r.text());
+  const id = r.headers.get("X-Evelane-Changeset");
+  return id ? Number(id) : null;
+}
+
+// Reverts one changeset; throws the server's reason when it is refused.
+async function revertChange(id: number): Promise<Changeset> {
+  const r = await send(`/api/changesets/${id}/revert`, { method: "POST" });
+  if (!r.ok) throw new Error(await r.text());
+  return ((await r.json()) as { changeset: Changeset }).changeset;
+}
+
+// The toast's Undo for a changeset: reverts it, then redraws the board.
+function undoChange(id: number | null, boardId: number): (() => Promise<void>) | undefined {
+  if (id === null) return undefined;
+  return async () => {
+    await revertChange(id);
+    if (current?.board.id === boardId) await loadBoard(boardId);
+  };
 }
 
 function esc(s: string): string {
@@ -228,9 +265,9 @@ function renderSidebar() {
     del.title = "Delete board";
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
-      const message = "Its columns, cards and tags are deleted with it. This can't be undone.";
+      const message = "Its columns, cards and tags are deleted with it.";
       if (!(await confirmDialog(`Delete board "${b.name}"?`, message))) return;
-      await api(`/api/boards/${b.id}`, { method: "DELETE" });
+      const changeset = await write(`/api/boards/${b.id}`, { method: "DELETE" });
       await refreshBoards();
       if (current?.board.id === b.id) {
         current = null;
@@ -238,6 +275,12 @@ function renderSidebar() {
       }
       renderSidebar();
       renderBoard();
+      if (changeset === null) return;
+      showToast(`Board "${b.name}" deleted`, async () => {
+        await revertChange(changeset);
+        await refreshBoards();
+        await loadBoard(b.id);
+      });
     });
     li.append(name, rename, del);
     list.appendChild(li);
@@ -700,11 +743,27 @@ const SNAPSHOT_REASONS: Record<string, string> = {
   "cli-restore": "Before a full restore",
 };
 
-// Like the archive: a panel in place of the columns, one row per snapshot.
+// Like the archive: a panel in place of the columns. Recent changes first,
+// one row each with Revert, then the snapshots.
 function renderHistory() {
   if (!current) return;
   const boardId = current.board.id;
   const main = $("#board-content");
+  const changeRows = changesets
+    .map((cs) => {
+      const action =
+        cs.reverted_by !== null
+          ? `<span class="reverted">${cs.kind === "undo" ? "Redone" : "Undone"}</span>`
+          : `<button type="button" data-revert="${cs.id}" aria-label="Revert: ${esc(cs.summary)}">Revert</button>`;
+      return `
+    <tr class="history-row">
+      <td class="col-when"><time datetime="${esc(cs.at)}">${esc(formatTime(cs.at))}</time></td>
+      <td class="col-who">${esc(actorLabel(cs.author, cs.on_behalf_of))}</td>
+      <td class="col-what">${esc(cs.summary)}</td>
+      <td class="col-actions">${action}</td>
+    </tr>`;
+    })
+    .join("");
   const rows = snapshots
     .map((s) => {
       const cards = s.boards.find((b) => b.id === boardId)?.cards ?? 0;
@@ -719,8 +778,25 @@ function renderHistory() {
     .join("");
   main.innerHTML = `
     <div class="archive-view history-view">
+      <section class="history-section changes-section" aria-labelledby="changes-heading">
       <div class="archive-header">
-        <h3>Snapshots <span class="count">${snapshots.length}</span></h3>
+        <h3 id="changes-heading">Recent changes <span class="count">${changesets.length}</span></h3>
+      </div>
+      <p class="history-hint">Changes to this board from everyone, newest first: the last ${MAX_CHANGESETS_PER_BOARD}, from the past 30 days at most. Revert undoes one change, unless what it changed has changed again since. Ctrl+Z and Ctrl+Shift+Z undo and redo your own.</p>
+      ${
+        changesets.length === 0
+          ? `<div class="empty">No changes to this board yet.</div>`
+          : `<table class="archive-table history-table changes-table"><thead><tr>
+              <th class="col-when" scope="col">When</th>
+              <th class="col-who" scope="col">Who</th>
+              <th class="col-what" scope="col">What</th>
+              <th class="col-actions" scope="col"></th>
+            </tr></thead><tbody>${changeRows}</tbody></table>`
+      }
+      </section>
+      <section class="history-section snapshots-section" aria-labelledby="snapshots-heading">
+      <div class="archive-header">
+        <h3 id="snapshots-heading">Snapshots <span class="count">${snapshots.length}</span></h3>
         <span class="spacer"></span>
         <button type="button" data-snapshot-take>Take snapshot</button>
       </div>
@@ -728,19 +804,74 @@ function renderHistory() {
       ${
         snapshots.length === 0
           ? `<div class="empty">No snapshots of this board yet.</div>`
-          : `<table class="archive-table history-table"><thead><tr>
+          : `<table class="archive-table history-table snapshots-table"><thead><tr>
               <th class="col-when" scope="col">Taken</th>
               <th class="col-reason" scope="col">Why</th>
               <th class="col-cards" scope="col">Cards</th>
               <th class="col-actions" scope="col"></th>
             </tr></thead><tbody>${rows}</tbody></table>`
       }
+      </section>
     </div>
   `;
   main.querySelector<HTMLButtonElement>("[data-snapshot-take]")!.addEventListener("click", () => void takeSnapshot());
   for (const b of main.querySelectorAll<HTMLButtonElement>("[data-snapshot-restore]")) {
     b.addEventListener("click", () => void restoreSnapshot(snapshots.find((s) => s.id === b.dataset.snapshotRestore)!));
   }
+  for (const b of main.querySelectorAll<HTMLButtonElement>("[data-revert]")) {
+    b.addEventListener("click", () => void revertFromHistory(Number(b.dataset.revert)));
+  }
+}
+
+// Revert from the History panel; the toast offers to revert the revert.
+async function revertFromHistory(id: number) {
+  if (!current) return;
+  const boardId = current.board.id;
+  let done: Changeset;
+  try {
+    done = await revertChange(id);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+    await loadBoard(boardId);
+    return;
+  }
+  await loadBoard(boardId);
+  showToast(done.summary, undoChange(done.id, boardId));
+  // The row's button is gone: keep the keyboard in the list.
+  if (document.activeElement === document.body) $("#board-content").querySelector<HTMLElement>("[data-revert]")?.focus();
+}
+
+// ---------- Undo and redo ----------
+// Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y) undo and redo the user's own changes on
+// the open board, one changeset at a time, on the server (so they work across
+// reloads). Inside a text field the field's own undo wins.
+
+let undoing = false;
+
+async function undoRedo(action: "undo" | "redo") {
+  if (!current || undoing) return;
+  undoing = true;
+  const boardId = current.board.id;
+  try {
+    await flushDrawer();
+    const r = await send(`/api/boards/${boardId}/${action}`, { method: "POST" });
+    if (!r.ok) {
+      showToast(await r.text());
+      return;
+    }
+    showToast(((await r.json()) as { changeset: Changeset }).changeset.summary);
+  } finally {
+    undoing = false;
+    if (current?.board.id === boardId) await loadBoard(boardId);
+  }
+}
+
+function undoKey(e: KeyboardEvent): "undo" | "redo" | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  const key = e.key.toLowerCase();
+  if (key === "z") return e.shiftKey ? "redo" : "undo";
+  if (key === "y" && !e.shiftKey) return "redo";
+  return null;
 }
 
 async function toggleHistoryView() {
@@ -831,18 +962,13 @@ async function archiveFromCard(card: Card) {
 }
 
 async function archiveWithUndo(cardId: number, number: number, boardId: number) {
-  const setArchived = (archived: boolean) =>
-    api(`/api/cards/${cardId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ archived }),
-    });
-  await setArchived(true);
-  await loadBoard(boardId);
-  showToast(`Card #${number} archived`, async () => {
-    await setArchived(false);
-    if (current?.board.id === boardId) await loadBoard(boardId);
+  const changeset = await write(`/api/cards/${cardId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: true }),
   });
+  await loadBoard(boardId);
+  showToast(`Card #${number} archived`, undoChange(changeset, boardId));
 }
 
 // Archives every card matching the tag and/or column, then offers Undo.
@@ -850,21 +976,17 @@ async function bulkArchive(body: { tag_id?: number; column_id?: string }) {
   if (!current) return;
   await flushDrawer();
   const boardId = current.board.id;
-  const { ids } = await api<{ ids: number[] }>(`/api/boards/${boardId}/archive`, {
+  const r = await send(`/api/boards/${boardId}/archive`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (!r.ok) throw new Error(await r.text());
+  const { ids } = (await r.json()) as { ids: number[] };
+  const changeset = r.headers.get("X-Evelane-Changeset");
   await loadBoard(boardId);
   if (ids.length === 0) return;
-  showToast(`Archived ${plural(ids.length)}`, async () => {
-    await api(`/api/boards/${boardId}/restore`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ card_ids: ids }),
-    });
-    if (current?.board.id === boardId) await loadBoard(boardId);
-  });
+  showToast(`Archived ${plural(ids.length)}`, undoChange(changeset ? Number(changeset) : null, boardId));
 }
 
 // Bulk archives: from a tag's popover, or a column's archive button. No
@@ -996,8 +1118,12 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
     view === "history"
       ? (await api<Snapshot[]>("/api/snapshots")).filter((s) => s.boards.some((b) => b.id === id))
       : [];
+  const changes =
+    view === "history"
+      ? (await api<{ changesets: Changeset[] }>(`/api/boards/${id}/changesets?limit=${MAX_CHANGESETS_PER_BOARD}`)).changesets
+      : [];
   if (seq !== loadSeq) return false;
-  const snapshot = JSON.stringify([view, data, archived, history]);
+  const snapshot = JSON.stringify([view, data, archived, history, changes]);
   if (opts.ifChanged) {
     // A refresh for a change made elsewhere: skip it if this board didn't change,
     // and wait if the user started dragging or renaming in the meantime.
@@ -1010,6 +1136,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   lastSnapshot = snapshot;
   archivedCards = archived;
   snapshots = history;
+  changesets = changes;
   current = data;
   applyFilters(data);
   setPref(PREF_BOARD, String(id));
@@ -1433,19 +1560,26 @@ async function deleteColumn(col: Column) {
     showToast(`Column "${col.title}" has cards: move or archive them first.`);
     return;
   }
-  if (!(await confirmDialog(`Delete column "${col.title}"?`, "This can't be undone."))) return;
-  const r = await send(`/api/boards/${current.board.id}/columns/${col.id}`, {
-    method: "DELETE",
-  });
-  if (!r.ok) showToast(`Could not delete the column: ${await r.text()}`);
-  await loadBoard(current.board.id);
+  // No confirm: the toast offers Undo.
+  const boardId = current.board.id;
+  let changeset: number | null;
+  try {
+    changeset = await write(`/api/boards/${boardId}/columns/${col.id}`, { method: "DELETE" });
+  } catch (e) {
+    showToast(`Could not delete the column: ${e instanceof Error ? e.message : e}`);
+    await loadBoard(boardId);
+    return;
+  }
+  await loadBoard(boardId);
+  showToast(`Column "${col.title}" deleted`, undoChange(changeset, boardId));
 }
 
+// No confirm: the toast offers Undo, which brings the card back with its log.
 async function deleteCard(card: Card) {
-  if (!(await confirmCardDelete(card))) return;
   if (drawer?.cardId === card.id) dropDrawer();
-  await api(`/api/cards/${card.id}`, { method: "DELETE" });
+  const changeset = await write(`/api/cards/${card.id}`, { method: "DELETE" });
   await loadBoard(card.board_id);
+  showToast(`Card #${card.number} deleted`, undoChange(changeset, card.board_id));
 }
 
 // ---------- Tags in place ----------
@@ -1477,18 +1611,18 @@ async function setTagColor(id: number, color: string) {
   await loadBoard(boardId);
 }
 
-// Asks first: deleting is the one tag action that can't be undone.
+// No confirm: the toast offers Undo, which puts the tag back on its cards.
 async function deleteTag(id: number) {
   const tag = current?.tags.find((t) => t.id === id);
   if (!tag || !current) return;
-  // A name typed for a tag about to go is dropped; the dialog returns to ⋯.
+  const boardId = current.board.id;
+  // A name typed for a tag about to go is dropped; focus goes back to ⋯ (or the column, once ⋯ is gone).
   closePopover({ cancel: true, focusAnchor: true });
-  const uses = tag.count > 0 ? `It is removed from ${plural(tag.count)}. ` : "";
-  if (!(await confirmDialog(`Delete tag "${tag.name}"?`, `${uses}This can't be undone.`))) return;
-  await api(`/api/tags/${id}`, { method: "DELETE" });
+  const changeset = await write(`/api/tags/${id}`, { method: "DELETE" });
   filterWith.delete(id);
   filterWithout.delete(id);
-  await loadBoard(current.board.id);
+  await loadBoard(boardId);
+  showToast(`Tag "${tag.name}" deleted`, undoChange(changeset, boardId));
 }
 
 // ---------- Popover ----------
@@ -1635,7 +1769,7 @@ function renderPopover(): boolean {
     const actions = document.createElement("div");
     actions.className = "popover-actions";
     if (tag.count > 0) actions.appendChild(popoverButton(`Archive ${plural(tag.count)}`, () => void archiveByTag(tagId)));
-    actions.appendChild(popoverButton("Delete tag…", () => void deleteTag(tagId), "danger"));
+    actions.appendChild(popoverButton("Delete tag", () => void deleteTag(tagId), "danger"));
     el.appendChild(actions);
     if (nameFocused) name.focus();
   } else if (t.kind === "column") {
@@ -2284,14 +2418,21 @@ async function addLogEntry() {
   await loadLog();
 }
 
+// No confirm: the toast offers Undo.
 async function deleteLogEntry(ev: CardEvent) {
-  if (!(await confirmDialog("Delete this log entry?", "This can't be undone."))) return;
+  let changeset: number | null = null;
   try {
-    await api(`/api/cards/${ev.card_id}/events/${ev.id}`, { method: "DELETE" });
+    changeset = await write(`/api/cards/${ev.card_id}/events/${ev.id}`, { method: "DELETE" });
   } catch (e) {
     showToast(`Could not delete the entry: ${e instanceof Error ? e.message : e}`);
   }
   await loadLog(); // show the log as it is now, either way
+  if (changeset === null) return;
+  const id = changeset;
+  showToast("Log entry deleted", async () => {
+    await revertChange(id);
+    if (drawer?.cardId === ev.card_id) await loadLog();
+  });
 }
 
 async function closeDrawer(opts: { refocus?: boolean } = {}) {
@@ -2320,10 +2461,7 @@ async function deleteFromDrawer() {
   if (!drawer || drawer.mode !== "edit" || !current) return;
   const card = findCard(drawer.cardId!);
   if (!card) return;
-  if (!(await confirmCardDelete(card))) return;
-  dropDrawer();
-  await api(`/api/cards/${card.id}`, { method: "DELETE" });
-  await loadBoard(card.board_id);
+  await deleteCard(card);
 }
 
 function openSplit(card: Card) {
@@ -2370,7 +2508,8 @@ async function confirmSplit() {
 
 // ---------- Dialogs ----------
 
-// The one window left besides split: confirming what can't be undone. Both
+// The one window left besides split: confirming a board's deletion, the one
+// delete whose Undo goes when the toast does (the board leaves the screen). Both
 // share the layout: a title, a line of text, then Cancel and the action.
 function confirmDialog(title: string, message: string, confirmLabel = "Delete"): Promise<boolean> {
   return new Promise((resolve) => {
@@ -2388,13 +2527,6 @@ function confirmDialog(title: string, message: string, confirmLabel = "Delete"):
     show($("#dialog"));
     cancel.focus(); // the safe choice is the default
   });
-}
-
-function confirmCardDelete(card: Card): Promise<boolean> {
-  return confirmDialog(
-    `Delete card #${card.number}?`,
-    `"${card.title}" and its log are deleted. This can't be undone; Archive keeps the card instead.`,
-  );
 }
 
 function closeDialog(value: boolean) {
@@ -2610,8 +2742,8 @@ function wire() {
     if (!undo) return;
     try {
       await undo();
-    } catch {
-      showToast("Undo failed. The cards are still in the archive.");
+    } catch (e) {
+      showToast(`Undo failed: ${e instanceof Error ? e.message : e}`);
       if (current) await loadBoard(current.board.id);
     }
   });
@@ -2667,6 +2799,16 @@ function wire() {
       searchInput.blur();
     }
   });
+  document.addEventListener("keydown", (e) => {
+    const action = undoKey(e);
+    if (!action || !current) return;
+    const el = document.activeElement as HTMLElement | null;
+    if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
+    if (document.querySelector(".modal:not(.hidden)")) return;
+    e.preventDefault();
+    void undoRedo(action);
+  });
+
   // "/" focuses the search box, unless the user is typing or a modal is open.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || !current) return;

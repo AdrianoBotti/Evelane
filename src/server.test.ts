@@ -5,6 +5,8 @@ import { mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "nod
 import { Database } from "bun:sqlite";
 import { createApp, createDb } from "./server";
 import { pruneSnapshots, restoreDatabase, type SnapshotInfo } from "./snapshots";
+import { journaledColumns } from "./journal";
+import { MAX_CHANGESETS_PER_BOARD } from "./limits";
 
 // ---------- Helpers ----------
 
@@ -1731,7 +1733,9 @@ describe("card log", () => {
 
   test("adds edited_by to a log that already has edited_at", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    const old = createDb(file);
+    createDb(file).close();
+    // A plain connection: createDb's journal triggers name every column.
+    const old = new Database(file);
     old.exec("ALTER TABLE card_events DROP COLUMN edited_by");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Card')");
@@ -1857,7 +1861,9 @@ describe("card log", () => {
 
   test("adds the on-behalf columns to a log created before them", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    const old = createDb(file);
+    createDb(file).close();
+    // A plain connection: createDb's journal triggers name every column.
+    const old = new Database(file);
     old.exec("ALTER TABLE card_events DROP COLUMN on_behalf_of");
     old.exec("ALTER TABLE card_events DROP COLUMN edited_on_behalf_of");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
@@ -2231,6 +2237,430 @@ describe("request stats", () => {
     const boards = await (await agentReq(app, "GET", "/api/boards")).json();
     expect(boards.map((b: Board) => b.name)).toEqual(["Old"]);
     expect((await statsRows(app)).map((r) => r.route)).toEqual(["/api/boards"]);
+    db.close();
+    unlinkSync(file);
+  });
+});
+
+// ---------- Change journal: undo, redo, revert ----------
+
+describe("change journal", () => {
+  const WEB = { "Content-Type": "application/json", "X-Evelane-Client": "web" };
+  const web = (app: Fresh["app"], method: string, path: string, body?: unknown) =>
+    app.request(path, { method, headers: WEB, body: body === undefined ? undefined : JSON.stringify(body) });
+  const agent = (app: Fresh["app"], method: string, path: string, body?: unknown, session = "s1") =>
+    app.request(path, {
+      method,
+      headers: { "Content-Type": "application/json", "X-Evelane-Session": session },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  interface Changeset {
+    id: number;
+    board_id: number;
+    author: string;
+    on_behalf_of: string | null;
+    kind: string;
+    summary: string;
+    reverts: number | null;
+    reverted_by: number | null;
+  }
+  const changesets = async (app: Fresh["app"], boardId: number, query = "") =>
+    ((await (await req(app, "GET", `/api/boards/${boardId}/changesets${query}`)).json()) as { changesets: Changeset[] })
+      .changesets;
+  const card = async (app: Fresh["app"], id: number) => (await req(app, "GET", `/api/cards/${id}`)).json() as Promise<Card>;
+  const changesetOf = (r: Response) => Number(r.headers.get("X-Evelane-Changeset"));
+
+  test("each write that changes something is one changeset, with who and what", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = (await (await web(app, "POST", `/api/boards/${b.id}/cards`, { title: "Fix login" })).json()) as Card;
+    const moved = await web(app, "PATCH", `/api/cards/${c.id}`, { column_id: "done" });
+    expect(changesetOf(moved)).toBeGreaterThan(0);
+    // Nothing changed: no changeset, no header.
+    const same = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "Fix login" });
+    expect(same.headers.get("X-Evelane-Changeset")).toBeNull();
+    const list = await changesets(app, b.id);
+    expect(list.map((s) => s.summary)).toEqual([
+      'Moved #1 "Fix login" to Done',
+      'Created #1 "Fix login"',
+      'Created board "Test Board"',
+    ]);
+    expect(list[0]).toMatchObject({ id: changesetOf(moved), author: "You", on_behalf_of: null, kind: "change", reverts: null, reverted_by: null });
+    expect(list[2].author).toBe("Agent");
+  });
+
+  test("saved filters, request stats and snapshots are not journaled", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await createTag(app, b.id, { name: "x" });
+    const before = (await changesets(app, b.id)).length;
+    const r = await web(app, "PUT", `/api/boards/${b.id}/filters`, { with: [t.id] });
+    expect(r.headers.get("X-Evelane-Changeset")).toBeNull();
+    expect((await changesets(app, b.id)).length).toBe(before);
+  });
+
+  test("lists a board's changesets newest first, in pages", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    for (const title of ["a", "b", "c"]) await createCard(app, b.id, { title });
+    const r = await req(app, "GET", `/api/boards/${b.id}/changesets?limit=2`);
+    const page = (await r.json()) as { changesets: Changeset[]; next_before: number };
+    expect(page.changesets.map((s) => s.summary)).toEqual(['Created #3 "c"', 'Created #2 "b"']);
+    const next = await changesets(app, b.id, `?limit=2&before=${page.next_before}`);
+    expect(next.map((s) => s.summary)).toEqual(['Created #1 "a"', 'Created board "Test Board"']);
+    expect((await req(app, "GET", `/api/boards/${b.id}/changesets?limit=0`)).status).toBe(400);
+    expect((await req(app, "GET", `/api/boards/${b.id}/changesets?before=x`)).status).toBe(400);
+    expect((await req(app, "GET", "/api/boards/999/changesets")).status).toBe(404);
+  });
+
+  test("summaries name what changed", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await createTag(app, b.id, { name: "bug" });
+    const c = await createCard(app, b.id, { title: "One" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { tag_ids: [t.id] });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { title: "Uno" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { notes: "n" });
+    await req(app, "POST", `/api/cards/${c.id}/events`, { text: "hi" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { archived: true });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { archived: false });
+    await req(app, "PATCH", `/api/tags/${t.id}`, { name: "defect" });
+    await req(app, "POST", `/api/boards/${b.id}/columns`, { title: "Review" });
+    await req(app, "PATCH", `/api/boards/${b.id}/columns/col`, { title: "QA" });
+    await req(app, "PATCH", `/api/boards/${b.id}`, { name: "Renamed" });
+    await req(app, "POST", `/api/cards/${c.id}/split`, { tasks: ["x", "y"] });
+    expect((await changesets(app, b.id)).map((s) => s.summary).reverse().slice(2)).toEqual([
+      'Created #1 "One"',
+      'Changed the tags of #1 "One"',
+      'Renamed #1 to "Uno"',
+      'Edited the notes of #1 "Uno"',
+      'Added a log entry to #1 "Uno"',
+      'Archived #1 "Uno"',
+      'Restored #1 "Uno"',
+      'Renamed tag "bug" to "defect"',
+      'Added column "Review"',
+      'Renamed column "Review" to "QA"',
+      'Renamed the board to "Renamed"',
+      "Split #1 into 2 cards",
+    ]);
+  });
+
+  test("undo and redo act on the caller's own latest change", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "A" });
+    await web(app, "PATCH", `/api/cards/${c.id}`, { column_id: "todo" });
+    await web(app, "PATCH", `/api/cards/${c.id}`, { column_id: "done" });
+    // An agent's change in between is not the user's to undo.
+    await agent(app, "PATCH", `/api/cards/${c.id}`, { notes: "agent" });
+
+    const u1 = await web(app, "POST", `/api/boards/${b.id}/undo`);
+    expect(u1.status).toBe(200);
+    const body = (await u1.json()) as { changeset: Changeset; reverted: number };
+    expect(body.changeset).toMatchObject({ kind: "undo", author: "You", summary: 'Undo: Moved #1 "A" to Done' });
+    expect((await card(app, c.id)).column_id).toBe("todo");
+    expect((await card(app, c.id)).notes).toBe("agent");
+    await web(app, "POST", `/api/boards/${b.id}/undo`);
+    expect((await card(app, c.id)).column_id).toBe("backlog");
+    // Card creation was the agent's: nothing more for the user to undo.
+    const none = await web(app, "POST", `/api/boards/${b.id}/undo`);
+    expect(none.status).toBe(409);
+    expect(await none.text()).toBe("Nothing to undo");
+
+    // Redo goes forward in order: To Do, then Done.
+    const r1 = await web(app, "POST", `/api/boards/${b.id}/redo`);
+    expect(((await r1.json()) as { changeset: Changeset }).changeset.summary).toBe('Redo: Moved #1 "A" to To Do');
+    expect((await card(app, c.id)).column_id).toBe("todo");
+    await web(app, "POST", `/api/boards/${b.id}/redo`);
+    expect((await card(app, c.id)).column_id).toBe("done");
+    expect((await web(app, "POST", `/api/boards/${b.id}/redo`)).status).toBe(409);
+    // Undo after redo undoes the redo.
+    await web(app, "POST", `/api/boards/${b.id}/undo`);
+    expect((await card(app, c.id)).column_id).toBe("todo");
+  });
+
+  test("a new change ends the redo chain", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "A" });
+    await web(app, "PATCH", `/api/cards/${c.id}`, { column_id: "todo" });
+    await web(app, "POST", `/api/boards/${b.id}/undo`);
+    await web(app, "PATCH", `/api/cards/${c.id}`, { title: "B" });
+    const r = await web(app, "POST", `/api/boards/${b.id}/redo`);
+    expect(r.status).toBe(409);
+    expect(await r.text()).toBe("Nothing to redo");
+  });
+
+  test("agents undo their own session's changes", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "A" });
+    await agent(app, "PATCH", `/api/cards/${c.id}`, { title: "by s1" }, "s1");
+    await agent(app, "PATCH", `/api/cards/${c.id}`, { notes: "by s2" }, "s2");
+    expect((await agent(app, "POST", `/api/boards/${b.id}/undo`, undefined, "s1")).status).toBe(200);
+    const now = await card(app, c.id);
+    expect(now.title).toBe("A");
+    expect(now.notes).toBe("by s2");
+  });
+
+  test("undo refuses when a row was changed since, naming who changed it", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "A" });
+    await web(app, "PATCH", `/api/cards/${c.id}`, { column_id: "todo" });
+    await agent(app, "PATCH", `/api/cards/${c.id}`, { column_id: "doing" });
+    const r = await web(app, "POST", `/api/boards/${b.id}/undo`);
+    expect(r.status).toBe(409);
+    expect(await r.text()).toBe(
+      `Can't undo: card #1 "A" was changed since (by Agent: Moved #1 "A" to In Progress). Older changes can be reverted from History.`,
+    );
+    expect((await card(app, c.id)).column_id).toBe("doing");
+    // A refused undo leaves no changeset behind.
+    expect((await changesets(app, b.id))[0].summary).toBe('Moved #1 "A" to In Progress');
+  });
+
+  test("a reorder by someone else does not block undoing a move", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const a = await createCard(app, b.id, { title: "A" });
+    const x = await createCard(app, b.id, { title: "X", column_id: "done" });
+    const y = await createCard(app, b.id, { title: "Y", column_id: "done" });
+    await web(app, "PATCH", `/api/cards/${a.id}`, { column_id: "done", position: 0 });
+    await agent(app, "PATCH", `/api/cards/${y.id}`, { position: 1 }); // A, Y, X
+    expect((await web(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    const data = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
+    expect(data.cards.filter((c) => c.column_id === "done").map((c) => [c.title, c.position])).toEqual([
+      ["Y", 0],
+      ["X", 1],
+    ]);
+    expect(data.cards.find((c) => c.id === a.id)!.column_id).toBe("backlog");
+    expect(x.id).toBeGreaterThan(0);
+  });
+
+  test("undoing a reorder puts the column back in order", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    for (const title of ["A", "B", "C"]) await createCard(app, b.id, { title });
+    const data0 = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
+    const cId = data0.cards[2].id;
+    const r = await web(app, "PATCH", `/api/cards/${cId}`, { position: 0 });
+    expect((await changesets(app, b.id))[0].summary).toBe('Reordered #3 "C"');
+    await req(app, "POST", `/api/changesets/${changesetOf(r)}/revert`);
+    const data = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
+    expect(data.cards.map((c) => c.title)).toEqual(["A", "B", "C"]);
+  });
+
+  test("deleting a card, a tag, a column or a board can be undone", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await createTag(app, b.id, { name: "x" });
+    const c = await createCard(app, b.id, { title: "A", tag_ids: [t.id], notes: "keep me" });
+    await req(app, "POST", `/api/cards/${c.id}/events`, { text: "a note" });
+
+    const delCard = await web(app, "DELETE", `/api/cards/${c.id}`);
+    expect((await changesets(app, b.id))[0].summary).toBe('Deleted #1 "A"');
+    expect((await req(app, "POST", `/api/changesets/${changesetOf(delCard)}/revert`)).status).toBe(200);
+    const back = await card(app, c.id);
+    expect(back).toMatchObject({ number: 1, title: "A", notes: "keep me", tag_ids: [t.id] });
+    const log = (await (await req(app, "GET", `/api/cards/${c.id}/events?all=1`)).json()) as { kind: string; text: string }[];
+    expect(log.map((e) => e.kind)).toEqual(["created", "note", "undone"]);
+    expect(log[2].text).toBe('Undone: Deleted #1 "A"');
+
+    const delTag = await web(app, "DELETE", `/api/tags/${t.id}`);
+    await req(app, "POST", `/api/changesets/${changesetOf(delTag)}/revert`);
+    expect((await card(app, c.id)).tag_ids).toEqual([t.id]);
+
+    await req(app, "POST", `/api/boards/${b.id}/columns`, { title: "Extra" });
+    const delCol = await web(app, "DELETE", `/api/boards/${b.id}/columns/col`);
+    await req(app, "POST", `/api/changesets/${changesetOf(delCol)}/revert`);
+    const cols = ((await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData).columns;
+    expect(cols.map((col) => col.title)).toEqual(["Backlog", "To Do", "In Progress", "Done", "Extra"]);
+
+    const delBoard = await web(app, "DELETE", `/api/boards/${b.id}`);
+    expect((await req(app, "GET", `/api/boards/${b.id}`)).status).toBe(404);
+    // A deleted board's changesets stay listed, so its deletion can be undone.
+    expect((await changesets(app, b.id))[0].summary).toBe('Deleted board "Test Board"');
+    expect((await req(app, "POST", `/api/changesets/${changesetOf(delBoard)}/revert`)).status).toBe(200);
+    const restored = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
+    expect(restored.cards.map((x) => x.title)).toEqual(["A"]);
+    expect(restored.tags.map((x) => x.name)).toEqual(["x"]);
+  });
+
+  test("undoing a card's creation keeps its number taken", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await web(app, "POST", `/api/boards/${b.id}/cards`, { title: "A" });
+    await web(app, "POST", `/api/boards/${b.id}/undo`);
+    expect((await req(app, "GET", `/api/cards/${((await r.json()) as Card).id}`)).status).toBe(404);
+    expect((await createCard(app, b.id, { title: "B" })).number).toBe(2);
+  });
+
+  test("undoing a creation refuses when something was added to it since", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await web(app, "POST", `/api/boards/${b.id}/cards`, { title: "A" });
+    const c = (await r.json()) as Card;
+    await agent(app, "POST", `/api/cards/${c.id}/events`, { text: "later note" });
+    const u = await req(app, "POST", `/api/changesets/${changesetOf(r)}/revert`);
+    expect(u.status).toBe(409);
+    expect(await u.text()).toBe(`Can't undo: a log entry of card #1 "A" was added since`);
+    expect((await req(app, "GET", `/api/cards/${c.id}`)).status).toBe(200);
+  });
+
+  test("undo refuses when what it puts back depends on something deleted since", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await createTag(app, b.id, { name: "x" });
+    const c = await createCard(app, b.id, { title: "A", tag_ids: [t.id] });
+    const untag = await web(app, "PATCH", `/api/cards/${c.id}`, { tag_ids: [] });
+    await req(app, "DELETE", `/api/tags/${t.id}`);
+    const u = await req(app, "POST", `/api/changesets/${changesetOf(untag)}/revert`);
+    expect(u.status).toBe(409);
+    expect(await u.text()).toBe("Can't undo: something it needs was deleted since");
+
+    await req(app, "POST", `/api/boards/${b.id}/columns`, { title: "Extra" });
+    const move = await web(app, "PATCH", `/api/cards/${c.id}`, { column_id: "col" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { archived: true });
+    await req(app, "DELETE", `/api/boards/${b.id}/columns/col`); // moves the archived card to Backlog
+    await req(app, "PATCH", `/api/cards/${c.id}`, { archived: false });
+    const u2 = await req(app, "POST", `/api/changesets/${changesetOf(move)}/revert`);
+    expect(u2.status).toBe(409);
+  });
+
+  test("a changeset is reverted once; reverting the revert redoes it", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "A" });
+    const m = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "B" });
+    const u = await agent(app, "POST", `/api/changesets/${changesetOf(m)}/revert`);
+    const undo = ((await u.json()) as { changeset: Changeset }).changeset;
+    expect(undo).toMatchObject({ kind: "undo", author: "Agent", reverts: changesetOf(m) });
+    const again = await req(app, "POST", `/api/changesets/${changesetOf(m)}/revert`);
+    expect(again.status).toBe(409);
+    expect(await again.text()).toBe("Already undone");
+    const r = await req(app, "POST", `/api/changesets/${undo.id}/revert`);
+    expect(((await r.json()) as { changeset: Changeset }).changeset).toMatchObject({ kind: "redo", summary: 'Redo: Renamed #1 to "B"' });
+    expect((await card(app, c.id)).title).toBe("B");
+    const list = await changesets(app, b.id);
+    expect(list.find((s) => s.id === changesetOf(m))!.reverted_by).toBe(undo.id);
+    expect((await req(app, "POST", "/api/changesets/9999/revert")).status).toBe(404);
+  });
+
+  test("revert on the user's behalf is credited to them", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "A" });
+    const m = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "B" });
+    const r = await app.request(`/api/changesets/${changesetOf(m)}/revert`, {
+      method: "POST",
+      headers: { "X-Evelane-On-Behalf": "user" },
+    });
+    expect(((await r.json()) as { changeset: Changeset }).changeset.on_behalf_of).toBe("You");
+    const log = (await (await req(app, "GET", `/api/cards/${c.id}/events?all=1`)).json()) as { kind: string; on_behalf_of: string | null }[];
+    expect(log.at(-1)).toMatchObject({ kind: "undone", on_behalf_of: "You" });
+  });
+
+  test("changesets older than the retention are dropped", async () => {
+    const { app, db } = fresh();
+    const b = await createBoard(app);
+    db.query("UPDATE changesets SET at = '2000-01-01T00:00:00Z'").run();
+    await createCard(app, b.id, { title: "A" });
+    expect((await changesets(app, b.id)).map((s) => s.summary)).toEqual(['Created #1 "A"']);
+    expect((db.query("SELECT COUNT(*) AS n FROM changes WHERE changeset_id NOT IN (SELECT id FROM changesets)").get() as { n: number }).n).toBe(0);
+  });
+
+  test("a board keeps only its newest changesets, without touching other boards'", async () => {
+    const { app, db } = fresh();
+    const b = await createBoard(app, "Busy");
+    const other = await createBoard(app, "Quiet");
+    await createCard(app, other.id, { title: "kept" });
+    const c = await createCard(app, b.id, { title: "0" });
+    for (let i = 1; i <= MAX_CHANGESETS_PER_BOARD; i++) await req(app, "PATCH", `/api/cards/${c.id}`, { title: String(i) });
+    const list = await changesets(app, b.id, `?limit=500`);
+    expect(list.length).toBe(MAX_CHANGESETS_PER_BOARD);
+    expect(list[0].summary).toBe(`Renamed #1 to "${MAX_CHANGESETS_PER_BOARD}"`);
+    expect(list.at(-1)!.summary).toBe('Renamed #1 to "1"'); // board and card creation dropped
+    expect((await changesets(app, other.id)).map((s) => s.summary)).toEqual(['Created #1 "kept"', 'Created board "Quiet"']);
+    const orphans = db.query("SELECT COUNT(*) AS n FROM changes WHERE changeset_id NOT IN (SELECT id FROM changesets)").get() as { n: number };
+    expect(orphans.n).toBe(0);
+  });
+
+  test("snapshot restores are not journaled and older changes then refuse", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-journal-"));
+    try {
+      const db = createDb(":memory:");
+      const app = createApp(db, { seed: false, snapshotDir: dir });
+      const b = await createBoard(app);
+      const c = await createCard(app, b.id, { title: "A" });
+      const snap = (await (await req(app, "POST", "/api/snapshots")).json()) as SnapshotInfo;
+      const m = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "B" });
+      const restore = await req(app, "POST", `/api/snapshots/${snap.id}/restore`, { board_id: b.id });
+      expect(restore.headers.get("X-Evelane-Changeset")).toBeNull();
+      const u = await req(app, "POST", `/api/changesets/${changesetOf(m)}/revert`);
+      expect(u.status).toBe(409);
+      expect(await u.text()).toBe(`Can't undo: card #1 "A" was changed since`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the triggers record every column of every journaled table", () => {
+    const { db } = fresh();
+    for (const [table, columns] of Object.entries(journaledColumns())) {
+      const schema = (db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+      expect([table, [...columns].sort()]).toEqual([table, [...schema].sort()]);
+    }
+  });
+
+  test("undoing a split brings the epic back with its tags and removes the tasks", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const epic = await createCard(app, b.id, { title: "Epic", notes: "plan" });
+    await req(app, "POST", `/api/cards/${epic.id}/events`, { text: "a note" });
+    const r = await web(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["T1", "T2"] });
+    const { tags, tasks } = (await r.json()) as { tags: Tag[]; tasks: { id: number }[] };
+    expect((await changesets(app, b.id))[0].summary).toBe("Split #1 into 2 cards");
+    expect((await web(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    expect(await card(app, epic.id)).toMatchObject({ title: "Epic", notes: "plan", tag_ids: [] });
+    for (const t of tasks) expect((await req(app, "GET", `/api/cards/${t.id}`)).status).toBe(404);
+    // The epic had no tags, so the split made one; undo takes it away again.
+    const data = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
+    expect(data.tags.map((t) => t.id)).not.toContain(tags[0].id);
+    expect((await web(app, "POST", `/api/boards/${b.id}/redo`)).status).toBe(200);
+    expect((await req(app, "GET", `/api/cards/${epic.id}`)).status).toBe(404);
+    expect((await card(app, tasks[0].id)).tag_ids).toEqual([tags[0].id]);
+  });
+
+  test("undoing a tag's deletion refuses when a tag of that name was made since", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await createTag(app, b.id, { name: "x" });
+    const del = await web(app, "DELETE", `/api/tags/${t.id}`);
+    await createTag(app, b.id, { name: "x" });
+    const u = await req(app, "POST", `/api/changesets/${changesetOf(del)}/revert`);
+    expect(u.status).toBe(409);
+    expect(await u.text()).toBe("Can't undo: something with the same name was created since");
+  });
+
+  test("adds the journal when upgrading an old database", async () => {
+    const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+    const legacy = new Database(file, { create: true });
+    legacy.exec(`
+      CREATE TABLE boards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        next_card_number INTEGER NOT NULL DEFAULT 1
+      );
+      INSERT INTO boards (name) VALUES ('Legacy');
+    `);
+    legacy.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const c = await createCard(app, 1, { title: "A" });
+    expect((await changesets(app, 1)).map((s) => s.summary)).toEqual(['Created #1 "A"']);
+    expect((await req(app, "POST", "/api/boards/1/undo")).status).toBe(200);
+    expect((await req(app, "GET", `/api/cards/${c.id}`)).status).toBe(404);
     db.close();
     unlinkSync(file);
   });

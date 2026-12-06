@@ -30,9 +30,10 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
 - `public/` — `index.html`, `style.css` (design tokens at the top), icons
 - `src/palette.ts` — default column and tag colors, shared by server and client
-- `src/limits.ts` — limits shared by server and client (tags per card)
+- `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled, snapshot at start, `evelane restore`
+- `src/journal.ts` — the change journal behind undo, redo and History's Revert: TEMP triggers record each write request's row changes as a changeset; reverting refuses when a changed field was changed again since
 - `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/server.ts`
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest

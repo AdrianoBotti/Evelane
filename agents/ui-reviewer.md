@@ -85,8 +85,10 @@ uses them:
    then the action). Everything else happens in place: rename a column or
    start a new one inline; pick a color or a tag's actions in a popover
    anchored to its control (no backdrop, Escape or a press outside closes it).
-   Undoable actions such as archiving don't confirm: the toast offers Undo. No
-   windows inside the drawer.
+   Undoable actions such as archiving and deleting a card, column, tag or log
+   entry don't confirm: the toast offers Undo. The exception is deleting a
+   board: it leaves the screen, so its Undo goes when the toast does, and it
+   still confirms. No windows inside the drawer.
 2. **Every action is reachable by mouse, keyboard and touch.** Nothing only on
    hover: a control that appears on hover also appears while its item (card,
    column header, board, tag) has keyboard focus (`:focus-visible`, not mouse

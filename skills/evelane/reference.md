@@ -30,6 +30,17 @@ Archiving takes a card off the board without deleting it: it keeps its column, n
 
 Archiving the user's cards is the user's decision: do it when asked (with the on-behalf header), not to tidy up on your own.
 
+## Undo, redo and history
+
+The server journals every write that changes something (saved filters, snapshots and request stats aside) as a **changeset**: the rows it changed, who made it and a one-line summary. The response to such a write carries its id in the `X-Evelane-Changeset` header. Reverting a changeset puts its rows back as they were; it is refused (409, with the reason and who changed what since) when a field it changed has been changed again since, or something it needs was deleted. A revert is a changeset of its own (`kind` `undo`, or `redo` when it reverts an undo), so reverting it again redoes the change. Each card it touched gets an automatic `undone` or `redone` log entry; automatic events are never removed. A board keeps its newest 100 changesets, none older than 30 days; snapshots cover older ones.
+
+- `GET /api/boards/:id/changesets` — the board's changesets, newest first: `{changesets: [{id, board_id, at, author, on_behalf_of, kind, summary, reverts, reverted_by}], next_before}`; `kind` is `change`, `undo` or `redo`; `reverts` is the changeset an undo or redo reverted, `reverted_by` the one that reverted this one (null if none); `limit` 1–500 (default 50), next page with `before=<next_before>`. Still answers for a deleted board, so its deletion can be undone
+- `POST /api/changesets/:id/revert` — revert one changeset, anyone's → `{changeset, reverted}`: the new changeset and the id reverted; 409 if it was already reverted or something changed since
+- `POST /api/boards/:id/undo` — revert your own latest change on the board not yet undone (an agent's own are those sent with its `X-Evelane-Session`; agents that send none share one stack) → same as revert; 409 `Nothing to undo`. If that change can't be reverted, undo stops there (409 with the reason) instead of skipping it: revert older changes one by one by id
+- `POST /api/boards/:id/redo` — revert your own latest undo, unless you made a new change on the board since → same as revert; 409 `Nothing to redo`
+
+Undoing someone else's change, or anything the user asked for, is the user's decision: revert when asked, with the on-behalf header.
+
 ## Snapshots
 
 Point-in-time copies of the whole database, for recovering from a bad mistake. The server takes one at start, hourly when something changed, and before deleting a board, a column or a tag and before a bulk archive. Every snapshot is kept for 2 days, then the newest of each day for 30 days.
@@ -42,7 +53,7 @@ Restoring a board throws away every change made to it since the snapshot, so it 
 
 ## Card log details
 
-Entry fields: `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags`, `split`, `archived`, `restored` (from the archive) or `snapshot_restored` (the whole board went back to a snapshot). `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf, else null. Notes edits are logged without the text itself; reordering within a column is not logged; deleting a card deletes its log.
+Entry fields: `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags`, `split`, `archived`, `restored` (from the archive), `snapshot_restored` (the whole board went back to a snapshot), `undone` or `redone` (a change was reverted; see Undo, redo and history). `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf, else null. Notes edits are logged without the text itself; reordering within a column is not logged; deleting a card deletes its log.
 
 - `PATCH /api/cards/:id/events/:eventId` — edit a manual entry's text `{text}`; the entry keeps its author and `created_at` and gets `edited_at` and `edited_by` (unchanged text is not an edit); automatic events cannot be edited (409)
 - `DELETE /api/cards/:id/events/:eventId` — delete a manual entry; automatic events are permanent (409)

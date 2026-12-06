@@ -2056,7 +2056,28 @@ button.danger {
   }
 }
 
-/* History: the archive's panel and table, one row per snapshot. */
+/* History: the archive's panel and table, recent changes then snapshots. */
+
+.history-section + .history-section {
+  margin-top: var(--space-32);
+}
+
+.changes-table .col-who {
+  width: 9.5em;
+  color: var(--fg-muted);
+}
+
+/* The summary and who made it wrap instead of being cut. */
+.changes-table td.col-who,
+.changes-table td.col-what {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.changes-table .reverted {
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
 
 .archive-header [data-snapshot-take] {
   padding: var(--space-4) var(--space-10);
@@ -2108,10 +2129,21 @@ button.danger {
   }
 
   .history-table td.col-reason,
-  .history-table td.col-cards {
+  .history-table td.col-cards,
+  .changes-table td.col-who,
+  .changes-table td.col-what {
     order: 2;
     margin-top: var(--space-4);
     font-size: var(--text-sm);
+  }
+
+  .changes-table .col-who {
+    width: auto;
+  }
+
+  .changes-table td.col-what {
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .history-row {

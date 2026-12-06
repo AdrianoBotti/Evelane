@@ -10,7 +10,7 @@ Evelane is a local, self-hosted Kanban board. Each project usually has its own b
 - Server: `http://localhost:4747` by default (`PORT` / `HOST` env vars). If it doesn't answer, start it yourself: this skill folder lives in the Evelane repo (it is usually installed as a symlink), so resolve the folder's real path and run `scripts/server.sh start` from the repo root two levels up. Ask the user only if that fails.
 - Data: `evelane.db` next to the server. Never edit it directly; always go through the API.
 - Requests and responses are JSON. Errors come back as plain text with status 400 (invalid input), 404 (not found) or 409 (conflict).
-- This file covers everyday work. Archive, saved filters, splitting epics, column management, the change feed, editing log entries, snapshots (restoring a board to an earlier state) and request stats are in [reference.md](reference.md), next to this file: read it when you need one of those.
+- This file covers everyday work. Archive, saved filters, splitting epics, column management, the change feed, editing log entries, undo, redo and the change history (reverting one change), snapshots (restoring a whole board to an earlier state) and request stats are in [reference.md](reference.md), next to this file: read it when you need one of those.
 
 ## Identify every request
 
