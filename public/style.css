@@ -1954,9 +1954,10 @@ button.danger {
   }
 }
 
-/* On a phone each archived card is a stacked row: number and title on the
-   full width, then column, date and tags on one meta line that wraps, and
-   Restore at its end. The header keeps the sort buttons on one line. */
+/* On a phone each archived card is a stacked row: number, title and Restore
+   on the first line, then column, date and tags on a meta line, which
+   wraps. The header becomes a "Sort by" line: its buttons label
+   no column. */
 @media (max-width: 720px) {
   .archive-table,
   .archive-table thead,
@@ -1969,13 +1970,18 @@ button.danger {
     flex-wrap: wrap;
     align-items: baseline;
     column-gap: var(--space-12);
-    row-gap: var(--space-4);
     padding: var(--space-10) 0;
     border-bottom: var(--border-thin) solid var(--line);
   }
 
   .archive-table thead tr {
     padding-top: 0;
+  }
+
+  .archive-table thead tr::before {
+    content: "Sort by";
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
   }
 
   .archive-table th,
@@ -2015,23 +2021,35 @@ button.danger {
     background: none;
   }
 
-  .archive-table .col-number {
-    width: 3rem;
+  .archive-table td.col-number {
+    width: var(--space-40);
   }
 
-  /* The title takes the rest of the first line, so the meta line wraps below. */
   .archive-table td.col-title {
-    flex: 1 1 calc(100% - 3rem - var(--space-12));
+    flex: 1 1 0;
     min-width: 0;
   }
 
-  .archive-table td.col-tags {
+  /* A full-width break after Restore: the meta line always starts below. */
+  .archive-row::after {
+    content: "";
+    flex-basis: 100%;
     order: 1;
   }
 
-  .archive-table td.col-actions {
+  .archive-table td.col-column,
+  .archive-table td.col-date,
+  .archive-table td.col-tags {
     order: 2;
-    margin-left: auto;
+    margin-top: var(--space-4);
+  }
+
+  .archive-table td.col-tags {
+    order: 3;
+  }
+
+  .archive-table th.col-number {
+    width: auto;
   }
 }
 

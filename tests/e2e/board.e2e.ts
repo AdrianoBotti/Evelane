@@ -866,34 +866,46 @@ test.describe("archive", () => {
   });
 
   test("on a phone each archived card is a stacked row that keeps its tags and date", async ({ page, request }) => {
-    const f = await setup(request, [{ title: "Keyboard navigation between columns and cards", column: "done", tagged: true }]);
-    await request.patch(`/api/cards/${f.cards["Keyboard navigation between columns and cards"]}`, { data: { archived: true } });
+    const titles = ["Keyboard navigation between columns and cards in the archive view", "Short"];
+    const f = await setup(request, titles.map((title) => ({ title, column: "done", tagged: true })));
+    for (const t of titles) await request.patch(`/api/cards/${f.cards[t]}`, { data: { archived: true } });
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, f.boardId);
     await toolbarButton(page).click();
+    await expect(rows(page)).toHaveCount(2);
 
-    const row = rows(page).first();
-    const [num, title, tags, column, date, restore] = await Promise.all(
-      ["td.col-number", "td.col-title", "td.col-tags", "td.col-column", "td.col-date", "[data-restore]"].map((s) =>
-        box(row.locator(s)),
-      ),
-    );
-    // Tags and the date are shown, not hidden.
-    await expect(row.locator("td.col-tags .card-tag")).toHaveText(["x"]);
-    await expect(row.locator("td.col-date")).not.toBeEmpty();
-    for (const b of [tags, date]) expect(b.width).toBeGreaterThan(0);
-    // Number and title share the first line, the title taking the rest of it;
-    // no word breaks mid-way, so the title fits in two lines.
-    const rowBox = await box(row);
-    expect(title.x + title.width).toBeGreaterThan(rowBox.x + rowBox.width - 20);
-    expect(num.y).toBeLessThan(column.y);
-    expect(title.height).toBeLessThan(60);
-    // The meta line sits below the title; Restore ends the row on the right.
-    for (const b of [column, date, tags]) expect(b.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
-    expect(restore.x + restore.width).toBeGreaterThan(rowBox.x + rowBox.width - 20);
-    // Sorting stays available from the header.
+    const restoreOffsets: number[] = [];
+    for (const row of [rows(page).nth(0), rows(page).nth(1)]) {
+      const [num, title, tags, column, date, restore] = await Promise.all(
+        ["td.col-number", "td.col-title", "td.col-tags", "td.col-column", "td.col-date", "[data-restore]"].map((s) =>
+          box(row.locator(s)),
+        ),
+      );
+      // Tags and the date are shown, not hidden.
+      await expect(row.locator("td.col-tags .card-tag")).toHaveText(["x"]);
+      await expect(row.locator("td.col-date")).not.toBeEmpty();
+      for (const b of [tags, date]) expect(b.width).toBeGreaterThan(0);
+      // Number, title and Restore share the first line; Restore ends it on the right.
+      const rowBox = await box(row);
+      expect(num.x).toBeLessThan(title.x);
+      expect(title.x + title.width).toBeLessThanOrEqual(restore.x);
+      expect(restore.x + restore.width).toBeGreaterThan(rowBox.x + rowBox.width - 20);
+      restoreOffsets.push(Math.round(restore.y - rowBox.y));
+      // No word breaks mid-way: even the long title fits in three lines.
+      expect(title.height).toBeLessThan(80);
+      // The meta line sits below the title, in order: column, date, tags.
+      for (const b of [column, date, tags]) expect(b.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+      expect(column.x).toBeLessThan(date.x);
+      expect(tags.y > date.y || tags.x > date.x).toBe(true);
+    }
+    // Restore sits in the same place on every row, whatever the title's length.
+    expect(restoreOffsets[0]).toBe(restoreOffsets[1]);
+    // The header is a "Sort by" line of sort buttons, not column labels.
     await expect(page.locator(".archive-table th:visible")).toHaveText(["#", "Title", "Column", "Archived▼"]);
+    const sortBy = await page.locator(".archive-table thead tr").evaluate((el) => getComputedStyle(el, "::before").content);
+    expect(sortBy).toBe('"Sort by"');
   });
+
 
   test("leaving the archive closes the drawer of an archived card", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "done" }]);
