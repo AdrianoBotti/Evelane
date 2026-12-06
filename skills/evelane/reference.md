@@ -30,9 +30,19 @@ Archiving takes a card off the board without deleting it: it keeps its column, n
 
 Archiving the user's cards is the user's decision: do it when asked (with the on-behalf header), not to tidy up on your own.
 
+## Snapshots
+
+Point-in-time copies of the whole database, for recovering from a bad mistake. The server takes one at start, hourly when something changed, and before deleting a board, a column or a tag and before a bulk archive. Every snapshot is kept for 2 days, then the newest of each day for 30 days.
+
+- `GET /api/snapshots` — newest first: `[{id, created_at, reason, size, boards: [{id, name, cards}]}]`; `reason` is `start`, `hourly`, `manual`, `delete-board`, `delete-column`, `delete-tag`, `archive`, `restore` or `cli-restore`; `cards` counts the cards on the board, archived ones left out. A board deleted since is still listed in the snapshots that hold it. An empty list if the server keeps no snapshots
+- `POST /api/snapshots` — take one now → the snapshot, 201
+- `POST /api/snapshots/:id/restore` — `{board_id}` → `{board: {id, name}, snapshot}`: replaces that one board (columns, tags, cards, archived cards, filters, logs) with its copy in the snapshot; other boards and request stats are untouched; a board deleted since comes back. A snapshot of the present is taken first and returned as `snapshot`: restore it to undo. Each card's log gets a `snapshot_restored` entry saying who restored. 404 if the snapshot doesn't hold the board
+
+Restoring a board throws away every change made to it since the snapshot, so it is the user's decision: do it when asked (with the on-behalf header). When the server won't start, the whole database can be restored from the command line instead: `bun run server restore <snapshot id or file>` in the Evelane repo (it keeps the replaced database as a `cli-restore` snapshot).
+
 ## Card log details
 
-Entry fields: `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags`, `split`, `archived` or `restored`. `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf, else null. Notes edits are logged without the text itself; reordering within a column is not logged; deleting a card deletes its log.
+Entry fields: `kind` is `note` for manual entries, otherwise `created`, `moved`, `title`, `notes`, `tags`, `split`, `archived`, `restored` (from the archive) or `snapshot_restored` (the whole board went back to a snapshot). `edited_at` and `edited_by` (`You` or `Agent`, set like `author`) are null until the entry is edited; `on_behalf_of` and `edited_on_behalf_of` are `You` when the change was made on the user's behalf, else null. Notes edits are logged without the text itself; reordering within a column is not logged; deleting a card deletes its log.
 
 - `PATCH /api/cards/:id/events/:eventId` — edit a manual entry's text `{text}`; the entry keeps its author and `created_at` and gets `edited_at` and `edited_by` (unchanged text is not an edit); automatic events cannot be edited (409)
 - `DELETE /api/cards/:id/events/:eventId` — delete a manual entry; automatic events are permanent (409)

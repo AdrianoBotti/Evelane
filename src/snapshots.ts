@@ -1,0 +1,212 @@
+// Snapshots: point-in-time copies of the whole database, one file each in a
+// folder next to it, to recover from a bad mistake. Taken with VACUUM INTO,
+// which is consistent while the server runs (WAL included) and writes an
+// ordinary single-file database.
+//
+// A file is named `<time>_<reason>.db`, the time in UTC with `-` for `:` and
+// `.`, so the name alone says when and why it was taken; it is the snapshot's
+// id without `.db`.
+import { Database } from "bun:sqlite";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+export const SNAPSHOT_REASONS = [
+  "start", // server start, before migrations
+  "hourly", // once an hour, when something changed
+  "manual", // asked for from the UI or the API
+  "delete-board",
+  "delete-column",
+  "delete-tag",
+  "archive", // bulk archive
+  "restore", // before restoring a board
+  "cli-restore", // before restoring the whole database from the command line
+] as const;
+export type SnapshotReason = (typeof SNAPSHOT_REASONS)[number];
+
+export interface SnapshotBoard {
+  id: number;
+  name: string;
+  cards: number; // on the board, archived cards left out
+}
+export interface SnapshotInfo {
+  id: string;
+  created_at: string; // UTC ISO 8601, milliseconds included
+  reason: SnapshotReason;
+  size: number; // bytes
+  boards: SnapshotBoard[];
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+// Retention: every snapshot for 2 days, then the newest of each UTC day for 30.
+export const KEEP_ALL_MS = 2 * DAY_MS;
+export const KEEP_DAILY_MS = 30 * DAY_MS;
+export const SNAPSHOT_INTERVAL_MS = HOUR_MS;
+
+const ID_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z_([a-z-]+)$/;
+
+function parseId(id: string): { created_at: string; reason: SnapshotReason } | null {
+  const m = ID_RE.exec(id);
+  if (!m || !(SNAPSHOT_REASONS as readonly string[]).includes(m[6])) return null;
+  const created_at = `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`;
+  if (Number.isNaN(Date.parse(created_at))) return null;
+  return { created_at, reason: m[6] as SnapshotReason };
+}
+
+function stamp(time: Date): string {
+  return time.toISOString().replace(/[:.]/g, "-");
+}
+
+// The file of a snapshot id, or null if the id is not a snapshot's (this also
+// keeps an id from naming a path outside the folder).
+export function snapshotFile(dir: string, id: string): string | null {
+  if (!parseId(id)) return null;
+  const file = join(dir, `${id}.db`);
+  try {
+    return statSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+function readBoards(file: string): SnapshotBoard[] {
+  const db = new Database(file, { readonly: true });
+  try {
+    try {
+      return db
+        .query(
+          `SELECT b.id, b.name,
+             (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.archived_at IS NULL) AS cards
+           FROM boards b ORDER BY b.id`,
+        )
+        .all() as SnapshotBoard[];
+    } catch {
+      // A database from before cards could be archived.
+      return db
+        .query("SELECT b.id, b.name, (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id) AS cards FROM boards b ORDER BY b.id")
+        .all() as SnapshotBoard[];
+    }
+  } finally {
+    db.close();
+  }
+}
+
+// One snapshot, or null if there is none with that id or it can't be read.
+export function snapshotInfo(dir: string, id: string): SnapshotInfo | null {
+  const parsed = parseId(id);
+  if (!parsed) return null;
+  const file = join(dir, `${id}.db`);
+  try {
+    return { id, ...parsed, size: statSync(file).size, boards: readBoards(file) };
+  } catch {
+    return null; // unreadable: not listed, and never restored from
+  }
+}
+
+function ids(dir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => n.endsWith(".db"))
+    .map((n) => n.slice(0, -3))
+    .filter((id) => parseId(id) !== null)
+    .sort()
+    .reverse();
+}
+
+// Every snapshot in the folder, newest first.
+export function listSnapshots(dir: string): SnapshotInfo[] {
+  return ids(dir)
+    .map((id) => snapshotInfo(dir, id))
+    .filter((s): s is SnapshotInfo => s !== null);
+}
+
+// Copies the database into a new snapshot, then thins out the old ones.
+export function takeSnapshot(db: Database, dir: string, reason: SnapshotReason, now = new Date()): SnapshotInfo {
+  mkdirSync(dir, { recursive: true });
+  // Two snapshots in the same millisecond: the later one moves on a
+  // millisecond, so times stay unique and order the snapshots.
+  const taken = new Set(ids(dir).map((id) => id.split("_")[0]));
+  let time = now.getTime();
+  while (taken.has(stamp(new Date(time)))) time++;
+  const id = `${stamp(new Date(time))}_${reason}`;
+  db.query("VACUUM INTO ?").run(join(dir, `${id}.db`));
+  pruneSnapshots(dir, now);
+  return snapshotInfo(dir, id)!;
+}
+
+// Deletes the snapshots retention no longer keeps; returns their ids.
+export function pruneSnapshots(dir: string, now = new Date()): string[] {
+  const deleted: string[] = [];
+  const keptDays = new Set<string>();
+  for (const id of ids(dir)) {
+    // newest first, so the first one seen of a day is the one kept
+    const { created_at } = parseId(id)!;
+    const age = now.getTime() - Date.parse(created_at);
+    if (age < KEEP_ALL_MS) continue;
+    const day = created_at.slice(0, 10);
+    if (age < KEEP_DAILY_MS && !keptDays.has(day)) {
+      keptDays.add(day);
+      continue;
+    }
+    try {
+      unlinkSync(join(dir, `${id}.db`));
+      deleted.push(id);
+    } catch {
+      // already gone
+    }
+    for (const side of ["-wal", "-shm"]) {
+      try {
+        unlinkSync(join(dir, `${id}.db${side}`));
+      } catch {
+        // none: the usual case
+      }
+    }
+  }
+  return deleted;
+}
+
+// Replaces the whole database with a snapshot (an id in the folder) or any
+// database file, for when the server will not start; run it with the server
+// stopped. The database it replaces is kept as a snapshot first: a VACUUM INTO
+// copy, or the raw file if it is too damaged for that. Returns where it
+// restored from and where the old database went (null if there was none).
+export function restoreDatabase(dbPath: string, dir: string, source: string): { from: string; saved: string | null } {
+  if (!source) throw new Error("give a snapshot id or a database file");
+  const from = snapshotFile(dir, source) ?? source;
+  if (!existsSync(from)) throw new Error(`no snapshot or file named ${source}`);
+  if (resolve(from) === resolve(dbPath)) throw new Error("that is the database itself");
+  // Refuse anything that isn't an Evelane database.
+  const check = new Database(from, { readonly: true });
+  try {
+    check.query("SELECT id, name FROM boards LIMIT 1").all();
+  } catch {
+    throw new Error(`${from} is not an Evelane database`);
+  } finally {
+    check.close();
+  }
+  let saved: string | null = null;
+  if (existsSync(dbPath)) {
+    try {
+      const old = new Database(dbPath);
+      try {
+        saved = join(dir, `${takeSnapshot(old, dir, "cli-restore").id}.db`);
+      } finally {
+        old.close();
+      }
+    } catch {
+      mkdirSync(dir, { recursive: true });
+      saved = join(dir, `${stamp(new Date())}_cli-restore.db`);
+      copyFileSync(dbPath, saved);
+      if (existsSync(`${dbPath}-wal`)) copyFileSync(`${dbPath}-wal`, `${saved}-wal`);
+    }
+  }
+  // A WAL left over from the old database would be replayed onto the new one.
+  for (const f of [`${dbPath}-wal`, `${dbPath}-shm`]) if (existsSync(f)) unlinkSync(f);
+  copyFileSync(from, dbPath);
+  return { from, saved };
+}

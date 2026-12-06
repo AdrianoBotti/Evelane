@@ -44,6 +44,14 @@ interface CardEvent {
 function actorLabel(author: string, onBehalfOf: string | null): string {
   return onBehalfOf ? `${author}, for ${onBehalfOf}` : author;
 }
+// A copy of the whole database (see src/snapshots.ts).
+interface Snapshot {
+  id: string;
+  created_at: string;
+  reason: string;
+  size: number;
+  boards: { id: number; name: string; cards: number }[];
+}
 interface BoardData {
   board: Board;
   columns: Column[];
@@ -61,9 +69,11 @@ const filterWithout = new Set<number>();
 // The search box: narrows the cards (board and archive) and the tag chips.
 // A view setting kept in the page only, cleared when another board opens.
 let search = "";
-// The board shows either its columns or its archive (a list of archived cards).
-let view: "board" | "archive" = "board";
+// The board shows its columns, its archive (a list of archived cards) or its
+// history (the snapshots that hold it, to restore it from).
+let view: "board" | "archive" | "history" = "board";
 let archivedCards: Card[] = [];
+let snapshots: Snapshot[] = []; // those holding the open board, newest first
 // Archive table sort: a header click sorts by it, a second click reverses.
 type ArchiveSortKey = "number" | "title" | "column" | "archived";
 let archiveSort: { key: ArchiveSortKey; dir: 1 | -1 } = { key: "archived", dir: -1 };
@@ -238,10 +248,12 @@ function renderSidebar() {
 function renderBoard() {
   const main = $("#board-content");
   const archiveToggle = $("#archive-toggle");
+  const historyToggle = $("#history-toggle");
   const searchBox = $("#board-search-box");
   if (!current) {
     $("#board-title").textContent = "";
     hide(archiveToggle);
+    hide(historyToggle);
     hide(searchBox);
     main.innerHTML = `<div class="empty">Select a board or create one.</div>`;
     syncPopover();
@@ -250,8 +262,16 @@ function renderBoard() {
   const { board, cards, tags } = current;
   if (!document.querySelector("#board-title .rename-input")) renderBoardTitle(board.name);
   show(archiveToggle);
-  show(searchBox);
+  show(historyToggle);
   archiveToggle.textContent = view === "archive" ? "← Back to board" : `Archive (${current.archived_count})`;
+  historyToggle.textContent = view === "history" ? "← Back to board" : "History";
+  if (view === "history") {
+    hide(searchBox); // the search narrows cards; history lists none
+    renderHistory();
+    syncPopover();
+    return;
+  }
+  show(searchBox);
   if (view === "archive") {
     renderArchive();
     syncPopover(); // its anchors are gone: closes it
@@ -666,6 +686,110 @@ async function toggleArchiveView() {
   await loadBoard(current.board.id);
 }
 
+// ---------- History ----------
+
+const SNAPSHOT_REASONS: Record<string, string> = {
+  start: "Server start",
+  hourly: "Hourly",
+  manual: "Taken by hand",
+  "delete-board": "Before deleting a board",
+  "delete-column": "Before deleting a column",
+  "delete-tag": "Before deleting a tag",
+  archive: "Before archiving cards",
+  restore: "Before a restore",
+  "cli-restore": "Before a full restore",
+};
+
+// Like the archive: a panel in place of the columns, one row per snapshot.
+function renderHistory() {
+  if (!current) return;
+  const boardId = current.board.id;
+  const main = $("#board-content");
+  const rows = snapshots
+    .map((s) => {
+      const cards = s.boards.find((b) => b.id === boardId)?.cards ?? 0;
+      return `
+    <tr class="history-row">
+      <td class="col-when"><time datetime="${esc(s.created_at)}">${esc(formatTime(s.created_at))}</time></td>
+      <td class="col-reason">${esc(SNAPSHOT_REASONS[s.reason] ?? s.reason)}</td>
+      <td class="col-cards">${plural(cards)}</td>
+      <td class="col-actions"><button type="button" data-snapshot-restore="${esc(s.id)}" aria-label="Restore this board to ${esc(formatTime(s.created_at))}">Restore</button></td>
+    </tr>`;
+    })
+    .join("");
+  main.innerHTML = `
+    <div class="archive-view history-view">
+      <div class="archive-header">
+        <h3>Snapshots <span class="count">${snapshots.length}</span></h3>
+        <span class="spacer"></span>
+        <button type="button" data-snapshot-take>Take snapshot</button>
+      </div>
+      <p class="history-hint">Copies of the whole database, taken at start, hourly and before deletes. Restore puts back this board only, as it was then; other boards stay as they are.</p>
+      ${
+        snapshots.length === 0
+          ? `<div class="empty">No snapshots of this board yet.</div>`
+          : `<table class="archive-table history-table"><thead><tr>
+              <th class="col-when" scope="col">Taken</th>
+              <th class="col-reason" scope="col">Why</th>
+              <th class="col-cards" scope="col">Cards</th>
+              <th class="col-actions" scope="col"></th>
+            </tr></thead><tbody>${rows}</tbody></table>`
+      }
+    </div>
+  `;
+  main.querySelector<HTMLButtonElement>("[data-snapshot-take]")!.addEventListener("click", () => void takeSnapshot());
+  for (const b of main.querySelectorAll<HTMLButtonElement>("[data-snapshot-restore]")) {
+    b.addEventListener("click", () => void restoreSnapshot(snapshots.find((s) => s.id === b.dataset.snapshotRestore)!));
+  }
+}
+
+async function toggleHistoryView() {
+  if (!current) return;
+  if (view === "archive" && drawer?.archived) await closeDrawer();
+  view = view === "history" ? "board" : "history";
+  await loadBoard(current.board.id);
+}
+
+async function takeSnapshot() {
+  if (!current) return;
+  try {
+    await api("/api/snapshots", { method: "POST" });
+  } catch {
+    showToast("The snapshot could not be taken.");
+  }
+  await loadBoard(current.board.id);
+}
+
+// No confirm: the server snapshots the present first, and the toast's Undo
+// restores that.
+async function restoreSnapshot(snap: Snapshot) {
+  if (!current) return;
+  const boardId = current.board.id;
+  const restore = (id: string) =>
+    api<{ snapshot: Snapshot }>(`/api/snapshots/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ board_id: boardId }),
+    });
+  let undoTo: Snapshot;
+  try {
+    undoTo = (await restore(snap.id)).snapshot;
+  } catch {
+    showToast("The board could not be restored.");
+    await loadBoard(boardId);
+    return;
+  }
+  await loadBoard(boardId);
+  showToast(`Board restored to ${formatTime(snap.created_at)}`, async () => {
+    try {
+      await restore(undoTo.id);
+    } catch {
+      showToast("Undo failed. Restore the snapshot taken before the restore.");
+    }
+    if (current?.board.id === boardId) await loadBoard(boardId); // else the feed redraws it
+  });
+}
+
 async function restoreArchived(card: Card) {
   await api(`/api/cards/${card.id}`, {
     method: "PATCH",
@@ -868,8 +992,12 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   const seq = opts.ifChanged ? loadSeq : ++loadSeq;
   const data = await api<BoardData>(`/api/boards/${id}`);
   const archived = view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
+  const history =
+    view === "history"
+      ? (await api<Snapshot[]>("/api/snapshots")).filter((s) => s.boards.some((b) => b.id === id))
+      : [];
   if (seq !== loadSeq) return false;
-  const snapshot = JSON.stringify([view, data, archived]);
+  const snapshot = JSON.stringify([view, data, archived, history]);
   if (opts.ifChanged) {
     // A refresh for a change made elsewhere: skip it if this board didn't change,
     // and wait if the user started dragging or renaming in the meantime.
@@ -881,6 +1009,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   }
   lastSnapshot = snapshot;
   archivedCards = archived;
+  snapshots = history;
   current = data;
   applyFilters(data);
   setPref(PREF_BOARD, String(id));
@@ -2474,6 +2603,7 @@ function wire() {
   });
 
   $("#archive-toggle").addEventListener("click", () => void toggleArchiveView());
+  $("#history-toggle").addEventListener("click", () => void toggleHistoryView());
   $("#toast-undo").addEventListener("click", async () => {
     const undo = toastUndo;
     hideToast();

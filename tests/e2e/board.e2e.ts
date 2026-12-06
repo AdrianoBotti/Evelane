@@ -2391,3 +2391,73 @@ test.describe("card titles", () => {
     }
   });
 });
+
+test.describe("history", () => {
+  test("lists the board's snapshots and restores the board, with Undo", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Kept", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.click("#history-toggle");
+    await expect(page.locator("#history-toggle")).toHaveText("← Back to board");
+    await expect(page.locator("#board-search-box")).toBeHidden(); // nothing to search
+    await expect(page.locator(".history-view .empty")).toHaveText("No snapshots of this board yet.");
+
+    await page.getByRole("button", { name: "Take snapshot" }).click();
+    const rows = page.locator(".history-row");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator(".col-reason")).toHaveText("Taken by hand");
+    await expect(rows.first().locator(".col-cards")).toHaveText("1 card");
+
+    // Changes made after the snapshot, here by someone else.
+    await request.delete(`/api/cards/${f.cards.Kept}`);
+    const later = await (await request.post(`/api/boards/${f.boardId}/cards`, { data: { title: "Later" } })).json();
+
+    // No confirm: the toast offers Undo, and the snapshot taken first is listed.
+    await rows.first().getByRole("button", { name: "Restore" }).click();
+    await expect(page.locator("#toast-message")).toContainText("Board restored to");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first().locator(".col-reason")).toHaveText("Before a restore");
+    expect(await cardExists(request, f.cards.Kept)).toBe(true);
+    expect(await cardExists(request, later.id)).toBe(false);
+
+    await page.click("#toast-undo");
+    await expect.poll(() => cardExists(request, later.id)).toBe(true);
+    expect(await cardExists(request, f.cards.Kept)).toBe(false);
+
+    await page.click("#history-toggle");
+    await expect(card(page, "backlog", "Later")).toBeVisible();
+    await expect(page.locator(".card", { hasText: "Kept" })).toHaveCount(0);
+  });
+
+  test("Archive opens from History, and only snapshots holding the board are listed", async ({ page, request }) => {
+    await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post("/api/snapshots");
+    const other = await setup(request, []);
+    await open(page, other.boardId);
+    await page.click("#history-toggle");
+    await expect(page.locator(".history-view .empty")).toBeVisible(); // the snapshot predates this board
+    await page.click("#archive-toggle");
+    await expect(page.locator(".archive-view h3")).toContainText("Archived cards");
+    await expect(page.locator("#history-toggle")).toHaveText("History");
+  });
+
+  test.describe("on a phone", () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test("each snapshot is a stacked row: time and Restore, then why and how many cards", async ({ page, request }) => {
+      const f = await setup(request, [{ title: "A", column: "todo" }]);
+      await request.post("/api/snapshots");
+      await open(page, f.boardId);
+      await page.locator("#history-toggle").tap();
+      const row = page.locator(".history-row").first();
+      await expect(row).toBeVisible();
+      await expect(page.locator(".history-table thead")).toBeHidden();
+      const when = await box(row.locator(".col-when"));
+      const restore = await box(row.getByRole("button", { name: "Restore" }));
+      const reason = await box(row.locator(".col-reason"));
+      expect(Math.abs(restore.y + restore.height / 2 - (when.y + when.height / 2))).toBeLessThan(8);
+      expect(reason.y).toBeGreaterThan(when.y + when.height - 1);
+      const panel = await box(page.locator(".history-view"));
+      expect(restore.x + restore.width).toBeLessThanOrEqual(panel.x + panel.width);
+    });
+  });
+});

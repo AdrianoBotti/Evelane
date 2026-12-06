@@ -9,3 +9,4 @@ src/assets.ts
 test-results/
 playwright-report/
 /screenshots/
+/snapshots/

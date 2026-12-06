@@ -3,9 +3,19 @@ import { serveStatic } from "hono/bun";
 import { streamSSE } from "hono/streaming";
 import { matchedRoutes } from "hono/route";
 import { Database } from "bun:sqlite";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { MAX_TAGS_PER_CARD } from "./limits";
 import { PALETTE, TAG_PALETTE } from "./palette";
+import {
+  SNAPSHOT_INTERVAL_MS,
+  listSnapshots,
+  snapshotFile,
+  snapshotInfo,
+  takeSnapshot,
+  type SnapshotInfo,
+  type SnapshotReason,
+} from "./snapshots";
 
 const DEFAULT_COLUMNS = [
   { id: "backlog", title: "Backlog", color: PALETTE.neutral },
@@ -49,7 +59,8 @@ type EventKind =
   | "tags"
   | "split"
   | "archived"
-  | "restored";
+  | "restored"
+  | "snapshot_restored";
 type Author = "You" | "Agent";
 interface EventRow {
   id: number;
@@ -516,13 +527,118 @@ export function seed(db: Database) {
   })();
 }
 
+// "2026-12-06 09:15 UTC", for log entries.
+function utcMinute(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+// Replaces one board (columns, tags, cards, card tags, filters, log) with its
+// copy in a snapshot; other boards and the request stats are untouched. A
+// board deleted since the snapshot comes back with its id. `copy` is a copy of
+// the snapshot's file, which this migrates (a snapshot may predate the
+// current schema), reads and deletes. Returns the board, or an error.
+function restoreBoardFrom(
+  db: Database,
+  snapshot: SnapshotInfo,
+  copy: string,
+  boardId: number,
+  actor: Actor,
+): BoardRow | { error: string; status: 409 } {
+  let attached = false;
+  try {
+    createDb(copy).close();
+    db.query("ATTACH DATABASE ? AS snap").run(copy);
+    attached = true;
+    // Ids are never reused, so the board's rows can only collide with another
+    // board's after the whole database was restored to an older copy.
+    const { taken } = db
+      .query(
+        `SELECT
+           (SELECT COUNT(*) FROM snap.cards s JOIN main.cards m ON m.id = s.id
+             WHERE s.board_id = ?1 AND m.board_id != ?1)
+         + (SELECT COUNT(*) FROM snap.tags s JOIN main.tags m ON m.id = s.id
+             WHERE s.board_id = ?1 AND m.board_id != ?1)
+         + (SELECT COUNT(*) FROM snap.card_events s JOIN snap.cards sc ON sc.id = s.card_id
+             JOIN main.card_events m ON m.id = s.id JOIN main.cards mc ON mc.id = m.card_id
+             WHERE sc.board_id = ?1 AND mc.board_id != ?1) AS taken`,
+      )
+      .get(boardId) as { taken: number };
+    if (taken > 0) return { error: "The snapshot's ids are now used by another board", status: 409 };
+    const board = db.query("SELECT id, name, next_card_number FROM snap.boards WHERE id = ?").get(boardId) as BoardRow & {
+      next_card_number: number;
+    };
+    db.transaction(() => {
+      db.query("DELETE FROM main.cards WHERE board_id = ?").run(boardId);
+      db.query("DELETE FROM main.tags WHERE board_id = ?").run(boardId);
+      db.query("DELETE FROM main.columns WHERE board_id = ?").run(boardId);
+      db.query("DELETE FROM main.board_filters WHERE board_id = ?").run(boardId);
+      // Card numbers are never reused: keep the higher of the two counters.
+      const updated = db
+        .query("UPDATE main.boards SET name = ?, next_card_number = MAX(next_card_number, ?) WHERE id = ?")
+        .run(board.name, board.next_card_number, boardId);
+      if (updated.changes === 0) {
+        db.query(
+          `INSERT INTO main.boards (id, name, created_at, next_card_number)
+           SELECT id, name, created_at, next_card_number FROM snap.boards WHERE id = ?`,
+        ).run(boardId);
+      }
+      db.query(
+        `INSERT INTO main.columns (id, board_id, title, position, color)
+         SELECT id, board_id, title, position, color FROM snap.columns WHERE board_id = ?`,
+      ).run(boardId);
+      db.query(
+        "INSERT INTO main.tags (id, board_id, name, color) SELECT id, board_id, name, color FROM snap.tags WHERE board_id = ?",
+      ).run(boardId);
+      db.query(
+        `INSERT INTO main.cards (id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at)
+         SELECT id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at
+         FROM snap.cards WHERE board_id = ?`,
+      ).run(boardId);
+      db.query(
+        `INSERT INTO main.card_tags (card_id, tag_id)
+         SELECT ct.card_id, ct.tag_id FROM snap.card_tags ct JOIN snap.cards c ON c.id = ct.card_id WHERE c.board_id = ?`,
+      ).run(boardId);
+      db.query(
+        "INSERT INTO main.board_filters (board_id, tag_id, mode) SELECT board_id, tag_id, mode FROM snap.board_filters WHERE board_id = ?",
+      ).run(boardId);
+      db.query(
+        `INSERT INTO main.card_events (${EVENT_COLUMNS})
+         SELECT ${EVENT_COLUMNS.split(", ").map((c) => `e.${c}`).join(", ")}
+         FROM snap.card_events e JOIN snap.cards c ON c.id = e.card_id WHERE c.board_id = ?`,
+      ).run(boardId);
+      // Each card's log says who restored the board, and to when.
+      const text = `Board restored to the snapshot of ${utcMinute(snapshot.created_at)}`;
+      const cardIds = db.query("SELECT id FROM main.cards WHERE board_id = ? ORDER BY id").all(boardId) as { id: number }[];
+      for (const { id } of cardIds) addEvent(db, id, "snapshot_restored", text, actor);
+    })();
+    return { id: boardId, name: board.name };
+  } finally {
+    if (attached) db.exec("DETACH DATABASE snap");
+    for (const f of [copy, `${copy}-wal`, `${copy}-shm`]) {
+      try {
+        unlinkSync(f);
+      } catch {
+        // not there
+      }
+    }
+  }
+}
+
 export function createApp(
   db: Database,
-  options: { seed?: boolean; logFile?: string; assets?: StaticAssets } = {},
+  options: {
+    seed?: boolean;
+    logFile?: string;
+    assets?: StaticAssets;
+    // Where snapshots go; without it there are none (tests, mostly).
+    snapshotDir?: string;
+    // How often to check for changes to snapshot; an hour unless set (tests).
+    snapshotIntervalMs?: number;
+  } = {},
 ): Hono {
   if (options.seed !== false) seed(db);
 
-  const { logFile = null, assets } = options;
+  const { logFile = null, assets, snapshotDir } = options;
   const log = (level: string, msg: string) => {
     if (!logFile) return;
     const line = `${new Date().toISOString()} [${level}] ${msg}`;
@@ -602,9 +718,83 @@ export function createApp(
   const watchers = new Set<(v: number) => void>();
   app.use("/api/*", async (c, next) => {
     await next();
-    if (c.req.method === "GET" || c.res.status >= 400 || isStatsPath(c.req.path)) return;
+    // Taking a snapshot changes no board.
+    const path = c.req.path;
+    if (c.req.method === "GET" || c.res.status >= 400 || isStatsPath(path) || path === "/api/snapshots") return;
     version++;
     for (const notify of watchers) notify(version);
+  });
+
+  // ---------- Snapshots (see src/snapshots.ts) ----------
+
+  let snapshotVersion = version; // the version the last snapshot holds
+  const snapshot = (reason: SnapshotReason): SnapshotInfo => {
+    const taken = takeSnapshot(db, snapshotDir!, reason);
+    snapshotVersion = version;
+    log("info", `snapshot ${taken.id}`);
+    return taken;
+  };
+  // Before a destructive operation: a failed snapshot is logged, and the
+  // operation still runs.
+  const snapshotBefore = (reason: SnapshotReason) => {
+    if (!snapshotDir) return;
+    try {
+      snapshot(reason);
+    } catch (err) {
+      log("error", `snapshot before ${reason} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  if (snapshotDir) {
+    const timer = setInterval(() => {
+      if (version !== snapshotVersion) snapshotBefore("hourly");
+    }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
+    timer.unref?.();
+  }
+
+  app.get("/api/snapshots", (c) => c.json(snapshotDir ? listSnapshots(snapshotDir) : []));
+
+  app.post("/api/snapshots", (c) => {
+    if (!snapshotDir) return c.text("Snapshots are not enabled on this server", 409);
+    return c.json(snapshot("manual"), 201);
+  });
+
+  // Restores one board from a snapshot, after taking a snapshot of the
+  // present, which the response returns so the restore can be undone.
+  app.post("/api/snapshots/:id/restore", async (c) => {
+    if (!snapshotDir) return c.text("Snapshots are not enabled on this server", 409);
+    const id = c.req.param("id");
+    const file = snapshotFile(snapshotDir, id);
+    const from = file ? snapshotInfo(snapshotDir, id) : null;
+    if (!file || !from) return c.text("Snapshot not found", 404);
+    let board_id: unknown;
+    try {
+      ({ board_id } = await c.req.json<{ board_id?: unknown }>());
+    } catch {
+      return c.text("Send a JSON body: {board_id}", 400);
+    }
+    if (!Number.isInteger(board_id)) return c.text("board_id must be a board id", 400);
+    if (!from.boards.some((b) => b.id === board_id)) return c.text("Board not found in this snapshot", 404);
+    // Copied first: the snapshot taken next prunes old ones, maybe this one.
+    const copy = join(snapshotDir, `.restore-${crypto.randomUUID()}.tmp`);
+    copyFileSync(file, copy);
+    let before: SnapshotInfo;
+    try {
+      before = snapshot("restore");
+    } catch (err) {
+      unlinkSync(copy);
+      throw err;
+    }
+    let result: ReturnType<typeof restoreBoardFrom>;
+    try {
+      result = restoreBoardFrom(db, from, copy, board_id as number, actorOf(c));
+    } catch (err) {
+      // The transaction rolled back: the board is as it was.
+      log("error", `restore of board ${board_id} from ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      return c.text("The snapshot could not be restored; the board is unchanged", 500);
+    }
+    if ("error" in result) return c.text(result.error, result.status);
+    log("info", `board ${result.id} restored from snapshot ${id}`);
+    return c.json({ board: result, snapshot: before });
   });
 
   app.get("/api/changes", (c) =>
@@ -689,6 +879,7 @@ export function createApp(
     const id = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
     if (!board) return c.text("Board not found", 404);
+    snapshotBefore("delete-board");
     db.query("DELETE FROM boards WHERE id = ?").run(id);
     return c.json({ ok: true });
   });
@@ -794,6 +985,7 @@ export function createApp(
       .query("SELECT COUNT(*) AS n FROM cards WHERE board_id = ? AND column_id = ? AND archived_at IS NULL")
       .get(boardId, colId) as { n: number };
     if (n > 0) return c.text("Column must be empty before it can be deleted", 409);
+    snapshotBefore("delete-column");
     db.transaction(() => {
       db.query("DELETE FROM columns WHERE board_id = ? AND id = ?").run(boardId, colId);
       const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
@@ -946,6 +1138,7 @@ export function createApp(
     const cards = db
       .query(`SELECT c.* FROM cards c WHERE ${where.join(" AND ")} ORDER BY c.id`)
       .all(...params) as CardRow[];
+    if (cards.length > 0) snapshotBefore("archive");
     db.transaction(() => {
       for (const card of cards) archiveCard(db, card, actor);
     })();
@@ -1032,6 +1225,7 @@ export function createApp(
     const id = Number(c.req.param("id"));
     const tag = db.query("SELECT id FROM tags WHERE id = ?").get(id);
     if (!tag) return c.text("Tag not found", 404);
+    snapshotBefore("delete-tag");
     db.query("DELETE FROM tags WHERE id = ?").run(id);
     return c.json({ ok: true });
   });

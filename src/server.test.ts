@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { readdirSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { createApp, createDb } from "./server";
+import { pruneSnapshots, restoreDatabase, type SnapshotInfo } from "./snapshots";
 
 // ---------- Helpers ----------
 
@@ -2316,6 +2317,284 @@ describe("card search", () => {
     r = await req(app, "GET", `/api/cards/${card.id}`);
     expect(((await r.json()) as Row).archived_at).toMatch(/Z$/);
     expect((await req(app, "GET", "/api/cards/999")).status).toBe(404);
+  });
+});
+
+// ---------- Snapshots ----------
+
+describe("snapshots", () => {
+  // A server with snapshots in a fresh folder; `done` removes the folder.
+  function withSnapshots(options: { snapshotIntervalMs?: number } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const db = createDb(":memory:");
+    const app = createApp(db, { seed: false, snapshotDir: dir, ...options });
+    return { db, app, dir, done: () => rmSync(dir, { recursive: true, force: true }) };
+  }
+  async function list(app: Fresh["app"]): Promise<SnapshotInfo[]> {
+    const r = await req(app, "GET", "/api/snapshots");
+    expect(r.status).toBe(200);
+    return r.json();
+  }
+  async function take(app: Fresh["app"]): Promise<SnapshotInfo> {
+    const r = await req(app, "POST", "/api/snapshots");
+    expect(r.status).toBe(201);
+    return r.json();
+  }
+  async function restore(app: Fresh["app"], id: string, boardId: number, headers: Record<string, string> = {}) {
+    return app.request(`/api/snapshots/${id}/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ board_id: boardId }),
+    });
+  }
+  // Everything a restore brings back, for comparing a board before and after.
+  async function state(app: Fresh["app"], boardId: number) {
+    const board = await (await req(app, "GET", `/api/boards/${boardId}`)).json();
+    const archived = await (await req(app, "GET", `/api/boards/${boardId}/archived`)).json();
+    const logs: Record<number, unknown> = {};
+    for (const c of [...board.cards, ...archived] as Card[]) {
+      logs[c.id] = await (await req(app, "GET", `/api/cards/${c.id}/events`)).json();
+    }
+    return { board, archived, logs };
+  }
+
+  test("are off without a folder: none listed, none taken or restored", async () => {
+    const { app } = fresh();
+    expect(await (await req(app, "GET", "/api/snapshots")).json()).toEqual([]);
+    expect((await req(app, "POST", "/api/snapshots")).status).toBe(409);
+    expect((await req(app, "POST", "/api/snapshots/x/restore", { board_id: 1 })).status).toBe(409);
+  });
+
+  test("takes one on demand and lists it with its boards, newest first", async () => {
+    const { app, done } = withSnapshots();
+    const board = await createBoard(app, "Mine");
+    await createCard(app, board.id, { title: "a" });
+    const archived = await createCard(app, board.id, { title: "b" });
+    await req(app, "PATCH", `/api/cards/${archived.id}`, { archived: true });
+    const first = await take(app);
+    expect(first.reason).toBe("manual");
+    expect(first.id).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_manual$/);
+    expect(Date.parse(first.created_at)).not.toBeNaN();
+    expect(first.size).toBeGreaterThan(0);
+    expect(first.boards).toEqual([{ id: board.id, name: "Mine", cards: 1 }]);
+    const second = await take(app);
+    expect(second.created_at > first.created_at).toBe(true); // same millisecond or not
+    expect((await list(app)).map((s) => s.id)).toEqual([second.id, first.id]);
+    done();
+  });
+
+  test("restores one board as it was and leaves the others alone", async () => {
+    const { app, done } = withSnapshots();
+    const board = await createBoard(app, "Mine");
+    const other = await createBoard(app, "Other");
+    const tag = await createTag(app, board.id, { name: "bug" });
+    const kept = await createCard(app, board.id, { title: "kept", notes: "n", tag_ids: [tag.id] });
+    const gone = await createCard(app, board.id, { title: "gone", column_id: "done" });
+    const archived = await createCard(app, board.id, { title: "archived" });
+    await req(app, "PATCH", `/api/cards/${archived.id}`, { archived: true });
+    await req(app, "POST", `/api/cards/${kept.id}/events`, { text: "a note" });
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [tag.id] });
+    const before = await state(app, board.id);
+    const snap = await take(app);
+
+    // Changes of every kind after the snapshot.
+    await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Renamed" });
+    await req(app, "PATCH", `/api/cards/${kept.id}`, { title: "edited", column_id: "doing", tag_ids: [] });
+    await req(app, "DELETE", `/api/cards/${gone.id}`);
+    await req(app, "PATCH", `/api/cards/${archived.id}`, { archived: false });
+    const added = await createCard(app, board.id, { title: "added" });
+    await req(app, "POST", `/api/boards/${board.id}/columns`, { title: "Review" });
+    await req(app, "DELETE", `/api/tags/${tag.id}`);
+    await createCard(app, other.id, { title: "other's" });
+    const otherBefore = await state(app, other.id);
+
+    const r = await restore(app, snap.id, board.id, { "X-Evelane-On-Behalf": "user" });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { board: Board; snapshot: SnapshotInfo };
+    expect(body.board).toEqual({ id: board.id, name: "Mine" });
+    expect(body.snapshot.reason).toBe("restore");
+    expect(body.snapshot.boards.find((b) => b.id === board.id)!.name).toBe("Renamed");
+
+    const after = await state(app, board.id);
+    expect(after.board).toEqual(before.board);
+    expect(after.archived).toEqual(before.archived);
+    // Each card's log is the snapshot's, plus who restored the board.
+    for (const id of Object.keys(before.logs).map(Number)) {
+      expect(after.logs[id]).toEqual(before.logs[id]);
+      const all = (await (await req(app, "GET", `/api/cards/${id}/events?all=1`)).json()) as {
+        kind: string;
+        text: string;
+        author: string;
+        on_behalf_of: string | null;
+      }[];
+      const last = all[all.length - 1];
+      expect(last.kind).toBe("snapshot_restored");
+      expect(last.text).toMatch(/^Board restored to the snapshot of \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
+      expect([last.author, last.on_behalf_of]).toEqual(["Agent", "You"]);
+    }
+    expect((await req(app, "GET", `/api/cards/${added.id}`)).status).toBe(404);
+    expect(await state(app, other.id)).toEqual(otherBefore);
+    // Card numbers are never reused, even after going back in time.
+    expect((await createCard(app, board.id, { title: "next" })).number).toBe(added.number + 1);
+    done();
+  });
+
+  test("a restore can be undone by restoring the snapshot it took", async () => {
+    const { app, done } = withSnapshots();
+    const board = await createBoard(app, "Mine");
+    const snap = await take(app);
+    await createCard(app, board.id, { title: "later" });
+    const later = await state(app, board.id);
+    const { snapshot } = (await (await restore(app, snap.id, board.id)).json()) as { snapshot: SnapshotInfo };
+    expect((await state(app, board.id)).board.cards).toEqual([]);
+    expect((await restore(app, snapshot.id, board.id)).status).toBe(200);
+    expect((await state(app, board.id)).board).toEqual(later.board);
+    done();
+  });
+
+  test("brings back a board deleted since the snapshot", async () => {
+    const { app, done } = withSnapshots();
+    const board = await createBoard(app, "Mine");
+    await createCard(app, board.id, { title: "a" });
+    const before = await state(app, board.id);
+    const snap = await take(app);
+    await req(app, "DELETE", `/api/boards/${board.id}`);
+    expect((await restore(app, snap.id, board.id)).status).toBe(200);
+    expect((await state(app, board.id)).board).toEqual(before.board);
+    expect(await (await req(app, "GET", "/api/boards")).json()).toEqual([{ id: board.id, name: "Mine" }]);
+    done();
+  });
+
+  test("restores from a snapshot of an older database shape", async () => {
+    const { app, dir, done } = withSnapshots();
+    const old = new Database(join(dir, "2026-01-01T00-00-00-000Z_start.db"), { create: true });
+    old.exec(`
+      CREATE TABLE boards (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE, column_id TEXT NOT NULL,
+        position REAL NOT NULL DEFAULT 0, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      INSERT INTO boards (name) VALUES ('Old');
+      INSERT INTO cards (board_id, column_id, title) VALUES (1, 'todo', 'old card');
+    `);
+    old.close();
+    const [listed] = await list(app);
+    expect(listed.boards).toEqual([{ id: 1, name: "Old", cards: 1 }]);
+    expect((await restore(app, listed.id, 1)).status).toBe(200);
+    const data = (await (await req(app, "GET", "/api/boards/1")).json()) as BoardData;
+    expect(data.board.name).toBe("Old");
+    expect(data.columns.map((c) => c.title)).toEqual(["Backlog", "To Do", "In Progress", "Done"]);
+    expect(data.cards.map((c) => [c.title, c.number, c.column_id])).toEqual([["old card", 1, "todo"]]);
+    done();
+  });
+
+  test("restore rejects unknown snapshots, foreign boards and bad input", async () => {
+    const { app, done } = withSnapshots();
+    const board = await createBoard(app);
+    const snap = await take(app);
+    expect((await restore(app, "2020-01-01T00-00-00-000Z_manual", board.id)).status).toBe(404);
+    expect((await restore(app, "..%2F..%2Fetc", board.id)).status).toBe(404);
+    expect((await restore(app, snap.id, 999)).status).toBe(404);
+    expect((await req(app, "POST", `/api/snapshots/${snap.id}/restore`, { board_id: "1" })).status).toBe(400);
+    expect((await req(app, "POST", `/api/snapshots/${snap.id}/restore`, {})).status).toBe(400);
+    expect((await app.request(`/api/snapshots/${snap.id}/restore`, { method: "POST" })).status).toBe(400);
+    expect((await app.request(`/api/snapshots/${snap.id}/restore`, { method: "POST", body: "{" })).status).toBe(400);
+    expect((await list(app)).length).toBe(1); // no restore happened, so no snapshot before one
+    done();
+  });
+
+  test("are taken before deleting a board, a column or a tag, and before a bulk archive", async () => {
+    const { app, done } = withSnapshots();
+    const board = await createBoard(app);
+    const doomed = await createBoard(app, "Doomed");
+    const tag = await createTag(app, board.id, { name: "t" });
+    await createCard(app, board.id, { title: "c", tag_ids: [tag.id] });
+    const reasons = async () => (await list(app)).map((s) => s.reason).reverse();
+
+    // Refused or empty operations take none.
+    await req(app, "DELETE", "/api/boards/999");
+    await req(app, "DELETE", `/api/boards/${board.id}/columns/backlog`); // has a card
+    await req(app, "POST", `/api/boards/${board.id}/archive`, { column_id: "done" }); // empty
+    expect(await reasons()).toEqual([]);
+
+    await req(app, "DELETE", `/api/boards/${board.id}/columns/done`);
+    await req(app, "POST", `/api/boards/${board.id}/archive`, { tag_id: tag.id });
+    await req(app, "DELETE", `/api/tags/${tag.id}`);
+    await req(app, "DELETE", `/api/boards/${doomed.id}`);
+    const all = await list(app);
+    expect(all.map((s) => s.reason).reverse()).toEqual(["delete-column", "archive", "delete-tag", "delete-board"]);
+    // Each holds the state from just before.
+    expect(all[0].boards.map((b) => b.name)).toEqual(["Test Board", "Doomed"]);
+    done();
+  });
+
+  test("are taken on a timer, only when something changed", async () => {
+    const { app, done } = withSnapshots({ snapshotIntervalMs: 20 });
+    await Bun.sleep(60);
+    expect(await list(app)).toEqual([]);
+    await createBoard(app);
+    await Bun.sleep(60);
+    const after = await list(app);
+    expect(after.map((s) => s.reason)).toEqual(["hourly"]);
+    await take(app); // taking one is not a change
+    await Bun.sleep(60);
+    expect((await list(app)).length).toBe(2);
+    done();
+  });
+
+  test("retention keeps every snapshot for 2 days, then the newest of each day for 30", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const now = new Date("2026-03-31T12:00:00.000Z");
+    const names = [
+      "2026-03-31T11-00-00-000Z_hourly", // hours old
+      "2026-03-30T01-00-00-000Z_hourly", // 1.5 days
+      "2026-03-29T13-00-00-000Z_hourly", // just under 2 days
+      "2026-03-29T11-00-00-000Z_hourly", // just over: newest of its day past 2 days
+      "2026-03-29T10-00-00-000Z_start",
+      "2026-03-20T23-00-00-000Z_manual",
+      "2026-03-20T05-00-00-000Z_hourly",
+      "2026-03-02T00-00-00-000Z_hourly", // 29.5 days
+      "2026-03-01T11-00-00-000Z_hourly", // over 30 days
+    ];
+    for (const n of names) writeFileSync(join(dir, `${n}.db`), "");
+    writeFileSync(join(dir, "notes.txt"), ""); // not a snapshot: left alone
+    const deleted = pruneSnapshots(dir, now);
+    expect(deleted.sort()).toEqual([
+      "2026-03-01T11-00-00-000Z_hourly",
+      "2026-03-20T05-00-00-000Z_hourly",
+      "2026-03-29T10-00-00-000Z_start",
+    ]);
+    expect(readdirSync(dir).length).toBe(names.length - 3 + 1);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("the command-line restore replaces the whole database and keeps the old one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const dbPath = join(dir, "evelane.db");
+    let db = createDb(dbPath);
+    let app = createApp(db, { seed: false, snapshotDir: join(dir, "snapshots") });
+    await createBoard(app, "First");
+    const snap = await take(app);
+    await createBoard(app, "Second");
+    db.close();
+
+    const notEvelane = join(dir, "other.db");
+    new Database(notEvelane, { create: true }).close();
+    expect(() => restoreDatabase(dbPath, join(dir, "snapshots"), notEvelane)).toThrow("not an Evelane database");
+    expect(() => restoreDatabase(dbPath, join(dir, "snapshots"), "nope")).toThrow("no snapshot or file");
+    expect(() => restoreDatabase(dbPath, join(dir, "snapshots"), dbPath)).toThrow("the database itself");
+
+    const { saved } = restoreDatabase(dbPath, join(dir, "snapshots"), snap.id);
+    expect(saved).toMatch(/_cli-restore\.db$/);
+    db = createDb(dbPath);
+    app = createApp(db, { seed: false });
+    expect((await (await req(app, "GET", "/api/boards")).json()).map((b: Board) => b.name)).toEqual(["First"]);
+    db.close();
+    const kept = new Database(saved!, { readonly: true });
+    expect(kept.query("SELECT name FROM boards ORDER BY id").all()).toEqual([{ name: "First" }, { name: "Second" }]);
+    kept.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

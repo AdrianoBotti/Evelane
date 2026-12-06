@@ -1690,7 +1690,8 @@ button.danger {
   margin-left: var(--space-12);
 }
 
-#archive-toggle {
+#archive-toggle,
+#history-toggle {
   background: none;
   border-radius: var(--radius);
   color: var(--fg-muted);
@@ -1699,12 +1700,14 @@ button.danger {
 }
 
 @media (hover: hover) {
-  #archive-toggle:hover {
+  #archive-toggle:hover,
+  #history-toggle:hover {
     color: var(--fg);
   }
 }
 
-#archive-toggle.hidden {
+#archive-toggle.hidden,
+#history-toggle.hidden {
   display: none;
 }
 
@@ -2050,6 +2053,70 @@ button.danger {
 
   .archive-table th.col-number {
     width: auto;
+  }
+}
+
+/* History: the archive's panel and table, one row per snapshot. */
+
+.archive-header [data-snapshot-take] {
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--text-sm);
+}
+
+.history-hint {
+  margin: 0 0 var(--space-12);
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.history-table td.col-when {
+  font-weight: 600;
+}
+
+.history-table .col-reason {
+  color: var(--fg-muted);
+  white-space: normal;
+}
+
+.history-table .col-cards {
+  width: 8em;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* On a phone: the time and Restore on the first line, why and how many
+   cards below. No header: the rows say what they hold. */
+@media (max-width: 720px) {
+  .history-table thead {
+    display: none;
+  }
+
+  .history-table td.col-when {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .history-table .col-cards {
+    width: auto;
+  }
+
+  .history-row::after {
+    content: "";
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .history-table td.col-reason,
+  .history-table td.col-cards {
+    order: 2;
+    margin-top: var(--space-4);
+    font-size: var(--text-sm);
+  }
+
+  .history-row {
+    padding-left: var(--space-8);
+    padding-right: var(--space-8);
   }
 }
 

@@ -201,6 +201,15 @@ test("archive", async ({ page }) => {
   await shot(page, "19-archive-drawer", "Archive view with an archived card open in the drawer.");
 });
 
+test("history", async ({ page, request: api }) => {
+  await api.post("/api/snapshots"); // at least one row (each screen size adds one)
+  await open(page, MAIN);
+  await page.locator("#history-toggle").click();
+  await expect(page.locator(".history-table")).toBeVisible();
+  await page.mouse.move(0, 0); // no hover left on the toggle
+  await shot(page, "19a-history", "History view: snapshots holding this board (time, why, cards on the board) with Restore, and Take snapshot.");
+});
+
 test("toast", async ({ page, request: api }) => {
   await open(page, MAIN);
   await openCard(page, TOAST_CARD);

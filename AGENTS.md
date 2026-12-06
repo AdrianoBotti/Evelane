@@ -12,10 +12,11 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
+- `bun run server restore <snapshot id or file>` — replace the whole database with a snapshot, for when the server won't start (keeps the replaced one as a snapshot). To undo a mistake on one board, restore just that board from the UI's History or the API instead
 
 ## Running server
 
-The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with `evelane.db` in the repo root. Manage it yourself; don't ask the user to start or restart it.
+The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with `evelane.db` in the repo root and its snapshots in `snapshots/`. Manage it yourself; don't ask the user to start or restart it.
 
 - Not running (e.g. the board API doesn't answer): `bun run server start`.
 - After changing server or client code, once `bun run check` passes: `bun run server restart`. It rebuilds the binary from source and restarts it; the data is kept.
@@ -31,7 +32,8 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/palette.ts` — default column and tag colors, shared by server and client
 - `src/limits.ts` — limits shared by server and client (tags per card)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
-- `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
+- `src/main.ts` — entry point: data dir, env config, embedded assets when compiled, snapshot at start, `evelane restore`
+- `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/server.ts`
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them

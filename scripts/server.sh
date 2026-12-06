@@ -5,10 +5,17 @@
 #   scripts/server.sh stop
 #   scripts/server.sh restart   # rebuild the binary from source, then restart
 #   scripts/server.sh status
+#   scripts/server.sh restore <snapshot id or file>
+#                               # stop, replace the whole database, start again
 #
 # Data (evelane.db) and logs (evelane.log) live in the repo root, next to the
-# binary. PORT and HOST are passed through (default 4747 / 127.0.0.1).
+# binary, snapshots in snapshots/. PORT and HOST are passed through (default
+# 4747 / 127.0.0.1).
 set -euo pipefail
+
+# A restore file is given relative to where the command was run.
+SOURCE="${2:-}"
+if [ -n "$SOURCE" ] && [ -e "$SOURCE" ]; then SOURCE="$(readlink -f "$SOURCE")"; fi
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 PORT="${PORT:-4747}"
@@ -61,10 +68,16 @@ case "${1:-}" in
   start) start ;;
   stop) stop ;;
   restart) build && stop && start ;;
+  restore)
+    [ -n "$SOURCE" ] || { echo "usage: $0 restore <snapshot id or file>" >&2; exit 2; }
+    [ -x ./evelane ] || build
+    stop
+    ./evelane restore "$SOURCE" || { start; exit 1; }
+    start ;;
   status)
     if running && healthy; then echo "running (pid $(pgrep -x evelane | tr '\n' ' ')) on port ${PORT}"
     elif running; then echo "process running but not answering on ${URL}"; exit 1
     else echo "not running"; exit 1
     fi ;;
-  *) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+  *) echo "usage: $0 {start|stop|restart|status|restore <snapshot>}" >&2; exit 2 ;;
 esac
