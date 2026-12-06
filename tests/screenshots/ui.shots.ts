@@ -194,6 +194,7 @@ test("archive", async ({ page }) => {
   await open(page, MAIN);
   await page.locator("#archive-toggle").click();
   await expect(page.locator(".archive-table")).toBeVisible();
+  await page.mouse.move(0, 0); // no hover left on the toggle
   await shot(page, "18-archive", "Archive view: table of archived cards with tags, column, date and Restore.");
   await page.locator("[data-archived-card]").first().click();
   await expect(page.locator("#drawer")).not.toHaveClass(/hidden/);

@@ -1262,8 +1262,12 @@ button {
   transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
 }
 
-button:hover {
-  border-color: var(--line-hover);
+/* Only where a pointer hovers: on a touch screen the hover state sticks to
+   the last button tapped, which then reads as emphasised. */
+@media (hover: hover) {
+  button:hover {
+    border-color: var(--line-hover);
+  }
 }
 
 button.primary {
@@ -1694,8 +1698,10 @@ button.danger {
   font-size: var(--text-md);
 }
 
-#archive-toggle:hover {
-  color: var(--fg);
+@media (hover: hover) {
+  #archive-toggle:hover {
+    color: var(--fg);
+  }
 }
 
 #archive-toggle.hidden {

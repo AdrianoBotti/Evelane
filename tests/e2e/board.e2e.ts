@@ -2314,3 +2314,38 @@ test.describe("section labels", () => {
     expect(await label.evaluate(style)).toBe(await page.locator(".drawer-section h4").first().evaluate(style));
   });
 });
+
+test.describe("back to board", () => {
+  const look = (page: Page) =>
+    page.locator("#archive-toggle").evaluate((el) => {
+      const s = getComputedStyle(el);
+      return `${s.borderColor} ${s.backgroundColor} ${s.color} ${s.outlineStyle}`;
+    });
+
+  test("looks like Archive (N) once the pointer leaves it: no focus ring after a click", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, f.boardId);
+    const before = await look(page);
+    await page.click("#archive-toggle");
+    await expect(page.locator("#archive-toggle")).toHaveText("← Back to board");
+    await page.mouse.move(0, 0);
+    expect(await look(page)).toBe(before);
+  });
+
+  test.describe("on a touch screen", () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test("a tap leaves no hover emphasis on it", async ({ page, request }) => {
+      const f = await setup(request, [{ title: "A", column: "todo" }]);
+      await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await open(page, f.boardId);
+      const before = await look(page);
+      await page.locator("#archive-toggle").tap();
+      await expect(page.locator("#archive-toggle")).toHaveText("← Back to board");
+      expect(await look(page)).toBe(before);
+    });
+  });
+});
