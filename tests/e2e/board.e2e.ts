@@ -1659,7 +1659,7 @@ test.describe("filter bar and add column", () => {
 });
 
 test.describe("archive panel", () => {
-  test("the panel keeps the open-drawer width: centered when closed, left when the drawer opens", async ({ page, request }) => {
+  test("the panel stays centred when the drawer opens, which overlays it without covering it", async ({ page, request }) => {
     const f = await setup(request, [{ title: "Gone", column: "todo" }]);
     await request.patch(`/api/cards/${f.cards.Gone}`, { data: { archived: true } });
     await page.emulateMedia({ reducedMotion: "reduce" }); // the drawer's slide-in: measure where it ends
@@ -1681,15 +1681,27 @@ test.describe("archive panel", () => {
 
       await page.locator(".archive-row").click();
       await expect(page.locator("#drawer")).toBeVisible();
-      const opened = await box(panel);
+      // It doesn't move, and on a reference screen the drawer covers none of it.
+      expect(await box(panel)).toEqual(closed);
       const drawer = await box(page.locator("#drawer"));
-      expect(opened.width).toBeCloseTo(closed.width, 0);
-      expect(opened.x).toBeCloseTo(gutter, 0);
-      expect(opened.x + opened.width).toBeCloseTo(drawer.x - gutter, 0); // same gutter from the drawer
+      expect(closed.x + closed.width).toBeLessThanOrEqual(drawer.x);
       await page.click("#drawer-close");
       await page.click("#archive-toggle");
     }
+
+    // A medium screen: the panel sits left of where the drawer opens, so the
+    // drawer still covers none of it, and it still doesn't move.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await open(page, f.boardId);
+    await page.click("#archive-toggle");
+    const panel = page.locator(".archive-view");
+    const closed = await box(panel);
+    await page.locator(".archive-row").click();
+    await expect(page.locator("#drawer")).toBeVisible();
+    expect(await box(panel)).toEqual(closed);
+    expect(closed.x + closed.width).toBeLessThanOrEqual((await box(page.locator("#drawer"))).x);
   });
+
 });
 
 

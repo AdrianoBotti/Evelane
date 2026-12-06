@@ -1761,29 +1761,25 @@ button.danger {
   background: var(--bg-raised);
 }
 
-/* A panel like a column. It always has the width left of the open drawer:
-   centered while the drawer is closed, it moves left when the drawer opens,
-   so the Restore buttons stay clear of it. On a medium screen that width
-   would be cramped: it keeps at least 40rem (the drawer then covers part). */
+/* A panel like a column. Like the board, it never moves when the drawer
+   opens. It is centred where that leaves the drawer's width free on its
+   right (HD and 2K), else it moves left as far as needed, and narrows down
+   to 40rem; only below that does the drawer cover part of it. */
 .archive-view {
-  width: max(100% - var(--drawer-width), min(100%, 40rem));
-  margin: 0 auto;
+  position: relative;
+  width: min(57rem, max(100% - var(--drawer-width), min(100%, 40rem)));
+  left: max(0rem, min((100% - min(57rem, max(100% - var(--drawer-width), min(100%, 40rem)))) / 2, 100% - var(--drawer-width) - min(57rem, max(100% - var(--drawer-width), min(100%, 40rem)))));
   background: var(--bg-column);
   border: var(--border-thin) solid var(--line-subtle);
   border-radius: var(--radius-lg);
   padding: var(--space-16) var(--space-20) var(--space-8);
 }
 
-body:has(#drawer:not(.hidden)) .archive-view {
-  margin-left: 0;
-}
-
 /* On a phone the drawer covers the whole screen: the panel takes the width. */
 @media (max-width: 720px) {
-  .archive-view,
-  body:has(#drawer:not(.hidden)) .archive-view {
+  .archive-view {
     width: auto;
-    margin-left: 0;
+    left: 0;
     padding: var(--space-12) var(--space-12) var(--space-4);
   }
 }
