@@ -82,6 +82,8 @@
   --focus-ring: var(--border-medium) solid var(--accent);
   --focus-offset: var(--border-medium);
   --scrollbar-size: 0.625rem;
+  /* The smallest hit area of an icon button (archive, delete), around its glyph. */
+  --hit-target: 1.5rem;
   --sidebar-width: 15rem;
   --drawer-width: min(30rem, 100vw);
 
@@ -758,13 +760,18 @@ body {
 }
 
 .column-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--hit-target);
+  min-height: var(--hit-target);
   background: none;
   border: none;
   color: var(--fg-muted);
   font-size: var(--text-base);
   line-height: 1;
   cursor: pointer;
-  padding: var(--space-2) var(--space-6);
+  padding: 0;
   border-radius: var(--radius-md);
   opacity: 0;
   transition: opacity var(--duration);
@@ -772,12 +779,16 @@ body {
 
 /* Archive all and delete sit on the right, shown on hover like a card's. */
 .column-archive {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--hit-target);
+  min-height: var(--hit-target);
   background: none;
   border: none;
   color: var(--fg-muted);
   cursor: pointer;
-  padding: var(--space-2) var(--space-4);
+  padding: 0;
   border-radius: var(--radius-sm);
   opacity: 0;
   transition: opacity var(--duration);
@@ -819,17 +830,24 @@ body {
   border-color: var(--line-hover);
 }
 
+/* Archive and delete sit in the card's top right corner, each with a full
+   hit area; the title keeps clear of both. */
 .card-delete {
   position: absolute;
-  top: 0.375rem;
-  right: 0.375rem;
+  top: var(--space-4);
+  right: var(--space-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit-target);
+  height: var(--hit-target);
   background: none;
   border: none;
   color: var(--fg-muted);
   font-size: var(--text-md);
   line-height: 1;
   cursor: pointer;
-  padding: var(--space-2) var(--space-4);
+  padding: 0;
   border-radius: var(--radius-sm);
   opacity: 0;
   transition: opacity var(--duration);
@@ -837,14 +855,18 @@ body {
 
 .card-archive {
   position: absolute;
-  top: 0.375rem;
-  right: 1.625rem;
-  display: flex;
+  top: var(--space-4);
+  right: calc(var(--space-4) + var(--hit-target));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit-target);
+  height: var(--hit-target);
   background: none;
   border: none;
   color: var(--fg-muted);
   cursor: pointer;
-  padding: var(--space-2) var(--space-4);
+  padding: 0;
   border-radius: var(--radius-sm);
   opacity: 0;
   transition: opacity var(--duration);
@@ -882,7 +904,7 @@ body {
   font-weight: 600;
   line-height: 1.35;
   overflow-wrap: anywhere;
-  padding-right: var(--space-40);
+  padding-right: calc(2 * var(--space-24)); /* two --hit-target buttons */
 }
 
 .card-id {

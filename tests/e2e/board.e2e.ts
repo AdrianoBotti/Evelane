@@ -2237,3 +2237,30 @@ test.describe("logo", () => {
     expect(svg.headers()["content-type"]).toContain("image/svg+xml");
   });
 });
+
+test.describe("icon buttons", () => {
+  test("card and column-header icons have a hit area of at least 1.5rem, clear of the title", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A card title long enough to reach the corner buttons of its card", column: "todo" }]);
+    for (const size of [{ width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      await open(page, f.boardId);
+      const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+      const c = page.locator(".card").first();
+      for (const sel of [".card .card-archive", ".card .card-delete", ".column-header .column-archive", ".column-header .column-delete"]) {
+        const b = await box(page.locator(`.column[data-col="todo"] ${sel}`).first());
+        expect(b.width).toBeGreaterThanOrEqual(1.5 * rem - 0.5);
+        expect(b.height).toBeGreaterThanOrEqual(1.5 * rem - 0.5);
+      }
+      // The two card buttons don't overlap each other or the title's text.
+      const archive = await box(c.locator(".card-archive"));
+      const del = await box(c.locator(".card-delete"));
+      expect(archive.x + archive.width).toBeLessThanOrEqual(del.x + 0.5);
+      const textRight = await c.locator(".card-title").evaluate((el) => {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        return Math.max(...[...r.getClientRects()].map((x) => x.right));
+      });
+      expect(textRight).toBeLessThanOrEqual(archive.x + 0.5);
+    }
+  });
+});
