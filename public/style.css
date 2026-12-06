@@ -1041,7 +1041,6 @@ select {
   padding: var(--space-8) var(--space-10);
 }
 
-
 .checkbox-label {
   display: flex;
   align-items: center;
@@ -2007,7 +2006,6 @@ button.danger {
     padding-left: var(--space-8);
     padding-right: var(--space-8);
   }
-
 
   .archive-row.open {
     background: var(--bg-state-selected);
