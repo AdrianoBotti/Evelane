@@ -2264,3 +2264,25 @@ test.describe("icon buttons", () => {
     }
   });
 });
+
+test.describe("primary buttons", () => {
+  test("the drawer has one primary button while the tag picker is open", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId);
+    const primaries = page.locator("#drawer button.primary:visible");
+    // An existing card: the log's Add.
+    await card(page, "todo", "A").click();
+    await page.click("#tag-toggle");
+    await expect(page.locator("#new-tag-create")).toBeVisible();
+    await expect(primaries).toHaveCount(1);
+    await expect(primaries).toHaveId("log-add");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    // A new card: the drawer's Create.
+    await page.click('[data-add="todo"]');
+    await page.click("#tag-toggle");
+    await expect(page.locator("#new-tag-create")).toBeVisible();
+    await expect(primaries).toHaveCount(1);
+    await expect(primaries).toHaveId("drawer-create");
+  });
+});
