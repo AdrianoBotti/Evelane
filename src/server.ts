@@ -320,7 +320,6 @@ function isHexColor(s: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(s);
 }
 
-
 function validateTagIds(db: Database, boardId: number, value: unknown): number[] | null {
   const ids = Array.isArray(value) ? value.map(Number) : [];
   if (ids.some((n) => !Number.isInteger(n) || n <= 0)) return null;

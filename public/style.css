@@ -1862,8 +1862,11 @@ button.danger {
   cursor: pointer;
 }
 
-.archive-row:hover td {
-  background: var(--bg-raised);
+/* Hover only where a pointer hovers: after a tap the row would stay lit. */
+@media (hover: hover) {
+  .archive-row:hover td {
+    background: var(--bg-raised);
+  }
 }
 
 .archive-row.open td {
@@ -1942,6 +1945,16 @@ button.danger {
   font-size: var(--text-sm);
 }
 
+@media (max-width: 720px) and (hover: hover) {
+  .archive-row:hover {
+    background: var(--bg-raised);
+  }
+
+  .archive-row:hover td {
+    background: none;
+  }
+}
+
 /* On a phone each archived card is a stacked row: number and title on the
    full width, then column, date and tags on one meta line that wraps, and
    Restore at its end. The header keeps the sort buttons on one line. */
@@ -1995,15 +2008,11 @@ button.danger {
     padding-right: var(--space-8);
   }
 
-  .archive-row:hover {
-    background: var(--bg-raised);
-  }
 
   .archive-row.open {
     background: var(--bg-state-selected);
   }
 
-  .archive-row:hover td,
   .archive-row.open td {
     background: none;
   }
