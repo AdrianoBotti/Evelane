@@ -52,7 +52,7 @@ Each card has two identifiers. `id` is global and is what every `/api/cards/:id`
 - `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `position` is the 0-based index among the other cards of the target column (clamped); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list; `archived` is in reference.md
 - `DELETE /api/cards/:id` — deletes the card and its log; prefer archiving (reference.md)
 
-Tags are per board, at most 4 per card. Their ids and names are in the board response.
+Tags are per board, at most 10 per card. Their ids and names are in the board response.
 - `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
 - `PATCH /api/tags/:id` — `{name?, color?}`
 - `DELETE /api/tags/:id` — also removes it from every card

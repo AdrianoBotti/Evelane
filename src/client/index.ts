@@ -1,3 +1,4 @@
+import { MAX_TAGS_PER_CARD } from "../limits";
 import { COLUMN_PALETTE, PALETTE, TAG_PALETTE } from "../palette";
 
 interface Board {
@@ -1866,8 +1867,8 @@ async function toggleCardTag(tagId: number) {
   if (i >= 0) {
     ids.splice(i, 1);
   } else {
-    if (ids.length >= 4) {
-      showToast("A card can have at most 4 tags.");
+    if (ids.length >= MAX_TAGS_PER_CARD) {
+      showToast(`A card can have at most ${MAX_TAGS_PER_CARD} tags.`);
       return;
     }
     ids.push(tagId);

@@ -424,22 +424,23 @@ test.describe("card drawer", () => {
     await expect.poll(async () => (await cardData(request, f.cards.B)).notes).toBe("before reload");
   });
 
-  test("tags are added and removed immediately, at most 4", async ({ page, request }) => {
+  test("tags are added and removed immediately, at most 10", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
     const extra = [];
-    for (const n of ["t1", "t2", "t3", "t4"]) {
+    for (const n of ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]) {
       extra.push(await (await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: n } })).json());
     }
     await open(page, f.boardId);
     await card(page, "todo", "A").click();
     await page.click("#tag-toggle");
-    for (const t of extra) await page.locator("#tag-chips .tag-chip", { hasText: t.name }).click();
-    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(4);
+    const exact = (name: string) => new RegExp(`^${name}(?!\\d)`); // t1, not t10
+    for (const t of extra) await page.locator("#tag-chips .tag-chip", { hasText: exact(t.name) }).click();
+    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(10);
     await page.locator("#tag-chips .tag-chip", { hasText: /^x$/ }).click();
-    await expect(page.locator("#toast-message")).toHaveText("A card can have at most 4 tags.");
+    await expect(page.locator("#toast-message")).toHaveText("A card can have at most 10 tags.");
     await expect(page.locator("#dialog")).toBeHidden(); // a message, not a window
-    await page.locator("#card-tags .tag-chip", { hasText: "t1" }).locator(".tag-remove").click();
-    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(3);
+    await page.locator("#card-tags .tag-chip", { hasText: exact("t1") }).locator(".tag-remove").click();
+    await expect.poll(async () => (await cardData(request, f.cards.A)).tag_ids.length).toBe(9);
     await expect(drawer(page)).toBeVisible();
   });
 

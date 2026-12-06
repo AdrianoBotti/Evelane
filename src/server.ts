@@ -4,6 +4,7 @@ import { streamSSE } from "hono/streaming";
 import { matchedRoutes } from "hono/route";
 import { Database } from "bun:sqlite";
 import { appendFileSync } from "node:fs";
+import { MAX_TAGS_PER_CARD } from "./limits";
 import { PALETTE, TAG_PALETTE } from "./palette";
 
 const DEFAULT_COLUMNS = [
@@ -319,7 +320,6 @@ function isHexColor(s: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(s);
 }
 
-const MAX_TAGS_PER_CARD = 4;
 
 function validateTagIds(db: Database, boardId: number, value: unknown): number[] | null {
   const ids = Array.isArray(value) ? value.map(Number) : [];
@@ -1072,7 +1072,7 @@ export function createApp(
     const column = columns.some((col) => col.id === column_id) ? column_id! : firstColumnId(db, boardId);
     const tagIds = validateTagIds(db, boardId, tag_ids);
     if (tagIds === null) return c.text("Tag not found", 400);
-    if (tagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
+    if (tagIds.length > MAX_TAGS_PER_CARD) return c.text(`A card can have at most ${MAX_TAGS_PER_CARD} tags`, 400);
     const actor = actorOf(c);
     const max = endOfColumn(db, boardId, column) - 1;
     const { id, number } = db.transaction(() => {
@@ -1135,7 +1135,7 @@ export function createApp(
     if (tag_ids !== undefined) {
       nextTagIds = validateTagIds(db, card.board_id, tag_ids);
       if (nextTagIds === null) return c.text("Tag not found", 400);
-      if (nextTagIds.length > MAX_TAGS_PER_CARD) return c.text("A card can have at most 4 tags", 400);
+      if (nextTagIds.length > MAX_TAGS_PER_CARD) return c.text(`A card can have at most ${MAX_TAGS_PER_CARD} tags`, 400);
     }
 
     const columns = boardColumns(db, card.board_id);

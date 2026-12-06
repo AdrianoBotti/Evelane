@@ -29,6 +29,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
 - `public/` — `index.html`, `style.css` (design tokens at the top), icons
 - `src/palette.ts` — default column and tag colors, shared by server and client
+- `src/limits.ts` — limits shared by server and client (tags per card)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
 - `src/main.ts` — entry point: data dir, env config, embedded assets when compiled
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
@@ -92,7 +93,7 @@ Tags classify cards, for searching and filtering. They never record status or de
 | platform | `mobile`, `desktop` | on every `ux` card, at least one: `mobile` for the phone layout (below 720px), `desktop` for wider screens, both when it affects both. The filter "with ux, without mobile, without desktop" lists the misses |
 
 - Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
-- Mind the limit of 4 tags per card.
+- Mind the limit of 10 tags per card.
 - A tag missing from this table has no agreed meaning: ask the user before relying on it, and add it here once agreed.
 
 ## Dogfooding

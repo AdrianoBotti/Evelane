@@ -6,7 +6,7 @@ A self-hosted Kanban board. One board per project, customizable columns, drag-an
 
 - Customizable columns per board: add, rename, recolor, and delete (new boards start with Backlog, To Do, In Progress, Done)
 - Drag-and-drop cards between columns and reorder them within a column
-- Cards with up to four tags; filter by "with" / "without"
+- Cards with up to ten tags; filter by "with" / "without"
 - Boards, cards, and tags: create, rename, and delete
 - Split a card into subtasks
 - Dark UI, runs entirely in the browser

@@ -440,16 +440,21 @@ describe("tags", () => {
     expect(moved.tag_ids).toEqual([b.id]);
   });
 
-  test("rejects more than 4 tags on a card", async () => {
+  test("accepts up to 10 tags on a card and rejects more, on create and on edit", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
     const ids = [];
-    for (let i = 0; i < 5; i++) ids.push((await createTag(app, board.id, { name: `T${i}` })).id);
-    const r = await req(app, "POST", `/api/boards/${board.id}/cards`, {
-      title: "Too many",
-      tag_ids: ids,
-    });
-    expect(r.status).toBe(400);
+    for (let i = 0; i < 11; i++) ids.push((await createTag(app, board.id, { name: `T${i}` })).id);
+    const tooMany = await req(app, "POST", `/api/boards/${board.id}/cards`, { title: "Too many", tag_ids: ids });
+    expect(tooMany.status).toBe(400);
+    expect(await tooMany.text()).toBe("A card can have at most 10 tags");
+    const r = await req(app, "POST", `/api/boards/${board.id}/cards`, { title: "Ten", tag_ids: ids.slice(0, 10) });
+    expect(r.status).toBe(201);
+    const card = (await r.json()) as { id: number; tag_ids: number[] };
+    expect(card.tag_ids).toHaveLength(10);
+    const edit = await req(app, "PATCH", `/api/cards/${card.id}`, { tag_ids: ids });
+    expect(edit.status).toBe(400);
+    expect(await edit.text()).toBe("A card can have at most 10 tags");
   });
 
   test("edits a tag's name and color", async () => {
