@@ -29,6 +29,7 @@ interface Tag {
   name: string;
   color: string;
   count: number;
+  archived: boolean;
 }
 interface BoardData {
   board: Board;
@@ -1250,6 +1251,30 @@ describe("archive", () => {
     const kinds = (await log(app, a.id)).map((e) => [e.kind, e.text]);
     expect(kinds).toContainEqual(["archived", "Archived from To Do"]);
     expect(kinds).toContainEqual(["restored", "Restored to To Do"]);
+  });
+
+  test("a tag whose cards are all archived is archived with them", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const only = await createTag(app, b.id, { name: "only" });
+    const mixed = await createTag(app, b.id, { name: "mixed" });
+    const unused = await createTag(app, b.id, { name: "unused" });
+    const a = await createCard(app, b.id, { title: "a", tag_ids: [only.id, mixed.id] });
+    const c = await createCard(app, b.id, { title: "c", tag_ids: [mixed.id] });
+    const flags = async () =>
+      Object.fromEntries((await board(app, b.id)).tags.map((t) => [t.name, [t.count, t.archived]]));
+
+    expect(await flags()).toEqual({ mixed: [2, false], only: [1, false], unused: [0, false] });
+    await archive(app, a.id, true);
+    // A tag with no cards at all stays on the board: it is new, not archived.
+    expect(await flags()).toEqual({ mixed: [1, false], only: [0, true], unused: [0, false] });
+    await archive(app, c.id, true);
+    expect(await flags()).toEqual({ mixed: [0, true], only: [0, true], unused: [0, false] });
+
+    // Tagging a card on the board brings it back, and so does a restore.
+    await req(app, "PATCH", `/api/cards/${(await createCard(app, b.id, { title: "d" })).id}`, { tag_ids: [mixed.id] });
+    await archive(app, a.id, false);
+    expect(await flags()).toEqual({ mixed: [2, false], only: [1, false], unused: [0, false] });
   });
 
   test("archived cards don't take part in positions", async () => {

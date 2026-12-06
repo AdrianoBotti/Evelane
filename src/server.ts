@@ -1150,16 +1150,23 @@ export function createApp(
         (colOrder.get(a.column_id) ?? 0) - (colOrder.get(b.column_id) ?? 0) ||
         a.position - b.position,
     );
-    const tags = db
-      .query(
-        `SELECT t.id, t.name, t.color, COUNT(c.id) AS count
-         FROM tags t
-         LEFT JOIN card_tags ct ON ct.tag_id = t.id
-         LEFT JOIN cards c ON c.id = ct.card_id AND c.archived_at IS NULL
-         WHERE t.board_id = ?
-         GROUP BY t.id ORDER BY t.name COLLATE NOCASE`,
-      )
-      .all(id);
+    // count is the tag's cards on the board. A tag is archived when it has
+    // cards and all of them are archived: derived, so restoring one of its
+    // cards (or tagging a card on the board) brings it back by itself.
+    const tags = (
+      db
+        .query(
+          `SELECT t.id, t.name, t.color,
+                  COUNT(CASE WHEN c.archived_at IS NULL THEN c.id END) AS count,
+                  COUNT(c.id) AS total
+           FROM tags t
+           LEFT JOIN card_tags ct ON ct.tag_id = t.id
+           LEFT JOIN cards c ON c.id = ct.card_id
+           WHERE t.board_id = ?
+           GROUP BY t.id ORDER BY t.name COLLATE NOCASE`,
+        )
+        .all(id) as (Omit<TagRow, "board_id"> & { count: number; total: number })[]
+    ).map(({ total, ...t }) => ({ ...t, archived: t.count === 0 && total > 0 }));
     const { archived } = db
       .query("SELECT COUNT(*) AS archived FROM cards WHERE board_id = ? AND archived_at IS NOT NULL")
       .get(id) as { archived: number };

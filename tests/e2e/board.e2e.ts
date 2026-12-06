@@ -843,6 +843,62 @@ test.describe("archive", () => {
     await expect(toolbarButton(page)).toHaveText("Archive (0)");
   });
 
+  test("a tag only archived cards use moves to the archive and back on restore", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "Old", column: "done", tagged: true },
+      { title: "Live", column: "todo" },
+    ]);
+    const unused = await (await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: "unused" } })).json();
+    await request.patch(`/api/cards/${f.cards.Old}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    const filterChips = page.locator(".tag-strip [data-filter]");
+    // Off the board's filter, but a tag with no cards at all stays.
+    await expect(filterChips).toHaveCount(1);
+    await expect(page.locator(`.tag-strip [data-filter="${unused.id}"]`)).toBeVisible();
+
+    // Off the tag picker too, until the search names it.
+    await card(page, "todo", "Live").click();
+    await page.click("#tag-toggle");
+    await expect(page.locator("#tag-chips .tag-chip")).toHaveText(["unused"]);
+    await page.fill("#tag-search", "x");
+    await expect(page.locator("#tag-chips .tag-chip")).toHaveText(["x"]);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#drawer")).toBeHidden();
+
+    // In the archive: its name, the archived cards that have it, and its popover.
+    await toolbarButton(page).click();
+    const chipEl = page.locator(`.archived-tags [data-archived-tag="${f.tagId}"]`);
+    await expect(page.locator(".archived-tags .tag-strip-label")).toHaveText("Archived tags");
+    await expect(chipEl.locator(".tag-name")).toHaveText("x");
+    await expect(chipEl.locator(".tag-count")).toHaveText("1");
+    await chipEl.locator(".tag-edit").focus();
+    await page.keyboard.press("Enter");
+    const name = page.locator("#popover .popover-name");
+    await name.fill("kept");
+    await name.press("Enter");
+    await expect(chipEl.locator(".tag-name")).toHaveText("kept");
+    await expect(rows(page).locator(".card-tag")).toHaveText("kept");
+    await page.keyboard.press("Escape");
+
+    // Restoring its card brings it back to the board.
+    await rows(page).locator("[data-restore]").click();
+    await expect(page.locator(".archived-tags")).toHaveCount(0);
+    await toolbarButton(page).click();
+    await expect(page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-name`)).toHaveText("kept");
+  });
+
+  test("a saved filter on an archived tag stays visible on the board", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "Old", column: "done", tagged: true },
+      { title: "Live", column: "todo" },
+    ]);
+    await request.put(`/api/boards/${f.boardId}/filters`, { data: { with: [], without: [f.tagId] } });
+    await request.patch(`/api/cards/${f.cards.Old}`, { data: { archived: true } });
+    await open(page, f.boardId);
+    await expect(page.locator(`.tag-strip [data-filter="${f.tagId}"]`)).toHaveClass(/without/);
+  });
+
   test("long tags and column names wrap in the archive table instead of being cut", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "done" }]);
     const names = ["a rather long tag name for wrapping", "AnUnbrokenTagNameThatIsLongerThanTheCell", "short", "another longish tag"];

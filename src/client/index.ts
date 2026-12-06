@@ -26,6 +26,8 @@ interface Tag {
   name: string;
   color: string;
   count: number;
+  // Has cards and all of them are archived: shown in the archive, not on the board.
+  archived: boolean;
 }
 interface CardEvent {
   id: number;
@@ -317,7 +319,7 @@ function renderBoard() {
   show(searchBox);
   if (view === "archive") {
     renderArchive();
-    syncPopover(); // its anchors are gone: closes it
+    syncPopover(); // closes a column popover; a tag popover follows its archived-tag chip
     return;
   }
   const terms = searchTerms();
@@ -326,9 +328,13 @@ function renderBoard() {
     for (const t of filterWithout) if (c.tag_ids.includes(t)) return false;
     return matchesSearch(c, terms);
   });
-  // A tag being filtered on stays visible even when the search hides it.
+  // A tag being filtered on stays visible even when the search or the
+  // archive hides it, so a saved filter is never invisible.
   const shownTags = tags.filter(
-    (t) => filterWith.has(t.id) || filterWithout.has(t.id) || terms.every((term) => t.name.toLowerCase().includes(term)),
+    (t) =>
+      filterWith.has(t.id) ||
+      filterWithout.has(t.id) ||
+      (!t.archived && terms.every((term) => t.name.toLowerCase().includes(term))),
   );
   // Redraws also come from changes made elsewhere: keep the horizontal scroll,
   // and the focus on a tag's or a column's control.
@@ -663,11 +669,22 @@ function renderArchive() {
   const terms = searchTerms();
   const shown = sortedArchive().filter((c) => matchesSearch(c, terms));
   const count = terms.length > 0 ? `${shown.length} of ${archivedCards.length}` : `${archivedCards.length}`;
+  const archivedTags = current.tags.filter(
+    (t) => t.archived && terms.every((term) => t.name.toLowerCase().includes(term)),
+  );
+  const tagStrip =
+    archivedTags.length > 0
+      ? `<div class="tag-strip archived-tags">
+      <span class="tag-strip-label">Archived tags</span>
+      ${archivedTags.map(archivedTagChip).join("")}
+    </div>`
+      : "";
   main.innerHTML = `
     <div class="archive-view">
       <div class="archive-header">
         <h3>Archived cards <span class="count">${count}</span></h3>
       </div>
+      ${tagStrip}
       ${
         archivedCards.length === 0
           ? `<div class="empty">No archived cards.</div>`
@@ -688,6 +705,14 @@ function renderArchive() {
       renderBoard();
     });
   }
+  for (const chipEl of main.querySelectorAll<HTMLElement>(".archived-tags [data-archived-tag]")) {
+    const id = Number(chipEl.dataset.archivedTag!);
+    chipEl.querySelector(".tag-edit")!.addEventListener("click", () => togglePopover({ kind: "tag", id }));
+    chipEl.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openPopover({ kind: "tag", id });
+    });
+  }
   for (const card of shown) {
     const row = main.querySelector<HTMLElement>(`[data-archived-card="${card.id}"]`)!;
     row.addEventListener("click", () => void openDrawer({ card }));
@@ -701,6 +726,16 @@ function renderArchive() {
       void restoreArchived(card);
     });
   }
+}
+
+// A tag only archived cards use: its name, how many archived cards have it,
+// and ⋯ for its popover (rename, color, delete).
+function archivedTagChip(tag: Tag): string {
+  const n = archivedCards.filter((c) => c.tag_ids.includes(tag.id)).length;
+  return `<span class="tag-chip" data-archived-tag="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
+<span class="tag-label"><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${n}</span></span>
+<button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
+  </span>`;
 }
 
 function renderArchivedRow(card: Card): string {
@@ -2164,15 +2199,17 @@ function renderCardTags() {
   }
 }
 
-// The picker: every board tag, toggled on click.
+// The picker: every board tag, toggled on click. Archived tags show only
+// when the card has them or the search names them, so their names stay
+// findable (a new tag can't reuse one).
 function renderTagChips() {
   if (!drawer || !current) return;
   const query = $<HTMLInputElement>("#tag-search").value.trim().toLowerCase();
   const box = $("#tag-chips");
   box.innerHTML = "";
-  const tags = query
-    ? current.tags.filter((t) => t.name.toLowerCase().includes(query))
-    : current.tags;
+  const tags = current.tags.filter((t) =>
+    query ? t.name.toLowerCase().includes(query) : !t.archived || drawer!.tagIds.includes(t.id),
+  );
   for (const tag of tags) {
     const chip = document.createElement("button");
     chip.type = "button";
