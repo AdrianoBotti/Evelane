@@ -1915,10 +1915,89 @@ body:has(#drawer:not(.hidden)) .archive-view {
   font-size: var(--text-sm);
 }
 
+/* On a phone each archived card is a stacked row: number and title on the
+   full width, then column, date and tags on one meta line that wraps, and
+   Restore at its end. The header keeps the sort buttons on one line. */
 @media (max-width: 720px) {
+  .archive-table,
+  .archive-table thead,
+  .archive-table tbody {
+    display: block;
+  }
+
+  .archive-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-12);
+    row-gap: var(--space-4);
+    padding: var(--space-10) 0;
+    border-bottom: var(--border-thin) solid var(--line);
+  }
+
+  .archive-table thead tr {
+    padding-top: 0;
+  }
+
+  .archive-table th,
+  .archive-table td,
+  .archive-table td.col-tags {
+    padding: 0;
+    border-bottom: none;
+  }
+
   .archive-table .col-tags,
-  .archive-table .col-date {
+  .archive-table .col-column,
+  .archive-table .col-date,
+  .archive-table .col-actions {
+    width: auto;
+  }
+
+  .archive-table td.col-column,
+  .archive-table td.col-date {
+    font-size: var(--text-sm);
+  }
+
+  .archive-table th.col-tags,
+  .archive-table th.col-actions {
     display: none;
+  }
+
+  .archive-row {
+    padding-left: var(--space-8);
+    padding-right: var(--space-8);
+  }
+
+  .archive-row:hover {
+    background: var(--bg-raised);
+  }
+
+  .archive-row.open {
+    background: var(--bg-state-selected);
+  }
+
+  .archive-row:hover td,
+  .archive-row.open td {
+    background: none;
+  }
+
+  .archive-table .col-number {
+    width: 3rem;
+  }
+
+  /* The title takes the rest of the first line, so the meta line wraps below. */
+  .archive-table td.col-title {
+    flex: 1 1 calc(100% - 3rem - var(--space-12));
+    min-width: 0;
+  }
+
+  .archive-table td.col-tags {
+    order: 1;
+  }
+
+  .archive-table td.col-actions {
+    order: 2;
+    margin-left: auto;
   }
 }
 

@@ -864,6 +864,36 @@ test.describe("archive", () => {
     expect(tops.size).toBeGreaterThan(1); // the chips take more than one line
   });
 
+  test("on a phone each archived card is a stacked row that keeps its tags and date", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Keyboard navigation between columns and cards", column: "done", tagged: true }]);
+    await request.patch(`/api/cards/${f.cards["Keyboard navigation between columns and cards"]}`, { data: { archived: true } });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    await toolbarButton(page).click();
+
+    const row = rows(page).first();
+    const [num, title, tags, column, date, restore] = await Promise.all(
+      ["td.col-number", "td.col-title", "td.col-tags", "td.col-column", "td.col-date", "[data-restore]"].map((s) =>
+        box(row.locator(s)),
+      ),
+    );
+    // Tags and the date are shown, not hidden.
+    await expect(row.locator("td.col-tags .card-tag")).toHaveText(["x"]);
+    await expect(row.locator("td.col-date")).not.toBeEmpty();
+    for (const b of [tags, date]) expect(b.width).toBeGreaterThan(0);
+    // Number and title share the first line, the title taking the rest of it;
+    // no word breaks mid-way, so the title fits in two lines.
+    const rowBox = await box(row);
+    expect(title.x + title.width).toBeGreaterThan(rowBox.x + rowBox.width - 20);
+    expect(num.y).toBeLessThan(column.y);
+    expect(title.height).toBeLessThan(60);
+    // The meta line sits below the title; Restore ends the row on the right.
+    for (const b of [column, date, tags]) expect(b.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+    expect(restore.x + restore.width).toBeGreaterThan(rowBox.x + rowBox.width - 20);
+    // Sorting stays available from the header.
+    await expect(page.locator(".archive-table th:visible")).toHaveText(["#", "Title", "Column", "Archived▼"]);
+  });
+
   test("leaving the archive closes the drawer of an archived card", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "done" }]);
     await request.patch(`/api/cards/${f.cards.A}`, { data: { archived: true } });
