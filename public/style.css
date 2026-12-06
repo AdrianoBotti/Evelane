@@ -1455,7 +1455,9 @@ button.danger {
   gap: var(--space-8);
 }
 
-.drawer-section h4 {
+/* Section labels, in the drawer (Notes, Tags, Log) and in the split window. */
+.drawer-section h4,
+.section-label {
   margin: 0;
   font-size: var(--text-xs);
   font-weight: 600;

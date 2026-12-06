@@ -2298,3 +2298,19 @@ test.describe("primary buttons", () => {
     await expect(primaries).toHaveId("drawer-create");
   });
 });
+
+test.describe("section labels", () => {
+  test("the split window's labels look like the drawer's section labels", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Epic", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "Epic").click();
+    await page.click("#drawer-split");
+    const label = page.locator('#split-modal label[for="split-column"]');
+    await expect(label).toBeVisible();
+    const style = (el: Element) => {
+      const s = getComputedStyle(el);
+      return [s.fontSize, s.fontWeight, s.textTransform, s.letterSpacing, s.color].join(" ");
+    };
+    expect(await label.evaluate(style)).toBe(await page.locator(".drawer-section h4").first().evaluate(style));
+  });
+});
