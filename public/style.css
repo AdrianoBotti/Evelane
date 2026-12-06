@@ -904,6 +904,7 @@ body {
   font-weight: 600;
   line-height: 1.35;
   overflow-wrap: anywhere;
+  text-wrap: pretty; /* no single word left on the last line */
   padding-right: calc(2 * var(--space-24)); /* two --hit-target buttons */
 }
 

@@ -2349,3 +2349,32 @@ test.describe("back to board", () => {
     });
   });
 });
+
+test.describe("card titles", () => {
+  test("wrap without leaving a single word on the last line", async ({ page, request }) => {
+    const titles = ["Close the drawer on a click outside it", "Search ignores card numbers with a #", "Keyboard shortcut to create a card"];
+    const f = await setup(request, titles.map((title) => ({ title, column: "todo" })));
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await open(page, f.boardId);
+    for (const title of titles) {
+      const el = card(page, "todo", title).locator(".card-title");
+      expect(await el.evaluate((e) => getComputedStyle(e).textWrapStyle)).toBe("pretty");
+      // Words on the last line: the text's rects, grouped by line.
+      const lastLine = await el.evaluate((e) => {
+        const text = e.firstChild as Text;
+        const words: { top: number; word: string }[] = [];
+        const re = /\S+/g;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(text.data))) {
+          const r = document.createRange();
+          r.setStart(text, m.index);
+          r.setEnd(text, m.index + m[0].length);
+          words.push({ top: Math.round(r.getBoundingClientRect().top), word: m[0] });
+        }
+        const last = Math.max(...words.map((w) => w.top));
+        return { lines: new Set(words.map((w) => w.top)).size, words: words.filter((w) => w.top === last).length };
+      });
+      if (lastLine.lines > 1) expect(lastLine.words, title).toBeGreaterThan(1);
+    }
+  });
+});
