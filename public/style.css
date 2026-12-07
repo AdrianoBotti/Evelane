@@ -1138,20 +1138,36 @@ select {
   color: var(--fg-muted);
 }
 
-/* Modal */
-
-.modal {
-  position: fixed;
-  inset: 0;
-  background: var(--overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 10;
+/* Visually hidden: read by screen readers, not shown (labels of inputs whose
+   placeholder and place already say what they are). */
+.visually-hidden {
+  position: absolute;
+  width: var(--border-thin);
+  height: var(--border-thin);
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: none;
 }
 
-.modal.hidden {
-  display: none;
+/* Modal */
+
+/* A window is a native <dialog> opened with showModal(): the browser centers
+   it in the top layer, above everything, and dims the page with ::backdrop.
+   The dialog itself is only a frame around its card, so a click on the dialog
+   element is a click on the backdrop (wireModal in src/client/dialog.ts). */
+.modal {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  max-width: 92vw;
+  overflow: visible;
+}
+
+.modal::backdrop {
+  background: var(--overlay);
 }
 
 .modal-card {
@@ -1163,6 +1179,9 @@ select {
   padding: var(--space-24);
   width: 26.25rem;
   max-width: 92vw;
+  /* A short screen (a phone held sideways) scrolls the window instead of cutting it off. */
+  max-height: 92dvh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-10);

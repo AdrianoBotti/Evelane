@@ -34,6 +34,7 @@
         </div>
         <ul id="board-list"></ul>
         <form id="new-board-form">
+          <label for="new-board-name" class="visually-hidden">New board name</label>
           <input id="new-board-name" placeholder="New Board" />
           <button type="submit" title="Create board">✓</button>
         </form>
@@ -43,7 +44,7 @@
       </aside>
       <main id="board">
         <div id="board-toolbar">
-          <button id="sidebar-toggle" type="button" title="Toggle sidebar">☰</button>
+          <button id="sidebar-toggle" type="button" title="Toggle sidebar" aria-label="Boards sidebar" aria-controls="sidebar" aria-expanded="false">☰</button>
           <h2 id="board-title"></h2>
           <button id="theme-toggle" type="button"></button>
           <div class="toolbar-actions">
@@ -68,10 +69,11 @@
         <button id="drawer-close" class="drawer-close" type="button" title="Close (Esc)">×</button>
       </header>
       <div class="drawer-body">
+        <label for="card-title" class="visually-hidden">Card title</label>
         <textarea id="card-title" class="drawer-title" rows="1" placeholder="Card title"></textarea>
         <p id="drawer-create-hint" class="hint">Type a title, then press Enter or Create.</p>
         <section class="drawer-section">
-          <h4>Notes</h4>
+          <h4><label for="card-notes">Notes</label></h4>
           <textarea id="card-notes" class="drawer-notes" placeholder="Add notes…"></textarea>
         </section>
         <section class="drawer-section">
@@ -81,10 +83,12 @@
             <button id="tag-toggle" type="button">+ Tag</button>
           </div>
           <div id="tag-picker" class="hidden">
+            <label for="tag-search" class="visually-hidden">Search tags</label>
             <input id="tag-search" placeholder="Search tags..." />
             <div id="tag-chips"></div>
             <div id="new-tag">
               <div class="new-tag-row">
+                <label for="new-tag-name" class="visually-hidden">New tag name</label>
                 <input id="new-tag-name" placeholder="New tag" />
                 <button id="new-tag-create" type="button">Create</button>
               </div>
@@ -103,6 +107,7 @@
           </div>
           <div id="log-list" class="log-list"></div>
           <div class="log-add">
+            <label for="log-text" class="visually-hidden">Log entry</label>
             <textarea id="log-text" rows="1" placeholder="Add an entry…" title="Enter to add, Shift+Enter for a new line"></textarea>
             <button id="log-add" type="button" class="primary">Add</button>
           </div>
@@ -117,10 +122,11 @@
       </footer>
     </aside>
 
-    <div id="split-modal" class="modal hidden">
-      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="split-title">
+    <dialog id="split-modal" class="modal" aria-labelledby="split-title">
+      <div class="modal-card">
         <h2 id="split-title">Split card into tasks</h2>
         <p class="hint">One task per line, Ctrl+Enter to split. Tasks will be tagged with: <span id="split-tag-name"></span></p>
+        <label for="split-tasks" class="visually-hidden">Tasks, one per line</label>
         <textarea id="split-tasks" rows="6" placeholder="Task 1&#10;Task 2"></textarea>
         <label for="split-column" class="section-label">Target column</label>
         <select id="split-column"></select>
@@ -134,15 +140,15 @@
           <button id="split-confirm" type="button" class="primary">Split</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
-    <div id="dialog" class="modal hidden">
-      <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-message">
+    <dialog id="dialog" class="modal" role="alertdialog" aria-labelledby="dialog-title" aria-describedby="dialog-message">
+      <div class="modal-card">
         <h2 id="dialog-title"></h2>
         <p id="dialog-message" class="hint"></p>
         <div id="dialog-actions" class="modal-actions"></div>
       </div>
-    </div>
+    </dialog>
 
     <div id="popover" class="popover hidden" role="dialog" tabindex="-1"></div>
 

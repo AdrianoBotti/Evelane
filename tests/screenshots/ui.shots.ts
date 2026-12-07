@@ -144,7 +144,7 @@ test("split window", async ({ page }) => {
   await open(page, MAIN);
   await openCard(page, FEATURED);
   await page.locator("#drawer-split").click();
-  await expect(page.locator("#split-modal")).not.toHaveClass(/hidden/);
+  await expect(page.locator("#split-modal")).toBeVisible();
   await page.locator("#split-tasks").fill("Checklist on the first board\nExplain columns and tags\nSample board");
   await shot(page, "13-split-window", "Split window over the drawer, with three tasks typed in.");
 });

@@ -1,7 +1,7 @@
 import { ServerError, api } from "./api";
 import { toggleArchiveView } from "./archive";
 import { editBoardTitle, loadBoard, renderBoard } from "./board";
-import { closeDialog } from "./dialog";
+import { closeDialog, modalOpen, wireModal } from "./dialog";
 import { $ } from "./dom";
 import { closeDrawer, wireDrawer } from "./drawer/drawer";
 import { closeSplit, confirmSplit } from "./drawer/split";
@@ -13,7 +13,7 @@ import { watchChanges } from "./live";
 import { closePopover, popoverAnchor, positionPopover, togglePopover } from "./popover";
 import { PREF_BOARD, PREF_SIDEBAR_OPEN, getPref } from "./prefs";
 import { loadSettings } from "./settings";
-import { closeOverlaySidebar, overlaySidebarOpen, refreshBoards, renderSidebar, setSidebarOpen, swallowNextClick } from "./sidebar";
+import { closeOverlaySidebar, overlaySidebarOpen, refreshBoards, renderSidebar, setSidebarOpen, swallowNextClick, syncSidebarToggle } from "./sidebar";
 import { state } from "./state";
 import { PREF_THEME, applyTheme, cycleTheme, systemLight } from "./theme";
 import { hideToast, showToast } from "./toast";
@@ -106,9 +106,6 @@ function wire() {
       if (state.current) await loadBoard(state.current.board.id);
     }
   });
-  $("#split-modal").addEventListener("click", (e) => {
-    if (e.target === $("#split-modal")) closeSplit();
-  });
   // The popover closes on a press outside it (its own button toggles it), and
   // follows its anchor when the board scrolls or the window resizes.
   document.addEventListener(
@@ -137,9 +134,10 @@ function wire() {
   });
   document.addEventListener("scroll", () => positionPopover(), true);
   window.addEventListener("resize", () => positionPopover());
-  $("#dialog").addEventListener("click", (e) => {
-    if (e.target === $("#dialog")) closeDialog(false);
-  });
+  // The windows: Escape, a click on the backdrop and their own buttons all
+  // close them through the same path.
+  wireModal($<HTMLDialogElement>("#dialog"), () => closeDialog(false));
+  wireModal($<HTMLDialogElement>("#split-modal"), closeSplit);
 
   const searchInput = $<HTMLInputElement>("#board-search");
   // Redraw once typing pauses: a full redraw per keystroke is slow on big boards.
@@ -171,7 +169,7 @@ function wire() {
     if (!action || !state.current) return;
     const el = document.activeElement as HTMLElement | null;
     if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
-    if (document.querySelector(".modal:not(.hidden)")) return;
+    if (modalOpen()) return;
     e.preventDefault();
     void undoRedo(action);
   });
@@ -181,7 +179,7 @@ function wire() {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || !state.current) return;
     const el = document.activeElement as HTMLElement | null;
     if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
-    if (document.querySelector(".modal:not(.hidden)")) return;
+    if (modalOpen()) return;
     e.preventDefault();
     searchInput.focus();
     searchInput.select();
@@ -212,18 +210,18 @@ function wire() {
     const keep = "#drawer, .card, .archive-table, [data-add], .modal, #popover, #toast, #board-search-box, #sidebar";
     if (e.composedPath().some((n) => n instanceof Element && n.matches(keep))) return;
     // The click opened a window or a popover: it sits above the drawer, which stays.
-    if (document.querySelector(".modal:not(.hidden)") || state.popover) return;
+    if (modalOpen() || state.popover) return;
     if (state.drawer.mode === "create" && $<HTMLTextAreaElement>("#card-title").value.trim()) return;
     void closeDrawer();
   });
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    // A window handles its own Escape (wireModal); nothing under it reacts.
+    if (modalOpen()) return;
     // The settings popover sits above the phone's sidebar it opened from.
     if (state.popover?.kind === "settings") closePopover({ focusAnchor: true, cancel: true });
     else if (overlaySidebarOpen()) closeOverlaySidebar();
-    else if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
-    else if (state.splitCard) closeSplit();
     else if (state.popover) closePopover({ focusAnchor: true, cancel: true });
     else if (state.drawer) void closeDrawer({ refocus: true });
   });
@@ -256,6 +254,7 @@ async function init() {
   void loadSettings().catch(() => {});
   applyTheme();
   if (getPref(PREF_SIDEBAR_OPEN) === "1") $("#sidebar").classList.remove("collapsed");
+  syncSidebarToggle();
   await refreshBoards();
   renderSidebar();
   if (state.boards.length > 0) {

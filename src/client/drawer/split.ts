@@ -1,6 +1,6 @@
 import { api } from "../api";
 import { loadBoard } from "../board";
-import { $, esc, hide, show } from "../dom";
+import { $, esc } from "../dom";
 import { state } from "../state";
 import type { Card } from "../types";
 
@@ -17,13 +17,15 @@ export function openSplit(card: Card) {
   ).join("");
   $<HTMLInputElement>("#split-delete").checked = false;
   $<HTMLTextAreaElement>("#split-tasks").value = "";
-  show($("#split-modal"));
+  $<HTMLDialogElement>("#split-modal").showModal();
   $<HTMLTextAreaElement>("#split-tasks").focus();
 }
 
+// Also runs on the window's close event (wireModal in main.ts), so it is safe twice.
 export function closeSplit() {
   state.splitCard = null;
-  hide($("#split-modal"));
+  const dialog = $<HTMLDialogElement>("#split-modal");
+  if (dialog.open) dialog.close();
 }
 
 export async function confirmSplit() {

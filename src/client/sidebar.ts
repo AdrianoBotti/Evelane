@@ -42,6 +42,7 @@ export function renderSidebar() {
         (newName) => void renameBoard(b.id, newName),
         () => renderSidebar(),
       );
+      input.setAttribute("aria-label", "Board name");
       li.replaceChild(input, name);
       input.focus();
       input.select();
@@ -88,7 +89,14 @@ const overlaySidebar = () => matchMedia("(max-width: 720px)").matches;
 
 export function setSidebarOpen(open: boolean) {
   $("#sidebar").classList.toggle("collapsed", !open);
+  syncSidebarToggle();
   setPref(PREF_SIDEBAR_OPEN, open ? "1" : "0");
+}
+
+// The toggle tells assistive tech whether the sidebar it controls is open; every
+// path that opens or closes the sidebar calls this.
+export function syncSidebarToggle() {
+  $("#sidebar-toggle").setAttribute("aria-expanded", String(!$("#sidebar").classList.contains("collapsed")));
 }
 
 export function overlaySidebarOpen() {
@@ -96,7 +104,9 @@ export function overlaySidebarOpen() {
 }
 
 export function closeOverlaySidebar() {
-  if (overlaySidebarOpen()) $("#sidebar").classList.add("collapsed");
+  if (!overlaySidebarOpen()) return;
+  $("#sidebar").classList.add("collapsed");
+  syncSidebarToggle();
 }
 
 // The tap that closes the overlay only closes it: its click doesn't reach

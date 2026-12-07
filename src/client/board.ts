@@ -178,13 +178,13 @@ function renderCard(card: Card): string {
   const chips = cardChips(card);
   const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
   return `
-    <div class="card${state.drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}" tabindex="0" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown" aria-labelledby="card-title-${card.id}" aria-describedby="card-number-${card.id}">
+    <div class="card${state.drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}" tabindex="0" role="group" aria-label="Card #${card.number}: ${esc(card.title)}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown">
       <button class="card-archive" data-archive="${card.id}" title="Archive card" aria-label="Archive card">${ARCHIVE_ICON}</button>
-      <button class="card-delete" data-delete="${card.id}" title="Delete card">×</button>
-      <div class="card-title" id="card-title-${card.id}">${esc(card.title)}</div>
+      <button class="card-delete" data-delete="${card.id}" title="Delete card" aria-label="Delete card">×</button>
+      <div class="card-title">${esc(card.title)}</div>
       ${chips}
       ${notes}
-      <div class="card-id" id="card-number-${card.id}">#${card.number}</div>
+      <div class="card-id">#${card.number}</div>
     </div>
   `;
 }
@@ -297,6 +297,7 @@ export function editBoardTitle(board: Board) {
     },
     () => restore(board.name),
   );
+  input.setAttribute("aria-label", "Board name");
   titleEl.textContent = "";
   titleEl.appendChild(input);
   input.focus();

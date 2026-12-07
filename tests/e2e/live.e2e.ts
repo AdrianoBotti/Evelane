@@ -157,6 +157,13 @@ test.describe("failed actions and sidebar version", () => {
     await page.fill("#split-tasks", "T1\nT2");
     await page.click("#split-confirm");
     await expect(page.locator("#toast-message")).toHaveText("Split refused by the server");
+    // The toast is inside the open window, so it is not inert: announced and visible above the backdrop.
+    await expect(page.getByRole("status")).toContainText("Split refused by the server");
+    const onTop = await page.locator("#toast").evaluate((t) => {
+      const r = t.getBoundingClientRect();
+      return t.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    expect(onTop).toBe(true);
     await expect(page.locator("#split-modal")).toBeVisible();
     await expect(page.locator("#split-tasks")).toHaveValue("T1\nT2");
   });
