@@ -398,8 +398,8 @@ function renderBoard() {
   // Always shown: "Created by" filters every board, tags or not.
   const strip = `<div class="tag-strip">
       <span class="tag-strip-label">Filter</span>
-      ${shownTags.map(tagChip).join("")}
       ${createdBySelect()}
+      ${shownTags.map(tagChip).join("")}
       ${filtering ? `<button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>` : ""}
     </div>`;
   main.innerHTML = `
@@ -928,7 +928,7 @@ function renderHistory() {
           ? `<p class="history-hint data-dir">Data folder: <span class="path">${esc(serverInfo.data_dir)}</span>. ${
               serverInfo.backup_dir
                 ? `Daily copies in <span class="path">${esc(serverInfo.backup_dir)}</span>`
-                : "No daily copies to another folder: set a backup folder in Settings, at the bottom of the sidebar"
+                : "No daily copies to another folder: set a backup folder in Settings, the cog at the top of the sidebar"
             }.</p>`
           : ""
       }
@@ -1777,7 +1777,7 @@ async function deleteTag(id: number) {
 // press outside or Escape closes it, and the board stays as it is.
 
 // "move" is the drawer's column picker: id is the open card's id, 0 for a new card.
-// "settings" is the app's settings, from the sidebar (id is always 0).
+// "settings" is the app's settings, from the cog in the sidebar header (id is always 0).
 type PopoverTarget =
   | { kind: "tag"; id: number }
   | { kind: "column"; id: string }

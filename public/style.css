@@ -254,6 +254,34 @@ body {
   }
 }
 
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+#settings-toggle {
+  display: flex;
+  align-items: center;
+  background: none;
+  border: var(--border-thin) solid transparent;
+  border-radius: var(--radius);
+  color: var(--fg-muted);
+  padding: var(--space-6);
+}
+
+#settings-toggle:hover,
+#settings-toggle[aria-expanded="true"] {
+  color: var(--fg);
+  background: var(--bg-raised);
+}
+
+#settings-toggle svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
 #sidebar h1 {
   margin: 0;
   padding: 0 var(--space-6);
@@ -2162,8 +2190,14 @@ button.danger {
   margin-top: var(--space-32);
 }
 
+/* When stays narrow (a date and time; it may wrap) so Who gets the room. */
+.changes-table .col-when {
+  width: 11em;
+}
+
 .changes-table .col-who {
-  width: 9.5em;
+  width: 24em;
+  min-width: 12em;
   color: var(--fg-muted);
 }
 
@@ -2254,10 +2288,13 @@ button.danger {
 
   .changes-table .col-who {
     width: auto;
+    min-width: 0;
   }
 
+  /* Who, then what, each on its own line: a long agent label would squeeze the summary. */
+  .changes-table td.col-who,
   .changes-table td.col-what {
-    flex: 1 1 0;
+    flex: 1 1 100%;
     min-width: 0;
   }
 

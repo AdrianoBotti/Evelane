@@ -153,7 +153,7 @@ test("settings", async ({ page }) => {
   await open(page, MAIN, { sidebarOpen: true });
   await page.click("#settings-toggle");
   await expect(page.locator("#popover")).not.toHaveClass(/hidden/);
-  await shot(page, "02b-settings", "Settings popover from the sidebar: the person's name used in the log and History.");
+  await shot(page, "02b-settings", "Settings popover from the cog at the top right of the sidebar: the person's name used in the log and History.");
 });
 
 test("tag popover", async ({ page, request: api }) => {
@@ -188,13 +188,15 @@ test("rename column and new column", async ({ page, request: api }) => {
   await page.keyboard.press("Escape");
 });
 
-test("confirm dialog", async ({ page }) => {
+test("delete card", async ({ page }) => {
+  // Deleting is immediate, with Undo in a toast (no confirm dialog); undo it for the next screen size.
   await open(page, MAIN);
   await openCard(page, FEATURED);
   await page.locator("#drawer-delete").click();
-  await expect(page.locator("#dialog")).not.toHaveClass(/hidden/);
-  await shot(page, "17-confirm-dialog", "Confirm dialog before deleting a card.");
-  await page.locator("#dialog-actions button", { hasText: "Cancel" }).click();
+  await expect(page.locator("#toast")).not.toHaveClass(/hidden/);
+  await shot(page, "17-card-deleted", "Toast after deleting a card from the drawer, with Undo.");
+  await page.locator("#toast-undo").click();
+  await expect(cardEl(page, FEATURED)).toBeVisible();
 });
 
 test("archive", async ({ page }) => {
@@ -212,9 +214,26 @@ test("history", async ({ page, request: api }) => {
   await api.post("/api/snapshots"); // at least one row (each screen size adds one)
   await open(page, MAIN);
   await page.locator("#history-toggle").click();
-  await expect(page.locator(".history-table")).toBeVisible();
+  await expect(page.locator(".snapshots-table")).toBeVisible();
   await page.mouse.move(0, 0); // no hover left on the toggle
   await shot(page, "19a-history", "History view: snapshots holding this board (time, why, cards on the board) with Restore, and Take snapshot.");
+});
+
+test("history with agent entries", async ({ page, request: api }) => {
+  const board = await api.post("/api/boards", { data: { name: "Agent history" } });
+  const id = (await board.json()).id as number;
+  const agent = { "X-Evelane-Agent": "claude-code/claude-sonnet-5-5", "X-Evelane-On-Behalf": "user" };
+  const columns = (await (await api.get(`/api/boards/${id}`)).json()).columns as { id: string }[];
+  const card = await api.post(`/api/boards/${id}/cards`, { data: { title: "Cog button", column_id: columns[0].id }, headers: agent });
+  const cardId = (await card.json()).id as number;
+  await api.patch(`/api/cards/${cardId}`, { data: { column_id: columns[1].id }, headers: agent });
+  ids["Agent history"] = id;
+  await open(page, "Agent history");
+  await page.locator("#history-toggle").click();
+  await expect(page.locator(".changes-table td.col-who").first()).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shot(page, "19b-history-agents", "History with agent entries: the Who column holds the Agent badge, tool/model and the person it acted for.");
+  await api.delete(`/api/boards/${id}`);
 });
 
 test("toast", async ({ page, request: api }) => {

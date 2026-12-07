@@ -319,6 +319,15 @@ test.describe("filters", () => {
     await post("For person", { "X-Evelane-On-Behalf": "user" });
     await open(page, f.boardId);
     const select = page.locator("[data-created-by]");
+    // Right after the "Filter" label, before the first tag chip, so it doesn't move as tags come and go.
+    const order = await page.locator(".tag-strip").evaluate((el) =>
+      [...el.children].map((c) => (c.classList.contains("creator-filter") ? "creator" : c.classList.contains("tag-strip-label") ? "label" : "other")),
+    );
+    expect(order.slice(0, 2)).toEqual(["label", "creator"]);
+    const chip = page.locator(".tag-strip .tag-chip").first();
+    if (await chip.count()) {
+      expect((await page.locator(".creator-filter").boundingBox())!.x).toBeLessThan((await chip.boundingBox())!.x);
+    }
     const shown = () => page.locator('[data-dropzone="todo"] .card-title');
     await expect(select).toHaveValue("");
     await expect(shown()).toHaveText(["By agent", "By person", "For person"]);
@@ -359,6 +368,8 @@ test.describe("filters", () => {
     await open(page, f.boardId);
     const box = (await page.locator(".creator-filter").boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(390);
+    // Before the tag chips here too (a tagged board).
+    await expect(page.locator(".tag-strip > .creator-filter ~ .tag-chip").first()).toBeVisible();
     await page.locator("[data-created-by]").selectOption("human");
     await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
   });
@@ -715,11 +726,43 @@ test.describe("card log", () => {
     await expect(page.locator('#log-list .log-entry[data-kind="created"] .log-author')).toHaveText("Agent");
   });
 
+  test("History's Who column fits a long agent label in at most two lines at HD, and on a phone too", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.patch(`/api/cards/${f.cards.A}`, {
+      data: { column_id: "done" },
+      headers: { "X-Evelane-Agent": "claude-code/claude-sonnet-5-5", "X-Evelane-On-Behalf": "user" },
+    });
+    await open(page, f.boardId);
+    await page.click("#history-toggle");
+    const who = page.locator(".changes-table .history-row").first().locator(".col-who");
+    await expect(who).toHaveText("Agent claude-code/claude-sonnet-5-5, for You");
+    const lines = async () =>
+      who.evaluate((el) => {
+        const css = getComputedStyle(el);
+        const text = el.getBoundingClientRect().height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+        return Math.round(text / parseFloat(css.lineHeight));
+      });
+    expect(await lines()).toBeLessThanOrEqual(2);
+    const what = (await page.locator(".changes-table .history-row").first().locator(".col-what").boundingBox())!;
+    expect(what.width).toBeGreaterThan(200);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const box = (await who.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  });
+
   test("names the person from Settings and agents by their header, in the log and History", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
     try {
       await open(page, f.boardId, { sidebarOpen: true });
-      await page.click("#settings-toggle");
+      const cog = page.getByRole("button", { name: "Settings" });
+      await expect(cog).toHaveAttribute("title", "Settings");
+      await expect(cog).toHaveText("");
+      const cogBox = (await cog.boundingBox())!;
+      const logoBox = (await page.locator("#sidebar .logo").boundingBox())!;
+      expect(cogBox.x).toBeGreaterThan(logoBox.x); // at the right end of the title row
+      expect(Math.abs(cogBox.y + cogBox.height / 2 - (logoBox.y + logoBox.height / 2))).toBeLessThan(8);
+      await cog.focus();
+      await page.keyboard.press("Enter"); // reachable and operable from the keyboard
       await expect(page.locator("#popover .settings")).toBeVisible();
       await expect(page.locator("#settings-toggle")).toHaveAttribute("aria-expanded", "true");
       await expect(page.locator("#settings-name")).toBeFocused();
@@ -2794,7 +2837,7 @@ test.describe("history", () => {
     await expect(page.locator(".snapshots-section .empty")).toHaveText("No snapshots of this board yet.");
     const { data_dir } = await (await request.get("/api/info")).json();
     await expect(page.locator(".snapshots-section .data-dir")).toHaveText(
-      `Data folder: ${data_dir}. No daily copies to another folder: set a backup folder in Settings, at the bottom of the sidebar.`,
+      `Data folder: ${data_dir}. No daily copies to another folder: set a backup folder in Settings, the cog at the top of the sidebar.`,
     );
 
     await page.getByRole("button", { name: "Take snapshot" }).click();
