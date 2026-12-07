@@ -2,6 +2,8 @@
 // headers, the same in any shell (no quoting of headers or JSON bodies).
 // Pure apart from the injected fetch and stdin, so it can be tested.
 
+import { NEXT_OFFSET_HEADER } from "./limits";
+
 export const API_USAGE = `usage: evelane api [--on-behalf] [--file <path> | --stdin] <METHOD> <path> [json]
   the body is the [json] argument, or the contents of --file, or of stdin (--stdin)
   env: EVELANE_SESSION, EVELANE_AGENT (sent as X-Evelane-Session / X-Evelane-Agent),
@@ -66,9 +68,7 @@ export async function runApi(args: string[], io: ApiIO): Promise<ApiResult> {
   if (onBehalf) headers["X-Evelane-On-Behalf"] = "user";
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
-  const host = !io.env.HOST || io.env.HOST === "0.0.0.0" || io.env.HOST === "::" ? "127.0.0.1" : io.env.HOST;
-  const hostPart = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-  const url = `http://${hostPart}:${io.env.PORT || 4747}${path}`;
+  const url = `${serverUrl(io.env)}${path}`;
   let res: Response;
   try {
     res = await io.fetch(url, { method, headers, body });
@@ -77,7 +77,19 @@ export async function runApi(args: string[], io: ApiIO): Promise<ApiResult> {
   }
   const text = await res.text();
   if (!res.ok) return { code: 1, out: "", err: warn + `HTTP ${res.status}: ${text.trim()}\n` };
-  return { code: 0, out: text && !text.endsWith("\n") ? text + "\n" : text, err: warn };
+  // Card search pages its rows: say where the next page starts (stderr, so
+  // the JSON on stdout stays parseable).
+  const next = res.headers.get(NEXT_OFFSET_HEADER);
+  const more = next ? `evelane api: more rows match: add offset=${next} for the next page\n` : "";
+  return { code: 0, out: text && !text.endsWith("\n") ? text + "\n" : text, err: warn + more };
+}
+
+// The local server's base URL from PORT / HOST, as the server reads them; a
+// wildcard HOST is reached on 127.0.0.1.
+export function serverUrl(env: Record<string, string | undefined>): string {
+  const host = !env.HOST || env.HOST === "0.0.0.0" || env.HOST === "::" ? "127.0.0.1" : env.HOST;
+  const hostPart = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `http://${hostPart}:${env.PORT || 4747}`;
 }
 
 function fail(msg: string): ApiResult {

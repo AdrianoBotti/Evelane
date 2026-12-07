@@ -18,6 +18,7 @@ import {
 import { NewerDatabaseError, pendingMigrations, SCHEMA_VERSION } from "./db/migrations";
 import { VERSION } from "./version";
 import { runApi } from "./api-cli";
+import { runInit } from "./init";
 import { autostart, RESTART_EXIT_CODE } from "./autostart";
 import { createUpdater, rollback, UPDATE_PUBLIC_KEY, type UpdaterIo } from "./update";
 import { isLoopbackHost } from "./http/guard";
@@ -90,6 +91,20 @@ if (process.argv[2] === "autostart") {
         return { code: 1, out: `${cmd[0]}: ${errorMessage(err)}` };
       }
     },
+  });
+  if (r.out) process.stdout.write(r.out);
+  if (r.err) process.stderr.write(r.err);
+  process.exit(r.code);
+}
+
+// `evelane init <dir> --board <name>`: sets a project up to use Evelane (the
+// board, its kind tags, AGENTS.md, the skill and agents; src/init.ts).
+if (process.argv[2] === "init") {
+  const r = await runInit(process.argv.slice(3), {
+    env: process.env,
+    home: homedir(),
+    cwd: process.cwd(),
+    fetch: (url, init) => fetch(url, init),
   });
   if (r.out) process.stdout.write(r.out);
   if (r.err) process.stderr.write(r.err);

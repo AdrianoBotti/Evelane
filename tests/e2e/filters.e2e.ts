@@ -118,6 +118,24 @@ test.describe("filters", () => {
     await other.close();
   });
 
+  test("Created by reads every page of card search, not just the first", async ({ page, request }) => {
+    const f = await setup(request, []);
+    for (const title of ["A1", "A2", "A3", "A4", "A5"]) {
+      await request.post(`/api/boards/${f.boardId}/cards`, { data: { title, column_id: "todo" } });
+    }
+    await request.post(`/api/boards/${f.boardId}/cards`, {
+      data: { title: "By person", column_id: "todo" },
+      headers: { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
+    });
+    // Pages of two rows, so the UI must follow X-Evelane-Next-Offset.
+    await page.route(/\/api\/boards\/\d+\/cards\?/, (route) =>
+      route.continue({ url: route.request().url().replace(/limit=\d+/, "limit=2") }),
+    );
+    await request.put(`/api/boards/${f.boardId}/filters`, { data: { created_by: "agent" } });
+    await open(page, f.boardId);
+    await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["A1", "A2", "A3", "A4", "A5"]);
+  });
+
   test("on a phone Created by fits in the filter bar and filters", async ({ page, request }) => {
     const f = await setup(request, [{ title: "By agent", column: "todo", tagged: true }]);
     await request.post(`/api/boards/${f.boardId}/cards`, {

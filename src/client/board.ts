@@ -1,5 +1,5 @@
 import { MAX_CHANGESETS_PER_BOARD } from "../limits";
-import { ServerError, api, send, undoChange, write } from "./api";
+import { ServerError, api, searchIds, send, undoChange, write } from "./api";
 import { archiveColumnCards, archiveFromCard, renderArchive } from "./archive";
 import { deleteColumn, renameColumnInPlace, startNewColumn } from "./columns";
 import { columnPosition, dropIndex, endDrag, moveCard, moveGhost, wireColumnDrag } from "./dnd";
@@ -208,9 +208,7 @@ export async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}):
   const seq = opts.ifChanged ? state.loadSeq : ++state.loadSeq;
   const data = await api<BoardData>(`/api/boards/${id}`);
   const createdBy = data.filters.created_by;
-  const createdIds = createdBy
-    ? (await api<{ id: number }[]>(`/api/boards/${id}/cards?created_by=${encodeURIComponent(createdBy)}`)).map((c) => c.id)
-    : null;
+  const createdIds = createdBy ? await searchIds(id, `created_by=${encodeURIComponent(createdBy)}`) : null;
   const archived = state.view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
   const listed =
     state.view === "history"

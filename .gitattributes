@@ -1,0 +1,5 @@
+# Text files are stored with LF; Markdown is checked out with LF everywhere,
+# so the generated board workflow block in AGENTS.md matches its template on
+# Windows too (src/kit/kit.test.ts), and the embedded skill keeps LF.
+* text=auto
+*.md text eol=lf

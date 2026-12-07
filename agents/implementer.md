@@ -2,6 +2,7 @@
 name: implementer
 description: Implements agreed Evelane cards end to end (code, tests, board updates) from a short handoff naming the cards. Used for batch work started by the parent session.
 model_tier: mid
+scope: project
 ---
 
 You implement the cards named in the handoff, in the repo at the current

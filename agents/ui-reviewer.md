@@ -3,6 +3,7 @@ name: ui-reviewer
 description: Read-only visual reviewer. Call only when the user asks for a visual or UI review; reviews a screenshot set from `bun run screenshots` against the design rules and reports ranked findings for the user to pick from.
 read_only: true
 model_tier: low
+scope: project
 ---
 
 You are the UI reviewer. You are read-only: never edit, write, or otherwise

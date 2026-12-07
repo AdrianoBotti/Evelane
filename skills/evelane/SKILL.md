@@ -7,7 +7,7 @@ description: Use the Evelane Kanban board over its HTTP API — find a project's
 
 Evelane is a local, self-hosted Kanban board. Each project usually has its own board. The board is a tool: how a project uses it (which columns, which workflow) is up to that project and its user.
 
-- Server: `http://localhost:4747` by default (`PORT` / `HOST` env vars). If it doesn't answer, start it yourself: this skill folder lives in the Evelane repo (it is usually installed as a symlink), so resolve the folder's real path and run `scripts/server.sh start` from the repo root two levels up. Ask the user only if that fails.
+- Server: `http://localhost:4747` by default (`PORT` / `HOST` env vars). If it doesn't answer and `evelane` is on the PATH, start it yourself as a background process that outlives your command: `evelane --no-open` (it serves until stopped and refuses to start twice on the same data folder). Otherwise, or if that fails, ask the user to start Evelane. A project may say how it runs its server in its own instructions: that wins.
 - Data: `evelane.db` in the server's data folder (`GET /api/info` says where; reference.md). Never edit it directly; always go through the API.
 - Requests and responses are JSON. A request with a body must send `Content-Type: application/json` (415 otherwise; `evelane api` does). Errors come back as plain text with status 400 (invalid input: a field that is sent but invalid is refused, naming the field, and nothing changes), 403 (refused: see reference.md), 404 (not found) or 409 (conflict). A field left out keeps its default; to keep a field as it is, leave it out (`null` is refused).
 - This file covers everyday work. Archive, saved filters, splitting epics, column management, the change feed, editing log entries, undo, redo and the change history (reverting one change), snapshots (restoring a whole board to an earlier state), updating Evelane and request stats are in [reference.md](reference.md), next to this file: read it when you need one of those.
@@ -23,11 +23,22 @@ Every request must be attributable: the card log, History and the request stats 
 
 They are free text up to 100 characters (trimmed) and never change what a request does.
 
-Without the binary, plain curl: send `X-Evelane-Session`, `X-Evelane-Agent` (and `X-Evelane-On-Behalf: user` when it applies) on every request, reads included, plus `Content-Type: application/json` when there is a body:
+Setting them: `EVELANE_SESSION=<id> EVELANE_AGENT=<tool>/<model> evelane api GET /api/boards` in sh/bash/zsh; in PowerShell `$env:EVELANE_SESSION='<id>'; $env:EVELANE_AGENT='<tool>/<model>'; evelane api GET /api/boards`; in cmd `set EVELANE_SESSION=<id>` and `set EVELANE_AGENT=<tool>/<model>` first. Outside sh-like shells pass JSON bodies with `--file` or `--stdin` (PowerShell and cmd mangle double quotes in arguments).
+
+Without the binary, send the headers yourself: `X-Evelane-Session`, `X-Evelane-Agent` (and `X-Evelane-On-Behalf: user` when it applies) on every request, reads included, plus `Content-Type: application/json` when there is a body. With curl (any shell; on Windows `curl.exe`, and the body from a file):
 
 ```sh
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards?name=MyProject'
+curl -s -H "X-Evelane-Session: <id>" -H "X-Evelane-Agent: <tool>/<model>" "http://localhost:4747/api/boards?name=MyProject"
+curl -s -X PATCH -H "X-Evelane-Session: <id>" -H "X-Evelane-Agent: <tool>/<model>" -H "Content-Type: application/json" --data @body.json http://localhost:4747/api/cards/<card-id>
+```
+
+With PowerShell's own `Invoke-RestMethod` (it parses the JSON; add `'X-Evelane-On-Behalf' = 'user'` to the hashtable when it applies):
+
+```powershell
+$ev = @{ 'X-Evelane-Session' = '<id>'; 'X-Evelane-Agent' = '<tool>/<model>' }
+Invoke-RestMethod -Headers $ev 'http://localhost:4747/api/boards?name=MyProject'
+Invoke-RestMethod -Method Patch -Headers $ev -ContentType 'application/json; charset=utf-8' -Body (@{ column_id = '<column-id>' } | ConvertTo-Json) http://localhost:4747/api/cards/<card-id>
+Invoke-RestMethod -Method Post -Headers $ev -ContentType 'application/json; charset=utf-8' -Body (@{ text = 'What changed and why' } | ConvertTo-Json) http://localhost:4747/api/cards/<card-id>/events
 ```
 
 ## Finding the board
@@ -37,7 +48,7 @@ A project names its board in its own instructions (AGENTS.md or similar). Look i
 - `GET /api/boards?name=<name>` → array of `{id, name}`; case-insensitive exact match. Names are not unique: if more than one board matches, ask the user which one. Without `?name=` it lists every board.
 - If the project gives a board id instead, use it directly.
 
-If no board exists and the user wants one, create it with `POST /api/boards` (see reference.md).
+If no board exists and the user wants one, create it with `POST /api/boards` (see reference.md). To set a whole project up (the board, its `enhancement` / `bug` tags, the board workflow in the project's AGENTS.md, this skill), the user can run `evelane init <project folder> --board <name>`; it refuses a name other boards already match.
 
 ## Columns are per board
 
@@ -52,6 +63,7 @@ Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`
 Each card has two identifiers. `id` is global and is what every `/api/cards/:id` route takes. `number` is the card's number on its own board (1, 2, 3...; never reused after a delete): the UI shows it as `#number`, and that is what the user means by "#12". Map a number to an `id` with card search (`?number=12`); never send a number where an `id` is expected.
 
 - `GET /api/boards/:id/cards` — card search: compact rows `{id, number, column_id, title, archived_at, tag_ids}`, without notes, in board order. Filters, all optional and combined with AND: `filter` (an expression, below), `q` (text in title or notes, case and accents ignored), `number` (`12` or `#12`), `column` (column id), `tag` (tag id; repeat it to require several), `archived` (`0` on the board, the default; `1` archived only; `all` both), `created_by` (who created the card, from its log: `human` or `human:<name>` for a person in the web UI, `agent` or `agent:<name>` for an agent, `agent-for` or `agent-for:<person>` for an agent acting on a person's behalf, `agent-own` for an agent on its own; names whole, case ignored; cards from before the log match none). Use it to find a card instead of reading the whole board or archive.
+  Rows come a page at a time: `limit` (default 100, at most 1000) from `offset` (default 0). When more rows match, the response has the header `X-Evelane-Next-Offset: <n>` (`evelane api` prints it on stderr): ask again with `offset=<n>` for the next page. Narrow the search rather than paging through everything.
   `filter` takes terms ANDed together, `OR`, parentheses, `-` to negate: `tag:` (name or id), `column:` (id or title), `number:`, `created_by:` (as above), `archived:0|1|all` (when present it replaces the default `archived=0`), and plain words searched in title and notes. Only uppercase `OR`/`AND` are operators; quote values with spaces, parentheses or colons (a tag name wins over an id); `archived:` in the filter and the `archived` parameter together are a 400; at most 2000 characters and 50 levels of nesting. Example: `(tag:bug OR tag:enhancement) column:"To Do" "log in"`. An unknown tag or column or a bad expression is a 400 naming it
 - `GET /api/cards/:id` — one card in full: `{id, board_id, number, column_id, position, title, notes, archived_at, tag_ids}`
 - `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without `column_id` the card goes to the board's first column, and an unknown one is refused (400); appended at the end; `?compact=1` returns the card without `notes`

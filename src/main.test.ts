@@ -2,7 +2,7 @@
 // newer database, graceful stop. Each test runs the real entry point on a
 // throwaway data folder and port.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -56,6 +56,30 @@ describe("server process", () => {
     expect(p.exitCode).toBe(1);
     expect(p.stderr.toString()).toContain("rollback is for the compiled evelane binary");
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("init sets a project up through the running server, in the given home folder", async () => {
+    const dir = tempDir();
+    const project = join(dir, "proj");
+    const home = join(dir, "home");
+    mkdirSync(project);
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    const s = await start(join(dir, "data"));
+    try {
+      const proc = Bun.spawn(["bun", MAIN, "init", project, "--board", "Init test"], {
+        env: { ...env(join(dir, "data"), s.port), HOME: home, USERPROFILE: home },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await proc.exited).toBe(0);
+      expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toContain("This project's board is **Init test**");
+      expect(existsSync(join(home, ".claude", "skills", "evelane", "SKILL.md"))).toBe(true);
+      const boards = await (await fetch(`http://127.0.0.1:${s.port}/api/boards?name=Init%20test`)).json();
+      expect(boards).toHaveLength(1);
+    } finally {
+      await stop(s.proc);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("--version prints the version", () => {

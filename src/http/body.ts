@@ -64,3 +64,16 @@ export function optStringList(body: Body, field: string): string[] | undefined {
   }
   return v as string[];
 }
+
+// An integer query parameter: `fallback` when left out, else an integer in
+// [min, max], or a 400 naming the parameter.
+export function queryInt(value: string | undefined, field: string, min: number, max: number, fallback: number): number {
+  if (value === undefined) return fallback;
+  const n = /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new BadRequest(
+      max === Number.MAX_SAFE_INTEGER ? `${field} must be an integer of at least ${min}` : `${field} must be an integer from ${min} to ${max}`,
+    );
+  }
+  return n;
+}

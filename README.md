@@ -52,7 +52,7 @@ Open http://localhost:4747.
 | `bun run screenshots` | Capture every screen of the UI at HD, 2K and phone size, for design review |
 | `bun run server start\|stop\|restart\|status` | Control a local server running the compiled `./evelane` (`restart` rebuilds it first) |
 | `bun run server restore <snapshot>` | Stop the server, replace the whole database with a snapshot, start again |
-| `bun run install-agent-assets` | Install the agent skill and subagents into local agent tools |
+| `bun run install-agent-assets` | Install the agent skill into local agent tools, and this repo's subagents into the checkout |
 | `bun run bundle` | Build a single Linux executable (`./evelane`) |
 | `bun run bundle:win` | Cross-compile a single Windows executable (`./evelane.exe`) |
 | `bun run icons` | Render the app icons in `public/icons/` from `public/favicon.svg` (after changing the SVG) |
@@ -61,8 +61,15 @@ Open http://localhost:4747.
 
 Evelane ships an agent skill, [`skills/evelane/SKILL.md`](skills/evelane/SKILL.md), that documents the HTTP API and a suggested workflow. It's a plain `SKILL.md` folder, so it works with any agent tool that reads skills.
 
-1. Run `bun run install-agent-assets` to install it for local agent tools (opencode and Claude Code, at user level). It symlinks `skills/` into their skill folders and generates each tool's version of the subagents in `agents/` (currently a read-only code `reviewer` and a read-only visual `ui-reviewer`). Use `--dry-run` to preview.
-2. In each project that should use the board, name its board in the project's agent instructions (for example `AGENTS.md`): "Track work on the Evelane board named *MyProject*". Add which columns mean what and any workflow rules you want; the skill doesn't assume column names.
+To set a project up, with Evelane running:
+
+```sh
+evelane init path/to/project --board MyProject
+```
+
+It creates the board (or reuses the one board with exactly that name; it refuses when other boards match the name, case ignored), adds the `enhancement` and `bug` tags, writes the board workflow (which column means what, how agents act on your decisions, how cards are tagged; [`templates/board-workflow.md`](templates/board-workflow.md)) into the project's `AGENTS.md` between two markers, and installs the skill for Claude Code and opencode at user level. Run it again to refresh them: it replaces only the block between the markers, and keeps a skill file you edited as `.bak`. If `AGENTS.md` already exists without the block, it is left alone and the block is printed for you to paste. Put the project's own rules outside the block.
+
+From a checkout of this repo, `bun run install-agent-assets` installs the skill as a symlink instead (edits show up at once) and generates each tool's version of the subagents in `agents/`. Those are Evelane's own development tools (`scope: project`: implementer, reviewer, ui-reviewer), so they go into the checkout's gitignored `.claude/agents/` and `.opencode/agents/`, not into other projects. Use `--dry-run` to preview.
 
 Agents find a board with `GET /api/boards?name=<name>` (case-insensitive exact match; returns an array).
 

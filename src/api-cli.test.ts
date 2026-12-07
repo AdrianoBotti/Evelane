@@ -29,6 +29,12 @@ describe("evelane api", () => {
     expect(headers(seen[0]!)).toEqual({ "X-Evelane-Session": "s", "X-Evelane-Agent": "a" });
   });
 
+  test("a paged response says on stderr where the next page starts", async () => {
+    const reply = () => new Response("[]", { headers: { "X-Evelane-Next-Offset": "100" } });
+    const r = await runApi(["GET", "/api/boards/1/cards"], io({}, reply));
+    expect(r).toEqual({ code: 0, out: "[]\n", err: "evelane api: more rows match: add offset=100 for the next page\n" });
+  });
+
   test("identification headers come from the environment; on-behalf from the flag", async () => {
     const seen: Seen[] = [];
     const env = { EVELANE_SESSION: "s1", EVELANE_AGENT: "tool/model", PORT: "5000", HOST: "0.0.0.0" };

@@ -2,10 +2,10 @@ import { Hono } from "hono";
 import { takeCardNumber } from "../../db/queries";
 import { CardRow } from "../../db/rows";
 import { compileFilter, Creator, FilterError, parseCreatedBy, textMatches } from "../../filter";
-import { MAX_TAGS_PER_CARD } from "../../limits";
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MAX_TAGS_PER_CARD, NEXT_OFFSET_HEADER } from "../../limits";
 import { foldText } from "../../text";
 import { actorOf } from "../actor";
-import { jsonBody, optBool, optIdList, optInt, optString, optStringList } from "../body";
+import { jsonBody, optBool, optIdList, optInt, optString, optStringList, queryInt } from "../body";
 import { AppEnv, Ctx } from "../context";
 import { addEvent, archiveCard, boardColumns, cardCreators, cardTagIds, columnExists, columnTitle, compactCard, endOfColumn, firstColumnId, paletteColor, positionBetween, restoreCard, tagNames, validateTagIds } from "../helpers";
 
@@ -45,6 +45,8 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     const column = c.req.query("column");
     const tagParams = c.req.queries("tag") ?? [];
     for (const tag of tagParams) if (!/^\d+$/.test(tag)) return c.text("tag must be a tag id", 400);
+    const limit = queryInt(c.req.query("limit"), "limit", 1, MAX_SEARCH_LIMIT, DEFAULT_SEARCH_LIMIT);
+    const offset = queryInt(c.req.query("offset"), "offset", 0, Number.MAX_SAFE_INTEGER, 0);
     const createdByParam = c.req.query("created_by");
     let createdBy: ReturnType<typeof parseCreatedBy> | null = null;
     try {
@@ -104,27 +106,42 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       creator: undefined as Creator | null | undefined,
     }));
     const foldedQ = q ? foldText(q) : "";
-    let kept = foldedQ ? cardsIn.filter((r) => textMatches(r, foldedQ)) : cardsIn;
-    let tagMap: Map<number, number[]> | undefined;
-    if (compiled.usesTags) {
-      tagMap = tagsOf(kept);
-      for (const r of kept) r.tag_ids = tagMap.get(r.id) ?? [];
+    const candidates = foldedQ ? cardsIn.filter((r) => textMatches(r, foldedQ)) : cardsIn;
+    // Tags and creators are read a chunk at a time, and only until the page
+    // and one row past it are found: the limit bounds that work too (the
+    // creator of a card comes from its log).
+    const needCreator = Boolean(createdBy) || compiled.usesCreator;
+    const wanted = offset + limit + 1;
+    const kept: typeof cardsIn = [];
+    const chunkSize = Math.max(wanted, 200);
+    for (let start = 0; start < candidates.length && kept.length < wanted; start += chunkSize) {
+      const chunk = candidates.slice(start, start + chunkSize);
+      if (compiled.usesTags) {
+        const tagMap = tagsOf(chunk);
+        for (const r of chunk) r.tag_ids = tagMap.get(r.id) ?? [];
+      }
+      if (needCreator) {
+        const creators = cardCreators(db, chunk.map((r) => r.id));
+        for (const r of chunk) r.creator = creators.get(r.id) ?? null;
+      }
+      for (const r of chunk) {
+        if (createdBy && !createdBy(r.creator)) continue;
+        if (!compiled.test(r)) continue;
+        kept.push(r);
+        if (kept.length >= wanted) break;
+      }
     }
-    if (createdBy || compiled.usesCreator) {
-      const creators = cardCreators(db, kept.map((r) => r.id));
-      for (const r of kept) r.creator = creators.get(r.id) ?? null;
-      if (createdBy) kept = kept.filter((r) => createdBy(r.creator));
-    }
-    kept = kept.filter((r) => compiled.test(r));
-    tagMap = tagsOf(kept);
+    const page = kept.slice(offset, offset + limit);
+    if (kept.length > offset + limit) c.header(NEXT_OFFSET_HEADER, String(offset + limit));
+    const tagMap = tagsOf(page);
     return c.json(
-      kept.map((r) => ({
+      page.map((r) => ({
         id: r.id,
         number: r.number,
         column_id: r.column_id,
         title: r.title,
         archived_at: r.archived_at,
-        tag_ids: tagMap!.get(r.id) ?? [],
+        tag_ids: tagMap.get(r.id) ?? [],
       })),
     );
   });

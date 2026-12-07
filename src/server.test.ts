@@ -3191,6 +3191,55 @@ describe("card search", () => {
     expect((await search(app, b.id, "?archived=all")).map((r) => r.id)).toEqual([kept.id, gone.id]);
   });
 
+  test("limit and offset page the rows; X-Evelane-Next-Offset says more match", async () => {
+    const { app, db } = fresh();
+    const b = await createBoard(app);
+    const insert = db.query("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (?, ?, 'backlog', ?, ?)");
+    for (let i = 1; i <= 105; i++) insert.run(b.id, 1000 + i, i, `c${i}`);
+    const page = async (qs: string) => {
+      const r = await req(app, "GET", `/api/boards/${b.id}/cards${qs}`);
+      expect(r.status).toBe(200);
+      return { titles: ((await r.json()) as Row[]).map((x) => x.title), next: r.headers.get("X-Evelane-Next-Offset") };
+    };
+    const first = await page("");
+    expect(first.titles.length).toBe(100); // the default
+    expect(first.titles[0]).toBe("c1");
+    expect(first.next).toBe("100");
+    const rest = await page("?offset=100");
+    expect(rest.titles).toEqual(["c101", "c102", "c103", "c104", "c105"]);
+    expect(rest.next).toBeNull();
+    expect(await page("?limit=105")).toEqual({ titles: first.titles.concat(rest.titles), next: null });
+    expect(await page("?limit=2&offset=3")).toEqual({ titles: ["c4", "c5"], next: "5" });
+    expect((await page("?offset=500")).titles).toEqual([]);
+    // paging applies after the filters
+    expect(await page(`?filter=${encodeURIComponent("c10 OR c2")}&limit=3`)).toEqual({ titles: ["c2", "c10", "c20"], next: "3" });
+    for (const bad of ["limit=0", "limit=1001", "limit=x", "limit=1.5", "offset=-1", "offset=x"]) {
+      const r = await req(app, "GET", `/api/boards/${b.id}/cards?${bad}`);
+      expect(r.status).toBe(400);
+      expect(await r.text()).toContain(bad.split("=")[0]);
+    }
+    expect((await req(app, "GET", `/api/boards/${b.id}/cards?limit=1000`)).status).toBe(200);
+  });
+
+  test("created_by pages too, reading creators only as far as the page needs", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const post = (title: string, agent: string) =>
+      app.request(`/api/boards/${b.id}/cards`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Evelane-Agent": agent },
+        body: JSON.stringify({ title }),
+      });
+    for (let i = 1; i <= 6; i++) await post(`t${i}`, i % 2 ? "tool/one" : "tool/two");
+    const one = async (qs: string) => {
+      const r = await req(app, "GET", `/api/boards/${b.id}/cards?created_by=agent:tool/one${qs}`);
+      return { titles: ((await r.json()) as Row[]).map((x) => x.title), next: r.headers.get("X-Evelane-Next-Offset") };
+    };
+    expect(await one("&limit=2")).toEqual({ titles: ["t1", "t3"], next: "2" });
+    expect(await one("&limit=2&offset=2")).toEqual({ titles: ["t5"], next: null });
+    expect(await one("")).toEqual({ titles: ["t1", "t3", "t5"], next: null });
+  });
+
   test("rejects bad filters and unknown boards", async () => {
     const { app } = fresh();
     const b = await createBoard(app);

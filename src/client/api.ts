@@ -1,6 +1,7 @@
 import { loadBoard } from "./board";
 import { state } from "./state";
 import type { Changeset } from "./types";
+import { MAX_SEARCH_LIMIT, NEXT_OFFSET_HEADER } from "../limits";
 
 // Every request says it comes from the web UI, so the card log credits the
 // person (the person_name setting).
@@ -17,6 +18,20 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await send(url, init);
   if (!r.ok) throw new ServerError(await r.text());
   return r.json() as Promise<T>;
+}
+
+// Every card id a card search matches: card search returns a page at a time
+// and says where the next one starts.
+export async function searchIds(boardId: number, query: string): Promise<number[]> {
+  const ids: number[] = [];
+  let offset: string | null = "0";
+  while (offset !== null) {
+    const r = await send(`/api/boards/${boardId}/cards?${query}&limit=${MAX_SEARCH_LIMIT}&offset=${offset}`);
+    if (!r.ok) throw new ServerError(await r.text());
+    for (const c of (await r.json()) as { id: number }[]) ids.push(c.id);
+    offset = r.headers.get(NEXT_OFFSET_HEADER);
+  }
+  return ids;
 }
 
 // A write whose changeset the toast can offer to undo. Throws the server's

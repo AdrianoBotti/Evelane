@@ -2,13 +2,14 @@
 
 Self-hosted Kanban board: one board per project, per-board columns, cards with tags, single binary. Bun + Hono + SQLite backend, vanilla TypeScript frontend. Evelane tracks its own development on its board named **Evelane** (currently id 6).
 
-## Board workflow (generic)
+<!-- evelane:board-workflow {"board":"Evelane","backlog":"Backlog","todo":"To Do","doing":"In Progress","done":"Done"} -->
+## Board workflow
 
-How any project using the `evelane` skill tracks its work on its board. Nothing here is specific to Evelane's own code; `skills/evelane/SKILL.md` carries a minimal copy of it as the default for projects without their own rules.
+How this project tracks its work on its Evelane board. This section is generated from Evelane's board workflow template, between its markers: regenerate it rather than editing it here, and keep project-specific rules outside it. The `evelane` skill carries a minimal copy of it as the default for projects without their own rules.
 
 ### Board tracking
 
-Track work on the project's board using the `evelane` skill (`skills/evelane/SKILL.md`). This project's board is **Evelane**: find it with `GET /api/boards?name=Evelane`.
+Track work on the project's board using the `evelane` skill. This project's board is **Evelane**: find it with `GET /api/boards?name=Evelane`.
 
 Each fact lives where it cannot go missing: where a card stands, decisions included, is its column (every card is in exactly one); who decided is the log (the server writes it); classification is tags, under the rules in **Tags**. The conversation happens in chat; the board is the durable record.
 
@@ -33,7 +34,7 @@ Each fact lives where it cannot go missing: where a card stands, decisions inclu
 
 ### Tags
 
-Tags classify cards, for searching and filtering. They never record status or decisions: that is the column's and the log's job. Every dimension has a rule an agent can apply when tagging; where a missing tag can be detected (a card with no kind, a ux card with no platform), check it.
+Tags classify cards, for searching and filtering. They never record status or decisions: that is the column's and the log's job. Every dimension has a rule an agent can apply when tagging; where a missing tag can be detected (a card with no kind, for one), check it.
 
 | Dimension | Tags | Rule |
 |---|---|---|
@@ -42,7 +43,8 @@ Tags classify cards, for searching and filtering. They never record status or de
 
 - Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (read it lean with `GET /api/boards/:id?cards=0`; the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
 - Mind the limit of 10 tags per card.
-- A tag missing from these tables has no agreed meaning: ask the user before relying on it, and add it here once agreed.
+- Project-specific tag dimensions go in a section of their own, outside this one. A tag described in neither has no agreed meaning: ask the user before relying on it, and add it to the project's section once agreed.
+<!-- /evelane:board-workflow -->
 
 ## Evelane-specific
 
@@ -55,7 +57,8 @@ Tags classify cards, for searching and filtering. They never record status or de
 - `bun run screenshots` — capture every screen and state of the UI at HD, 2K and phone size for design review (`tests/screenshots/`, same throwaway server as e2e, port 4849). Output in `screenshots/<set>/<size>-<theme>/` (gitignored) with a `manifest.json` describing each shot; `SHOTS_SET` names the set (default `current`)
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run icons` — render `public/icons/*.png` from `public/favicon.svg` (only after changing the SVG)
-- `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
+- `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools: user level, and this checkout's gitignored `.claude/agents/` / `.opencode/agents/` for `scope: project` agents; `--dry-run` to preview
+- `bun scripts/sync-workflow.ts` — render the board workflow block of this file again from `templates/board-workflow.md` (after editing the template)
 - `bun run api GET /api/...` — the `evelane api` subcommand from source, for the board (see the skill); the compiled binary has `evelane api` (`src/api-cli.ts`)
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
 - `bun run server restore <snapshot id or file>` — replace the whole database with a snapshot, for when the server won't start (keeps the replaced one as a snapshot; refused while a server runs on the data folder). To undo a mistake on one board, restore just that board from the UI's History or the API instead
@@ -64,7 +67,7 @@ Tags classify cards, for searching and filtering. They never record status or de
 
 The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with its data (`evelane.db`, `snapshots/`, `evelane.log`, `evelane.pid`) in the per-user data folder, `~/.local/share/evelane` (`./evelane data-dir` prints it). Manage it yourself; don't ask the user to start or restart it.
 
-- Not running (e.g. the board API doesn't answer): `bun run server start`.
+- Not running (e.g. the board API doesn't answer): `bun run server start` (here, rather than the skill's generic `evelane --no-open`: it runs this checkout's `./evelane`, building it if missing).
 - After changing server or client code, once `bun run check` passes: `bun run server restart`. It rebuilds the binary from source and restarts it; the data is kept.
 - `bun run dev` serves the same data folder on the same port, so stop the binary first if you need the dev server (it refuses to start while the binary holds the folder), and start it again when done.
 
@@ -82,9 +85,9 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/client/` — the frontend, vanilla TypeScript, bundled from `main.ts` to `public/index.js`. `state.ts` holds all mutable state in one `state` object and `types.ts` the shared types; `api.ts` (requests), `dom.ts` (helpers), `prefs.ts`, `theme.ts`, `toast.ts`, `dialog.ts`, `popover.ts` and `settings.ts` are the leaf pieces; `board.ts`, `filters.ts`, `columns.ts`, `tags.ts`, `archive.ts`, `history.ts` and `sidebar.ts` the screens; `drawer/` the card drawer (`drawer.ts`, `log.ts`, `tags.ts`, `split.ts`); `dnd.ts` dragging, `keyboard.ts` undo/redo and key moves, `live.ts` live refresh; `main.ts` wires events and starts
 - `public/` — `index.html`, `style.css` (design tokens at the top), `manifest.webmanifest` (the installable app), icons (`icons/*.png` rendered from `favicon.svg` by `scripts/icons.ts`, `bun run icons`; committed)
 - `src/palette.ts` — default column and tag colors, shared by server and client
-- `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board)
+- `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board, card search's default and maximum `limit` and its `X-Evelane-Next-Offset` header)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
-- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start (before a migration, or when something changed), graceful stop on SIGTERM/SIGINT, `evelane restore`, `evelane rollback`, `evelane autostart`, `evelane data-dir`, `evelane --version`; opens `http://localhost:PORT` (one origin for the installed app)
+- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start (before a migration, or when something changed), graceful stop on SIGTERM/SIGINT, `evelane restore`, `evelane rollback`, `evelane autostart`, `evelane init`, `evelane data-dir`, `evelane --version`; opens `http://localhost:PORT` (one origin for the installed app)
 - `src/version.ts` — the version: `dev`, or the release tag's set by `--define EVELANE_VERSION` in `release.yml`
 - `src/datadir.ts` — the per-user data folder, and moving an older database from next to the program into it
 - `src/lock.ts` — one server per data folder: an exclusive SQLite lock on `evelane.lock`, the pid in `evelane.pid`
@@ -98,7 +101,10 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/autostart.ts` — `evelane autostart on|off`: a systemd user unit on Linux, a Startup-folder shortcut on Windows; all system access injected (tests in `src/autostart.test.ts`)
 - `src/update.ts` — the self-update (on demand, GitHub Releases, Ed25519 signatures with the public key from `--define EVELANE_UPDATE_KEY`) and `evelane rollback`; network and file access injected, fakes in `src/update-fakes.ts`. `scripts/update-keygen.ts` makes the key pair, `scripts/sign-release.ts` signs release binaries (`release.yml`)
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
-- `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them
+- `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`, `scope`: `user` by default, `project` for this repo's own development tools, which all of them are); `src/kit/agents.ts` renders each tool's own format from them for `scripts/install-agent-assets.ts`; `evelane init` installs none
+- `templates/board-workflow.md` — the generic board workflow with `{{placeholders}}`; this file's **Board workflow** section is it rendered for this board, between markers (`src/kit/workflow.ts`); `src/kit/kit.test.ts` fails when they drift
+- `src/init.ts` — `evelane init <dir> --board <name>`: the board and kind tags via the server's API, the workflow block in the project's `AGENTS.md`, the skill from the copy embedded in the binary (`src/kit/embedded.ts`; init installs no agents)
+- `scripts/sync-workflow.ts` — renders this file's **Board workflow** block again from `templates/board-workflow.md`
 - `agents/implementer.md` — the batch implementer: builds agreed cards from a short handoff, without committing or reviewing
 - `agents/ui-reviewer.md` — the visual reviewer; it also holds the design rules the checks can't enforce
 - `.github/workflows/ci.yml` — CI on every push and pull request: `bun run check` and `bun run e2e` on Linux, `bun test` on Windows; `release.yml` runs it before building a release
@@ -108,6 +114,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - Every API route has tests in `src/server.test.ts`.
 - A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
 - A schema change is a new numbered migration appended to `src/db/migrations.ts` (never edit one that has shipped), plus a test that opens a database in the old shape.
+- The **Board workflow** section of this file is generated: change `templates/board-workflow.md`, then run `bun scripts/sync-workflow.ts`; a file added to `skills/evelane/` or `agents/` is also listed in `src/kit/embedded.ts` (a test checks both).
 - An API change updates the skill (`skills/evelane/`: `SKILL.md` for everyday routes, `reference.md` for the rest) in the same commit. A test fails if a route is not documented in one of its `.md` files.
 - Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow the design rules in `agents/ui-reviewer.md` for the rest.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.
@@ -115,7 +122,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 ### Provider neutrality
 
-This repo works with any agent tool and model. Instructions live in this file, not in tool-specific files (no `CLAUDE.md`, `.cursorrules`, etc.). Shared agent assets live in `skills/` (plain `SKILL.md` folders) and `agents/` (neutral subagent definitions) and must not depend on one tool. Tool-specific formats are generated at install time, outside the repo.
+This repo works with any agent tool and model. Instructions live in this file, not in tool-specific files (no `CLAUDE.md`, `.cursorrules`, etc.). Shared agent assets live in `skills/` (plain `SKILL.md` folders) and `agents/` (neutral subagent definitions) and must not depend on one tool. Tool-specific formats are generated at install time, never committed: into the user-level folders of each tool, or for `scope: project` agents into this checkout's gitignored `.claude/agents/` and `.opencode/agents/`.
 
 ### Review
 
