@@ -70,43 +70,22 @@ Editing and deleting notes: reference.md.
 
 When a change is the user's decision and you only carry it out (the user approves and you move the card to the done column, the user tells you to add a log entry or retag a card), also send `X-Evelane-On-Behalf: user` with that request. The log then shows the change as `Agent, for You` (`on_behalf_of: "You"`), so it can be told apart from your own decisions. Don't send it for changes you decide yourself (moving a card to in-progress when you start work, your own progress notes). Any other value, empty included, is rejected (400) on every `/api` request, reads too.
 
-## Suggested workflow
+## Workflow
 
-A convention that works well for agent-driven development. The project's instructions decide what applies; follow them where they differ.
-
-1. Starting a task: move its card to the board's in-progress column, and leave it there until the user approves the work.
-2. Never move a card to the done column on your own judgment. When the user approves, in any words, move the approved cards there yourself in the same turn, without asking again, with the `X-Evelane-On-Behalf: user` header.
-3. A feedback round reuses the existing card instead of creating a new one.
-4. A genuinely new task gets a new card, tagged however fits (area, phase).
-5. Large tasks: create an epic card, then split it into tasks (reference.md).
-6. Update the board before reporting work as done, and end the report with one line listing the cards waiting for approval (`#number title`), so the user can approve several at once.
-7. The project's instructions decide which facts its columns and tags hold (for example that a column means "agreed, not started", or which tags every card must carry); follow them, and treat a tag they don't describe as having no agreed meaning. Prefer the column and the log for decisions: every card is in exactly one column and the server writes the log, while a tag can simply be missing. When the user decides something about a card in chat, put it on the board in the same turn, with the `X-Evelane-On-Behalf: user` header.
+The project's instructions (AGENTS.md or similar) decide the workflow: what each column means, which tags every card needs, when you act on the user's behalf. Follow them, and treat a tag they don't describe as having no agreed meaning. If they say nothing: move a card to the in-progress column when you start it, never to the done column on your own judgment, and put each decision the user makes about a card on the board in the same turn, with `X-Evelane-On-Behalf: user`.
 
 ## Examples
 
-Each block is one command, starting with the `EV` line.
+One command, starting with the `EV` line; each later line is an independent example.
 
 ```sh
-# Find the board, then read its columns and tags once
 EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards?name=MyProject'
-curl -s "${EV[@]}" http://localhost:4747/api/boards/<board-id>
-
-# Find card #12, or cards mentioning "login", archived ones included
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?number=12'
+curl -s "${EV[@]}" 'http://localhost:4747/api/boards?name=MyProject'                      # find the board
+curl -s "${EV[@]}" http://localhost:4747/api/boards/<board-id>                            # columns and tags, once
+curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?number=12'          # card #12
 curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?q=login&archived=all'
-
-# Move a card to a column (id from `columns`), at the top
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<column-id>","position":0}'
-
-# The user approved: move to the done column on their behalf
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" -H 'X-Evelane-On-Behalf: user' -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<done-column-id>"}'
-
-# Create a tagged card, and add a note to a card
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
+curl -s "${EV[@]}" -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<column-id>","position":0}'   # move to the top of a column
+curl -s "${EV[@]}" -H 'X-Evelane-On-Behalf: user' -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<done-column-id>"}'   # the user approved
 curl -s "${EV[@]}" -X POST http://localhost:4747/api/boards/<board-id>/cards -d '{"title":"Task","column_id":"<column-id>","tag_ids":[<tag-id>]}'
 curl -s "${EV[@]}" -X POST http://localhost:4747/api/cards/<card-id>/events -d '{"text":"What changed and why"}'
 ```
