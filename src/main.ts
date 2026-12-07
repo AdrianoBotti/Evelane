@@ -22,6 +22,7 @@ import { runInit } from "./init";
 import { autostart, RESTART_EXIT_CODE } from "./autostart";
 import { createUpdater, rollback, UPDATE_PUBLIC_KEY, type UpdaterIo } from "./update";
 import { isLoopbackHost } from "./http/guard";
+import { cliHelp } from "./cli";
 
 // Set to true at build time via `--define EVELANE_COMPILED=true` (see the
 // `bundle` / `bundle:win` scripts). When packaged, the client is served from
@@ -41,6 +42,15 @@ const DB_PATH = join(DATA_DIR, DB_FILE);
 const SNAPSHOT_DIR = join(DATA_DIR, SNAPSHOT_FOLDER);
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// `evelane help`, `<command> --help`, and anything unknown refused before it
+// could start a server (src/cli.ts).
+const help = cliHelp(process.argv.slice(2));
+if (help) {
+  if (help.out) process.stdout.write(help.out);
+  if (help.err) process.stderr.write(help.err);
+  process.exit(help.code);
+}
 
 // `evelane --version`: prints the version ("dev" for anything but a release).
 if (process.argv[2] === "--version" || process.argv[2] === "version") {

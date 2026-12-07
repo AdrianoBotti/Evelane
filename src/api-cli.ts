@@ -4,11 +4,9 @@
 
 import { NEXT_OFFSET_HEADER } from "./limits";
 
+// The short form, after an error; `evelane api --help` has the rest (src/cli.ts).
 export const API_USAGE = `usage: evelane api [--on-behalf] [--file <path> | --stdin] <METHOD> <path> [json]
-  the body is the [json] argument, or the contents of --file, or of stdin (--stdin)
-  env: EVELANE_SESSION, EVELANE_AGENT (sent as X-Evelane-Session / X-Evelane-Agent),
-       PORT / HOST (default 127.0.0.1:4747)
-  --on-behalf  sends X-Evelane-On-Behalf: user (the user's own decision, carried out by you)`;
+Run evelane api --help for details.`;
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 

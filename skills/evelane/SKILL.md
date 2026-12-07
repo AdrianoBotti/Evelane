@@ -14,7 +14,7 @@ Evelane is a local, self-hosted Kanban board. Each project usually has its own b
 
 ## Making requests: `evelane api`
 
-Use the binary's `api` subcommand: the same in any shell, no header or JSON quoting. `evelane api [--on-behalf] METHOD /path [json]`; the body can also come from `--file <path>` or `--stdin` (use one for notes with quotes or newlines). It prints the JSON; on a 4xx/5xx it prints the server's message to stderr and exits non-zero. It reads `PORT` / `HOST` like the server. In a checkout of the Evelane repo without the binary: `bun run api` instead of `evelane api`.
+Use the binary's `api` subcommand: the same in any shell, no header or JSON quoting. `evelane api [--on-behalf] METHOD /path [json]`; the body can also come from `--file <path>` or `--stdin` (use one for notes with quotes or newlines). It prints the JSON; on a 4xx/5xx it prints the server's message to stderr and exits non-zero. It reads `PORT` / `HOST` like the server. In a checkout of the Evelane repo without the binary: `bun run api` instead of `evelane api`. `evelane help` lists the binary's other commands, and `evelane <command> --help` gives one command's usage.
 
 Every request must be attributable: the card log, History and the request stats use two headers to name you and tell sessions apart. The subcommand sends them from the environment, so set them once per command (your shell likely starts fresh each time):
 

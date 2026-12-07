@@ -100,7 +100,7 @@ const fail = (err: string, code = 1): AutostartResult => ({ code, out: "", err }
 
 export function autostart(args: string[], io: AutostartIo): AutostartResult {
   const action = args[0] ?? "status";
-  if (!["on", "off", "status"].includes(action)) return fail("usage: evelane autostart [on|off|status]\n", 2);
+  if (!["on", "off", "status"].includes(action)) return fail("usage: evelane autostart [on | off | status]\nRun evelane autostart --help for details.\n", 2);
   if (io.platform === "linux") return linux(action, io);
   if (io.platform === "win32") return windows(action, io);
   return fail(`autostart is not available on ${io.platform}: only Linux (systemd) and Windows\n`);

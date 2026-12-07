@@ -75,6 +75,24 @@ Agents find a board with `GET /api/boards?name=<name>` (case-insensitive exact m
 
 Contributor guidelines for agents working on Evelane itself are in [`AGENTS.md`](AGENTS.md).
 
+## Command line
+
+`evelane` with no command runs the server; everything else is a command. `evelane help` lists them, and `evelane <command> --help` (or `evelane help <command>`) prints one command's usage, arguments and exit codes. An unknown command or flag prints the list on stderr and exits with 2, without starting anything.
+
+| Command | What it does |
+| --- | --- |
+| `evelane [--no-open]` | Run the server on http://localhost:4747 and open it in the browser (`--no-open`: don't). One server per data folder: a second one refuses to start |
+| `evelane init <dir> --board <name>` | Set a project up to track its work on a board: creates or reuses the board, adds the kind tags, writes the board workflow into `<dir>/AGENTS.md`, installs the skill. Needs a running server. See [Using Evelane from AI agents](#using-evelane-from-ai-agents) |
+| `evelane api [--on-behalf] [--file <path> \| --stdin] <METHOD> <path> [json]` | One call to the running server's API, with the headers that name the caller (`EVELANE_SESSION`, `EVELANE_AGENT`). Prints the JSON; exits 1 on an error answer, with the server's message on stderr. The [skill](skills/evelane/SKILL.md) documents the routes |
+| `evelane autostart [on\|off\|status]` | Start Evelane at login: a systemd user unit on Linux, a Startup-folder shortcut on Windows. See [Installing the app](#installing-the-app) |
+| `evelane rollback` | Go back to the program the last self-update replaced. Refused while a server runs. See [From Settings](#from-settings) |
+| `evelane restore <snapshot id \| file>` | Replace the whole database with a snapshot, for when the server won't start. Refused while a server runs. See [Data](#data) |
+| `evelane data-dir` | Print the data folder |
+| `evelane version` (or `--version`) | Print the version: `dev` for a build made from source |
+| `evelane help [command]` (or `--help`, `-h`) | The list of commands and environment variables, or one command's usage |
+
+Exit codes: 0 done, 1 refused or failed (the reason on stderr), 2 a bad command line.
+
 ## Configuration
 
 Environment variables:

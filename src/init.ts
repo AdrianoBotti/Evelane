@@ -27,13 +27,9 @@ import { AGENT_TOOLS, GENERATED_MARK, parseAgent } from "./kit/agents";
 import { findBlock, renderBlock, replaceBlock, toLf, WorkflowError, type WorkflowValues } from "./kit/workflow";
 import { PALETTE } from "./palette";
 
+// The short form, after an error; `evelane init --help` has the rest (src/cli.ts).
 export const INIT_USAGE = `usage: evelane init <dir> --board <name>
-  sets up the project in <dir> to track its work on the Evelane board <name>:
-  creates the board (or reuses the one board with exactly that name) and its
-  enhancement / bug tags on the running server, writes the board workflow
-  block into <dir>/AGENTS.md, and installs the evelane skill for the agent
-  tools found in your home folder (Claude Code, opencode)
-  env: PORT / HOST of the server (default 127.0.0.1:4747)`;
+Run evelane init --help for details.`;
 
 export interface InitIo {
   env: Record<string, string | undefined>;

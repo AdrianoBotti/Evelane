@@ -103,6 +103,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`, `scope`: `user` by default, `project` for this repo's own development tools, which all of them are); `src/kit/agents.ts` renders each tool's own format from them for `scripts/install-agent-assets.ts`; `evelane init` installs none
 - `templates/board-workflow.md` — the generic board workflow with `{{placeholders}}`; this file's **Board workflow** section is it rendered for this board, between markers (`src/kit/workflow.ts`); `src/kit/kit.test.ts` fails when they drift
+- `src/cli.ts` — the command line's own description: `evelane help`, `<command> --help`, unknown commands refused (exit 2) before a server could start. A new command goes in its `COMMANDS` table and the README's "Command line" section; `src/cli.test.ts` fails otherwise
 - `src/init.ts` — `evelane init <dir> --board <name>`: the board and kind tags via the server's API, the workflow block in the project's `AGENTS.md`, the skill from the copy embedded in the binary (`src/kit/embedded.ts`; init installs no agents)
 - `scripts/sync-workflow.ts` — renders this file's **Board workflow** block again from `templates/board-workflow.md`
 - `agents/implementer.md` — the batch implementer: builds agreed cards from a short handoff, without committing or reviewing
