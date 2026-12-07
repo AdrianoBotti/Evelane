@@ -70,7 +70,7 @@ Entry fields: `kind` is `note` for manual entries, otherwise `created`, `moved`,
 
 ## Change feed
 
-- `GET /api/changes` — a server-sent events stream (`text/event-stream`). It sends `event: change` with `data: {"version": n}` once on connect, then again after every successful write (any non-GET `/api` request that doesn't fail), from any client, on any board. `version` is a counter that starts at 0 when the server starts, so it only tells you that something changed: re-read what you care about. Comment lines (`: ping`) keep the connection open. The web UI uses it to refresh the board on its own; you rarely need it
+- `GET /api/changes` — a server-sent events stream (`text/event-stream`). It sends `event: change` with `data: {"version": n}` once on connect, then again after every successful write (any non-GET `/api` request that doesn't fail), from any client, on any board. `version` is a counter that starts at 0 when the server starts. A write that touched only cards (create, edit, move, tag, archive, delete, log) adds `cards`: the ids of the cards touched since the previous event (writes that come together are one event); without `cards`, anything may have changed, so re-read what you care about. Comment lines (`: ping`) keep the connection open. The web UI uses it to refresh the board on its own; you rarely need it
 
 ## Request stats
 

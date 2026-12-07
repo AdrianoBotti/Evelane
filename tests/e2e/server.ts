@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, createDb } from "../../src/server";
 
-const port = Number(process.env.E2E_PORT ?? 4848);
+const port = Number(process.env.E2E_PORT ?? 4850);
 const dataDir = mkdtempSync(join(tmpdir(), "evelane-e2e-data-"));
 const snapshotDir = join(dataDir, "snapshots");
 const cleanup = () => rmSync(dataDir, { recursive: true, force: true });

@@ -40,7 +40,8 @@ export interface Ctx {
   snapshotDir: string | undefined;
   // Change feed: the number of writes so far, and who to tell about each.
   getVersion: () => number;
-  watchers: Set<(v: number) => void>;
+  // Told after every write: the new version and the cards it touched (null: anything).
+  watchers: Set<(v: number, cards: number[] | null) => void>;
   // Snapshots (src/http/snapshot-service.ts).
   snapshot: (reason: SnapshotReason) => SnapshotInfo;
   snapshotBefore: (reason: SnapshotReason) => void;

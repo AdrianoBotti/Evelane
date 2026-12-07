@@ -1,0 +1,78 @@
+import { TAG_PALETTE } from "../palette";
+import type { ActorKind } from "./types";
+
+// "[Agent] claude-code/opus, for Ada" when an agent acted on the person's instruction.
+// As HTML: an agent's name follows an "Agent" badge, so an agent can't pass for
+// the person by taking their name; the badge is text, so it is read out too.
+export function actorHtml(kind: ActorKind, name: string | null, onBehalfOf: string | null): string {
+  const who =
+    kind === "agent" ? `<span class="actor-kind">Agent</span>${name ? ` ${esc(name)}` : ""}` : esc(name ?? "You");
+  return onBehalfOf ? `${who}, for ${esc(onBehalfOf)}` : who;
+}
+
+// The agent's session, as a tooltip on its name.
+export function sessionTitle(session: string | null): string {
+  return session ? ` title="Session ${esc(session)}"` : "";
+}
+
+export function esc(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function safeColor(c: string): string {
+  return HEX_COLOR_RE.test(c) ? c : TAG_PALETTE[0];
+}
+
+export const $ = <T extends HTMLElement>(sel: string): T => {
+  const e = document.querySelector<T>(sel);
+  if (!e) throw new Error(`Missing element: ${sel}`);
+  return e;
+};
+
+export function show(el: HTMLElement) {
+  el.classList.remove("hidden");
+}
+
+export function hide(el: HTMLElement) {
+  el.classList.add("hidden");
+}
+
+export function makeRenameInput(
+  initial: string,
+  onSave: (name: string) => void,
+  onCancel: () => void,
+): HTMLInputElement {
+  const input = document.createElement("input");
+  input.className = "rename-input";
+  input.value = initial;
+  let finished = false;
+  const finish = (name: string | null) => {
+    if (finished) return;
+    finished = true;
+    if (name === null) return onCancel();
+    const t = name.trim();
+    if (!t || t === initial) return onCancel();
+    onSave(t);
+  };
+  input.addEventListener("blur", () => finish(input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(input.value);
+    } else if (e.key === "Escape") {
+      e.stopPropagation(); // cancels the rename only, not the drawer behind it
+      finish(null);
+    }
+  });
+  return input;
+}
+
+export function plural(n: number): string {
+  return `${n} card${n === 1 ? "" : "s"}`;
+}

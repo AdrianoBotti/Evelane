@@ -24,7 +24,7 @@ don't take the screenshots; if the folder is missing, say so and stop.
 2. Read every `manifest.json`, then look at every screenshot with your file
    reading tool. Compare the same shot across sizes and themes: rule 6 is
    about proportions, and most theme problems only show side by side.
-3. Read `src/client/index.ts` or `public/style.css` only to confirm a cause
+3. Read `src/client/` or `public/style.css` only to confirm a cause
    or point the fix at a selector; review what the screenshots show.
 
 Don't report what `src/design.test.ts` already enforces (raw values outside
@@ -70,7 +70,7 @@ uses them:
 - **Phone layout** starts below 720px (`@media (max-width: 720px)`): the
   sidebar slides over the board, toolbar actions take their own row, a column
   takes most of the width. The client uses the same breakpoint
-  (`overlaySidebar` in `src/client/index.ts`); change both together.
+  (`overlaySidebar` in `src/client/sidebar.ts`); change both together.
 - **Sizes** are in rem. The root size scales from 16px at HD (1920×1080, the
   reference) to 2K (2560×1440), by the smaller side of the screen. Smaller
   screens keep 16px and reflow instead of shrinking.

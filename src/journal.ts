@@ -476,6 +476,27 @@ function touchedCards(changes: Change[]): number[] {
   return [...ids].sort((a, b) => a - b);
 }
 
+// The cards a changeset touched, when it touched nothing else (the change feed
+// tells UIs which cards to re-read); null when other rows changed too: columns,
+// tags, boards (a board's card counter alone doesn't count), filters.
+export function cardsOfChangeset(db: Database, changesetId: number): number[] | null {
+  const ids = new Set<number>();
+  for (const ch of collapse(db, changesetId)) {
+    const r = ch.after ?? ch.before!;
+    if (ch.tbl === "cards") ids.add(r.id as number);
+    else if (ch.tbl === "card_tags" || ch.tbl === "card_events") ids.add(r.card_id as number);
+    else if (
+      ch.tbl === "boards" &&
+      ch.before &&
+      ch.after &&
+      SPEC.get("boards")!.columns.every((c) => c === "next_card_number" || same(ch.before![c], ch.after![c]))
+    ) {
+      continue;
+    } else return null;
+  }
+  return [...ids].sort((a, b) => a - b);
+}
+
 // ---------- Words ----------
 
 function boardOf(db: Database, changes: Change[]): number | null {

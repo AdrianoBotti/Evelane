@@ -11,8 +11,14 @@ export function feedRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     streamSSE(c, async (stream) => {
       let wake: (() => void) | null = null;
       let latest = ctx.getVersion();
-      const notify = (v: number) => {
+      // The cards the writes since the last event touched; unknown (anything)
+      // on connect and when a write touched more than cards.
+      let anything = true;
+      const touched = new Set<number>();
+      const notify = (v: number, cards: number[] | null) => {
         latest = v;
+        if (cards === null) anything = true;
+        else for (const id of cards) touched.add(id);
         wake?.();
       };
       watchers.add(notify);
@@ -25,7 +31,10 @@ export function feedRoutes(app: Hono<AppEnv>, ctx: Ctx) {
         while (!stream.aborted && !options.signal?.aborted) {
           if (latest !== sent) {
             sent = latest;
-            await stream.writeSSE({ event: "change", data: JSON.stringify({ version: sent }) });
+            const cards = anything ? undefined : [...touched].sort((a, b) => a - b);
+            anything = false;
+            touched.clear();
+            await stream.writeSSE({ event: "change", data: JSON.stringify({ version: sent, cards }) });
           } else {
             // A comment line keeps idle connections open (Bun drops them after 10 s).
             await stream.write(": ping\n\n");

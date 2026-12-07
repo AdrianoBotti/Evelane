@@ -2330,3 +2330,10 @@ button.danger {
   padding: var(--space-4) var(--space-12);
   color: var(--fg-accent);
 }
+
+/* The archive table's next window of rows. */
+.archive-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-12) 0;
+}

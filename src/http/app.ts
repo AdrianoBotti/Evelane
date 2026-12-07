@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
 import { seed } from "../db/seed";
-import { beginChangeset, endChangeset } from "../journal";
+import { beginChangeset, cardsOfChangeset, endChangeset } from "../journal";
 import { createLogger } from "../log";
 import { actorOf, badOnBehalf, CHANGESET_HEADER, isJournaled, isStatsPath, ON_BEHALF_HEADER } from "./actor";
 import { BadRequest, jsonBody } from "./body";
@@ -54,10 +54,10 @@ export function createApp(
   // Change feed: every successful write bumps `version` and tells the open
   // streams, so a UI (or an agent) sees changes made by anyone else.
   let version = 0;
-  const watchers = new Set<(v: number) => void>();
+  const watchers = new Set<(v: number, cards: number[] | null) => void>();
   // Stopping: wake every feed, which then sees the signal and ends.
   options.signal?.addEventListener("abort", () => {
-    for (const notify of watchers) notify(version);
+    for (const notify of watchers) notify(version, null);
   });
   app.use("/api/*", async (c, next) => {
     await next();
@@ -65,7 +65,15 @@ export function createApp(
     const path = c.req.path;
     if (c.req.method === "GET" || c.res.status >= 400 || isStatsPath(path) || path === "/api/snapshots") return;
     version++;
-    for (const notify of watchers) notify(version);
+    // The journal middleware below has closed the write's changeset by now.
+    const changeset = c.res.headers.get(CHANGESET_HEADER);
+    let cards: number[] | null = null;
+    try {
+      cards = changeset ? cardsOfChangeset(db, Number(changeset)) : null;
+    } catch {
+      // the feed then says "anything changed"
+    }
+    for (const notify of watchers) notify(version, cards);
   });
 
   // Change journal (see src/journal.ts). Writes run one at a time, so the

@@ -2258,7 +2258,7 @@ describe("change feed", () => {
       async res() {
         return res;
       },
-      async next(): Promise<{ version: number }> {
+      async next(): Promise<{ version: number; cards?: number[] }> {
         reader ??= (await res).body!.getReader();
         for (;;) {
           const m = buffer.match(/event: change\ndata: (.*)\n\n/);
@@ -2289,9 +2289,41 @@ describe("change feed", () => {
     const board = await createBoard(app);
     expect(await feed.next()).toEqual({ version: 1 });
     const card = await createCard(app, board.id, { title: "A" });
-    expect(await feed.next()).toEqual({ version: 2 });
+    expect(await feed.next()).toEqual({ version: 2, cards: [card.id] });
     await req(app, "POST", `/api/cards/${card.id}/events`, { text: "log entry" });
-    expect(await feed.next()).toEqual({ version: 3 });
+    expect(await feed.next()).toEqual({ version: 3, cards: [card.id] });
+    feed.close();
+  });
+
+  test("an event names the cards a write touched, and leaves them out when more changed", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const a = await createCard(app, board.id, { title: "A" });
+    const b = await createCard(app, board.id, { title: "B" });
+    const feed = watch(app);
+    expect(await feed.next()).toEqual({ version: 3 }); // on connect: anything may have changed
+    // A move, a tag change and an archive touch cards only.
+    const tag = await (await req(app, "POST", `/api/boards/${board.id}/tags`, { name: "t" })).json();
+    expect(await feed.next()).toEqual({ version: 4 });
+    await req(app, "PATCH", `/api/cards/${a.id}`, { tag_ids: [tag.id] });
+    expect(await feed.next()).toEqual({ version: 5, cards: [a.id] });
+    await req(app, "PATCH", `/api/cards/${b.id}`, { archived: true });
+    expect(await feed.next()).toEqual({ version: 6, cards: [b.id] });
+    // Columns, tags and boards are not cards.
+    await req(app, "PATCH", `/api/tags/${tag.id}`, { name: "u" });
+    expect(await feed.next()).toEqual({ version: 7 });
+    // Writes that come together are one event naming every card.
+    await Promise.all([
+      req(app, "PATCH", `/api/cards/${a.id}`, { title: "A2" }),
+      req(app, "PATCH", `/api/cards/${b.id}`, { title: "B2" }),
+    ]);
+    let seen = await feed.next();
+    const cards = new Set(seen.cards);
+    while (seen.version < 9) {
+      seen = await feed.next();
+      for (const id of seen.cards ?? []) cards.add(id);
+    }
+    expect([...cards].sort()).toEqual([a.id, b.id].sort());
     feed.close();
   });
 

@@ -323,7 +323,7 @@ describe("styles use the tokens", () => {
   });
 
   test("the page's head script and the client read the theme from the same key", () => {
-    const client = readFileSync(join(root, "src", "client", "index.ts"), "utf8");
+    const client = readFileSync(join(root, "src", "client", "theme.ts"), "utf8");
     const key = client.match(/const PREF_THEME = "([^"]+)"/)?.[1];
     expect(key).toBeTruthy();
     expect(html).toContain(`localStorage.getItem("${key}")`);
@@ -332,7 +332,7 @@ describe("styles use the tokens", () => {
   test("the page and the client carry no colors or inline styles of their own", () => {
     expect(html.match(/#[0-9a-f]{3,8}\b|style="/gi) ?? []).toEqual([]);
     const clientDir = join(root, "src", "client");
-    for (const f of readdirSync(clientDir).filter((f) => f.endsWith(".ts"))) {
+    for (const f of readdirSync(clientDir, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"))) {
       const src = readFileSync(join(clientDir, f), "utf8");
       expect(`${f}: ${src.match(/["'`]#[0-9a-f]{3}([0-9a-f]{3})?["'`]/gi) ?? []}`).toBe(`${f}: `);
     }

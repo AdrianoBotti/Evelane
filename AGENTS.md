@@ -50,7 +50,7 @@ Tags classify cards, for searching and filtering. They never record status or de
 - `bun run dev` — build the client and run the server with hot reload (http://localhost:4747)
 - `bun run check` — build the client (which generates `src/assets.ts`), typecheck and tests; must pass before reporting work as done
 - `bun test` — server/API tests only
-- `bun run e2e` — Playwright UI suite (`tests/e2e/*.e2e.ts`, headless Chromium); starts its own server on port 4848 with an in-memory database, never the real one. First time on a machine: `bunx playwright install chromium`
+- `bun run e2e` — Playwright UI suite (`tests/e2e/*.e2e.ts`, headless Chromium); runs 4 parallel workers, each with its own throwaway server (ports 4850 and up, in-memory database), never the real one; `E2E_WORKERS` changes the count. First time on a machine: `bunx playwright install chromium`
 - `bun run screenshots` — capture every screen and state of the UI at HD, 2K and phone size for design review (`tests/screenshots/`, same throwaway server as e2e, port 4849). Output in `screenshots/<set>/<size>-<theme>/` (gitignored) with a `manifest.json` describing each shot; `SHOTS_SET` names the set (default `current`)
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
@@ -77,7 +77,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/server.test.ts` — API tests, including migrations and the skill drift test
 - `src/main.test.ts` — the server process: `--version`, snapshots at start, refusing a newer database, graceful stop
 - `tests/e2e/` — Playwright UI tests and their throwaway server; config in `playwright.config.ts`
-- `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
+- `src/client/` — the frontend, vanilla TypeScript, bundled from `main.ts` to `public/index.js`. `state.ts` holds all mutable state in one `state` object and `types.ts` the shared types; `api.ts` (requests), `dom.ts` (helpers), `prefs.ts`, `theme.ts`, `toast.ts`, `dialog.ts`, `popover.ts` and `settings.ts` are the leaf pieces; `board.ts`, `filters.ts`, `columns.ts`, `tags.ts`, `archive.ts`, `history.ts` and `sidebar.ts` the screens; `drawer/` the card drawer (`drawer.ts`, `log.ts`, `tags.ts`, `split.ts`); `dnd.ts` dragging, `keyboard.ts` undo/redo and key moves, `live.ts` live refresh; `main.ts` wires events and starts
 - `public/` — `index.html`, `style.css` (design tokens at the top), icons
 - `src/palette.ts` — default column and tag colors, shared by server and client
 - `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board)
