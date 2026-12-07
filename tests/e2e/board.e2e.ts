@@ -428,6 +428,9 @@ test.describe("card drawer", () => {
     await card(page, "todo", "B").click(); // switch before the typing delay
     await expect.poll(async () => (await cardData(request, f.cards.A)).notes).toBe("typed more");
 
+    // The drawer shows B before typing into it (on a slow machine A's save
+    // lands before the switch completes).
+    await expect(page.locator("#card-title")).toHaveValue("B");
     await page.locator("#card-notes").fill("before reload");
     await page.reload();
     await expect.poll(async () => (await cardData(request, f.cards.B)).notes).toBe("before reload");
@@ -1054,6 +1057,10 @@ test.describe("archive", () => {
     await page.keyboard.press("Escape");
 
     const archive = page.locator('[data-col-archive="done"]');
+    // Neither hovered nor focused (Escape gave the focus back to the color
+    // button, which shows the header's buttons): hidden.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.mouse.move(0, 0);
     await expect(archive).toHaveCSS("opacity", "0"); // shown on hover, like a card's buttons
     await page.locator('[data-col="done"]').hover();
     await expect(archive).toHaveCSS("opacity", "1");
