@@ -82,7 +82,7 @@ const EVENT_COLUMNS = [
 
 // Parents before children: the order rows are put back in.
 const TABLES: TableSpec[] = [
-  { name: "boards", columns: ["id", "name", "created_at", "next_card_number"], key: ["id"], context: ["name"], soft: [], keep: ["next_card_number"], loose: false },
+  { name: "boards", columns: ["id", "name", "created_at", "next_card_number", "palette"], key: ["id"], context: ["name"], soft: [], keep: ["next_card_number"], loose: false },
   { name: "columns", columns: ["id", "board_id", "title", "position", "color", "width"], key: ["board_id", "id"], context: ["title"], soft: ["position"], keep: [], loose: false },
   { name: "tags", columns: ["id", "board_id", "name", "color"], key: ["id"], context: ["board_id", "name"], soft: [], keep: [], loose: false },
   {
@@ -561,6 +561,8 @@ function summarize(db: Database, changes: Change[]): string {
   if (deleted(boards).length) return `Deleted board "${deleted(boards)[0].before!.name}"`;
   const renamedBoard = updated(boards).find((ch) => diff(ch, "name"));
   if (renamedBoard) return `Renamed the board to "${renamedBoard.after!.name}"`;
+  const repainted = updated(boards).find((ch) => diff(ch, "palette"));
+  if (repainted) return repainted.after!.palette === "{}" ? "Reset the board's palette" : "Changed the board's palette";
 
   const columns = of("columns");
   if (added(columns).length) return `Added column "${added(columns)[0].after!.title}"`;

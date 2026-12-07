@@ -2,7 +2,7 @@ import { resetArchiveWindow } from "./archive";
 import { foldText } from "../text";
 import { api } from "./api";
 import { loadBoard } from "./board";
-import { $, esc, safeColor } from "./dom";
+import { $, chipInk, esc, safeColor } from "./dom";
 import { state } from "./state";
 import type { BoardData, Card, Tag } from "./types";
 
@@ -107,7 +107,7 @@ export function tagChip(tag: Tag): string {
       : chipState === "without"
         ? "Stop filtering on this tag"
         : "Show only cards with this tag";
-  return `<span class="tag-chip${chipState ? ` ${chipState}` : ""}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
+  return `<span class="tag-chip${chipState ? ` ${chipState}` : ""}${chipInk(tag.color)}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
 <button type="button" class="tag-filter" title="${next}"><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span></button>
 <button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
   </span>`;

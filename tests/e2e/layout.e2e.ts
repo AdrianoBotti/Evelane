@@ -40,6 +40,29 @@ for (const size of SIZES) {
       return end - start; // how far the column's edge moved with the pointer
     }
 
+    test("all column widths are evened out at once from the board's toolbar, in one undoable change", async ({ page, request }) => {
+      const f = await setup(request, [{ title: "A", column: "todo" }]);
+      await request.patch(`/api/boards/${f.boardId}/columns`, { data: { widths: { backlog: 0.6, todo: 1.8, doing: 1.3 } } });
+      await open(page, f.boardId);
+      const even = page.locator("#board-toolbar").getByRole("button", { name: "Even widths" });
+      await expect(even).toBeEnabled();
+      expect(await patchesDuring(page, () => even.click())).toBe(1);
+      await expect.poll(async () => (await weights(request, f.boardId)).join(",")).toBe("1,1,1,1");
+      const [b, t, d, n] = await widths(page);
+      for (const w of [t, d, n]) expect(Math.abs(w - b)).toBeLessThan(2);
+      await expect(even).toBeDisabled(); // nothing left to even out
+      await page.locator("#board-content").click({ position: { x: 5, y: 5 } }); // focus off the disabled button
+      await page.keyboard.press("Control+z");
+      await expect.poll(async () => (await weights(request, f.boardId)).join(",")).toBe("0.6,1.8,1.3,1");
+      await expect(even).toBeEnabled();
+      // Not in a column's popover, and not on the archive or history views.
+      await page.locator('[data-col-color="doing"]').click();
+      await expect(page.locator("#popover").getByRole("button", { name: /widths/i })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await page.locator("#history-toggle").click();
+      await expect(even).toBeHidden();
+    });
+
     test("a divider moves width between its two columns only, and is kept after a reload", async ({ page, request }) => {
       const f = await setup(request, [{ title: "A", column: "todo" }]);
       await open(page, f.boardId);
@@ -268,6 +291,42 @@ for (const size of SIZES) {
       await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("DABC");
     });
 
+    test("in a grid, a card dragged down a row goes to the cell below in one move, and back up the same way", async ({ page, request }) => {
+      const titles = Array.from({ length: 14 }, (_, i) => `C${i}`);
+      const f = await setup(request, titles.map((t) => ({ title: t, column: "todo" })));
+      await request.patch(`/api/cards/${f.cards.C2}`, { data: { notes: "line\n".repeat(4) } }); // rows of uneven height
+      await request.patch(`/api/boards/${f.boardId}/columns/todo`, { data: { width: 8 } });
+      await open(page, f.boardId);
+      const n = await tracks(page, "todo");
+      expect(n).toBeGreaterThan(2);
+      const order = () => page.$$eval('[data-dropzone="todo"] .card .card-title', (els) => els.map((e) => e.textContent));
+      await page.$eval('[data-dropzone="todo"]', (z) => {
+        (window as unknown as { moves: number }).moves = 0;
+        new MutationObserver((m) => ((window as unknown as { moves: number }).moves += m.filter((r) => r.addedNodes.length).length)).observe(z, { childList: true });
+      });
+      const moves = () => page.evaluate(() => (window as unknown as { moves: number }).moves);
+      const from = await box(card(page, "todo", "C1"));
+      const below = await box(card(page, "todo", `C${n + 1}`));
+      const x = from.x + from.width / 2;
+      await page.mouse.move(x, from.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x, below.y + 10, { steps: 40 }); // straight down, slowly
+      await page.waitForTimeout(300);
+      expect((await order()).indexOf("C1")).toBe(n + 1);
+      expect(await moves()).toBe(1);
+      await page.mouse.move(x, from.y + 10, { steps: 40 }); // and back up
+      await page.waitForTimeout(300);
+      expect((await order()).indexOf("C1")).toBe(1);
+      expect(await moves()).toBe(2);
+      await page.mouse.move(x, below.y + 10, { steps: 40 });
+      await page.mouse.up();
+      const saved = async () =>
+        ((await (await request.get(`/api/boards/${f.boardId}`)).json()).cards as { column_id: string; title: string }[])
+          .filter((c) => c.column_id === "todo")
+          .map((c) => c.title);
+      await expect.poll(async () => (await saved()).indexOf("C1")).toBe(n + 1);
+    });
+
     test("in a grid, the cards of a row share the height of the tallest", async ({ page, request }) => {
       const f = await setup(request, ["A", "B", "C", "D"].map((t) => ({ title: t, column: "todo" })));
       await request.patch(`/api/cards/${f.cards.A}`, { data: { notes: "line\n".repeat(6) } });
@@ -394,6 +453,8 @@ test.describe("phone", () => {
     await expect(minify).toHaveCSS("opacity", "1"); // touch: always shown
     await minify.click();
     await expect(card(page, "todo", "A")).toHaveClass(/minified/);
+    // Widths don't count here, so there is nothing to even out.
+    await expect(page.locator("#board-toolbar").getByRole("button", { name: "Even widths" })).toBeHidden();
   });
 });
 
@@ -433,14 +494,56 @@ test.describe("dragging cards", () => {
     const d = await box(card(page, "todo", "D"));
     await page.mouse.move(a.x + a.width / 2, a.y + 10);
     await page.mouse.down();
-    await page.mouse.move(d.x + d.width / 2, d.y + d.height - 5, { steps: 6 }); // past B and C, quickly
+    // Held 10px below its top, as A was: the dragged card covers D, not E.
+    await page.mouse.move(d.x + d.width / 2, d.y + 10, { steps: 6 }); // past B and C, quickly
     await expect(titles).toHaveText(["B", "C", "D", "A", "E"]); // after the pause, A's place shows
     expect(await page.evaluate(() => (window as unknown as { moves: number }).moves)).toBe(1); // not through B and C
     const e = await box(card(page, "todo", "E"));
-    await page.mouse.move(e.x + e.width / 2, e.y + e.height - 5, { steps: 2 });
+    await page.mouse.move(e.x + e.width / 2, e.y + 10, { steps: 2 });
     await page.mouse.up(); // at once, before the pause: still lands where let go
     await expect(titles).toHaveText(["B", "C", "D", "E", "A"]);
     await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("BCDEA");
+  });
+
+  test("a card makes way once the dragged card covers 30% of it, either way", async ({ page, request }) => {
+    const f = await setup(request, ["A", "B", "C"].map((t) => ({ title: t, column: "todo" })));
+    await open(page, f.boardId);
+    const titles = page.locator('[data-dropzone="todo"] .card .card-title');
+    const a = await box(card(page, "todo", "A"));
+    const b = await box(card(page, "todo", "B"));
+    const gap = b.y - (a.y + a.height);
+    const x = a.x + a.width / 2;
+    // Held near its top: the pointer stays over A's own place all along.
+    await page.mouse.move(x, a.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(x, a.y + 10 + gap + b.height * 0.15, { steps: 8 }); // covers 15% of B
+    await page.waitForTimeout(300); // past the pause that shows a place
+    await expect(titles).toHaveText(["A", "B", "C"]);
+    await page.mouse.move(x, a.y + 10 + gap + b.height * 0.35, { steps: 4 }); // 35%
+    await expect(titles).toHaveText(["B", "A", "C"]);
+    // Turning back: A already covers more than 30% of B, now above it,
+    // so a short move up puts it back.
+    await page.mouse.move(x, a.y + 10 + gap + b.height * 0.35 - 10, { steps: 4 });
+    await expect(titles).toHaveText(["A", "B", "C"]);
+    await page.mouse.up();
+    await expect(titles).toHaveText(["A", "B", "C"]);
+  });
+
+  test("a column makes way once the dragged column covers 30% of it", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await open(page, f.boardId);
+    const header = await box(page.locator('[data-col-drag="backlog"]'));
+    const backlog = await box(page.locator('.column[data-col="backlog"]'));
+    const todo = await box(page.locator('.column[data-col="todo"]'));
+    const gap = todo.x - (backlog.x + backlog.width);
+    const y = header.y + header.height / 2;
+    await page.mouse.move(header.x + 30, y);
+    await page.mouse.down();
+    await page.mouse.move(header.x + 30 + gap + todo.width * 0.35, y, { steps: 20 }); // covers 35% of To Do
+    const order = () => page.$$eval(".columns > .column", (els) => els.map((el) => (el as HTMLElement).dataset.col).join(","));
+    await expect.poll(order).toBe("todo,backlog,doing,done");
+    await page.mouse.up();
+    await expect.poll(async () => (await (await request.get(`/api/boards/${f.boardId}?cards=0`)).json()).columns.map((c: { id: string }) => c.id).join(",")).toBe("todo,backlog,doing,done");
   });
 
   test("drags one after another, without waiting, all land as shown", async ({ page, request }) => {

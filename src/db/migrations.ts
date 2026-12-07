@@ -203,12 +203,20 @@ function migration5(db: Database) {
   add("cards", "display", "TEXT NOT NULL DEFAULT 'auto'");
 }
 
+// A board's own palette: the color slots it changed (src/palette.ts), as a
+// JSON object of slot names to hex values; {} keeps the defaults.
+function migration6(db: Database) {
+  const has = (db.query("PRAGMA table_info(boards)").all() as { name: string }[]).some((c) => c.name === "palette");
+  if (!has) db.exec("ALTER TABLE boards ADD COLUMN palette TEXT NOT NULL DEFAULT '{}'");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "schema at the start of versions", up: migration1 },
   { version: 2, name: "actors: kind and name in the log and the journal", up: migration2, rebuildsTables: true },
   { version: 3, name: "app settings", up: migration3 },
   { version: 4, name: "saved filter: created by", up: migration4 },
   { version: 5, name: "layout: column widths, minified columns and cards", up: migration5 },
+  { version: 6, name: "a board's own color palette", up: migration6 },
 ];
 
 // The newest schema version this Evelane knows.

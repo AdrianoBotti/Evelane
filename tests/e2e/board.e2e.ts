@@ -55,9 +55,9 @@ test.describe("columns and tags in place", () => {
     await page.click('[data-col-color="todo"]');
     await expect(popover(page)).toBeVisible();
     await expect(page.locator('[data-col-color="todo"]')).toHaveAttribute("aria-expanded", "true");
-    await popover(page).locator('.swatch[title="pink"]').click();
+    await popover(page).locator('.swatch[data-swatch="pink"]').click();
     await expect.poll(async () => (await boardData(request, f.boardId)).columns.find((c) => c.id === "todo")!.color).toBe("#d347b2");
-    await expect(popover(page).locator('.swatch[title="pink"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(popover(page).locator('.swatch[data-swatch="pink"]')).toHaveAttribute("aria-pressed", "true");
     // A second click on the dot closes it.
     await page.click('[data-col-color="todo"]');
     await expect(popover(page)).toBeHidden();
@@ -113,7 +113,7 @@ test.describe("columns and tags in place", () => {
     await name.press("Enter");
     await expect(chipEl.locator(".tag-name")).toHaveText("renamed");
     await expect(card(page, "todo", "A").locator(".card-tag")).toHaveText("renamed");
-    await popover(page).locator('.swatch[title="teal"]').click();
+    await popover(page).locator('.swatch[data-swatch="teal"]').click();
     await expect.poll(async () => (await boardData(request, f.boardId)).tags[0].color).toBe("#308d8a");
     await page.keyboard.press("Escape");
     await expect(popover(page)).toBeHidden();

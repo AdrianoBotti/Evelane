@@ -1,6 +1,6 @@
 import { ServerError, api, send, undoChange, write } from "./api";
 import { cardChips, loadBoard, renderBoard } from "./board";
-import { $, esc, plural, safeColor } from "./dom";
+import { $, chipInk, esc, plural, safeColor } from "./dom";
 import { closeDrawer, dropDrawer, flushDrawer, openDrawer } from "./drawer/drawer";
 import { formatTime } from "./drawer/log";
 import { matchesSearch, searchTerms } from "./filters";
@@ -176,7 +176,7 @@ export function renderArchive() {
 // and ⋯ for its popover (rename, color, delete).
 function archivedTagChip(tag: Tag): string {
   const n = state.archivedCards.filter((c) => c.tag_ids.includes(tag.id)).length;
-  return `<span class="tag-chip" data-archived-tag="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
+  return `<span class="tag-chip${chipInk(tag.color)}" data-archived-tag="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
 <span class="tag-label"><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${n}</span></span>
 <button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
   </span>`;

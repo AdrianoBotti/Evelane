@@ -1,4 +1,5 @@
-import { TAG_PALETTE } from "../../palette";
+import { slotColor, TAG_SLOTS } from "../../palette";
+import { closeColorEditor } from "../color-editor";
 import { api, send } from "../api";
 import { archiveWithUndo } from "../archive";
 import { deleteCard, findCard, focusedBoardControl, loadBoard, renderBoard } from "../board";
@@ -57,6 +58,7 @@ export function syncDrawer() {
   renderDrawerChrome();
   renderCardTags();
   renderTagChips();
+  renderPalette(); // the board's palette may have changed
 }
 
 function syncDrawerField(sel: string, value: string, key: "savedTitle" | "savedNotes") {
@@ -93,6 +95,7 @@ export async function openDrawer(target: { card: Card } | { column: string }, op
   await flushDrawer();
   state.drawerOpener = focusedBoardControl();
   const isEdit = "card" in target;
+  closeColorEditor(); // a picker left open on the drawer's last card
   state.drawer = {
     mode: isEdit ? "edit" : "create",
     cardId: isEdit ? target.card.id : null,
@@ -100,7 +103,7 @@ export async function openDrawer(target: { card: Card } | { column: string }, op
     archived: isEdit ? Boolean(target.card.archived_at) : false,
     column: isEdit ? target.card.column_id : target.column,
     tagIds: isEdit ? [...target.card.tag_ids] : [],
-    newTagColor: TAG_PALETTE[0],
+    newTagColor: slotColor(state.current?.board.palette, TAG_SLOTS[0]),
     savedTitle: isEdit ? target.card.title : "",
     savedNotes: isEdit ? target.card.notes : "",
     saveFailed: false,

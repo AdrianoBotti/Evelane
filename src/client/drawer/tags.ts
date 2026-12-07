@@ -1,10 +1,10 @@
 import { MAX_TAGS_PER_CARD } from "../../limits";
-import { TAG_PALETTE } from "../../palette";
+import { TAG_SLOTS } from "../../palette";
 import { send } from "../api";
 import { loadBoard } from "../board";
 import { $, esc, safeColor } from "../dom";
 import { saveCard } from "./drawer";
-import { COLOR_NAMES } from "../popover";
+import { colorSwatches } from "../swatches";
 import { state } from "../state";
 import { showToast } from "../toast";
 import type { Tag } from "../types";
@@ -77,21 +77,21 @@ export function renderTagChips() {
 export function renderPalette() {
   if (!state.drawer) return;
   const box = $("#color-palette");
+  const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("#color-palette .swatch")?.dataset.swatch;
   box.innerHTML = "";
-  for (const color of TAG_PALETTE) {
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "swatch" + (state.drawer.newTagColor === color ? " selected" : "");
-    sw.style.background = color;
-    sw.title = COLOR_NAMES.get(color) ?? color;
-    sw.setAttribute("aria-label", sw.title);
-    sw.setAttribute("aria-pressed", String(state.drawer.newTagColor === color));
-    sw.addEventListener("click", () => {
-      state.drawer!.newTagColor = color;
-      renderPalette();
-    });
-    box.appendChild(sw);
-  }
+  box.appendChild(
+    colorSwatches({
+      id: "drawer",
+      slots: TAG_SLOTS,
+      selected: state.drawer.newTagColor,
+      label: "New tag color",
+      pick: (color) => {
+        state.drawer!.newTagColor = color;
+        renderPalette();
+      },
+    }),
+  );
+  if (focused) box.querySelector<HTMLElement>(`.swatch[data-swatch="${CSS.escape(focused)}"]`)?.focus();
 }
 
 export async function createTagFromDrawer() {

@@ -63,6 +63,18 @@ async function saveWidths(weights: Map<string, number>) {
   }
 }
 
+// Whether every column of the board is as wide as the others.
+export function widthsEven(): boolean {
+  const widths = state.current?.columns.map((c) => Number(c.width) || 1) ?? [];
+  return widths.every((w) => Math.abs(w - widths[0]) <= 0.0005);
+}
+
+// Makes every column equally wide, in one change (one undo, one History
+// entry): a divider evens out only its two neighbours.
+export function evenColumnWidths() {
+  return saveWidths(new Map(state.current?.columns.map((c) => [c.id, 1]) ?? []));
+}
+
 export function toggleColumnMinified(col: Column) {
   return patchColumn(col, { minified: !col.minified });
 }

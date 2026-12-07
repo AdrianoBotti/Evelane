@@ -1,6 +1,10 @@
+import type { PaletteOverrides } from "../palette";
+
 export interface Board {
   id: number;
   name: string;
+  // The palette slots this board changed (src/palette.ts); {} for the defaults.
+  palette?: PaletteOverrides;
 }
 
 export interface Card {

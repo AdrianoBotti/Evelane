@@ -76,6 +76,16 @@ const SCROLL_STEP = 16;
 // moves there: a quick sweep across the board reshuffles nothing on its way.
 // A drop always lands where the pointer is let go.
 const SETTLE_MS = 150;
+// How far (px) the pointer goes before its direction counts: a card moves
+// ahead of the drag's direction, so a wobble must not turn it around.
+const DIR_PX = 6;
+// The share of a neighbour the dragged card must cover, its leading edge first,
+// before they trade places: a small overlap is enough.
+const OVERLAP = 0.3;
+
+type Box = { left: number; top: number; right: number; bottom: number };
+// The direction a drag goes on each axis: 1 (right, down), -1 or 0 (not yet).
+type Dir = { x: number; y: number };
 
 export function wireCardDrag(el: HTMLElement, id: number) {
   el.addEventListener("pointerdown", (e) => {
@@ -144,6 +154,12 @@ class CardDrag {
   private readonly home: { zone: HTMLElement; next: Element | null };
   private x: number;
   private y: number;
+  private readonly width: number;
+  private readonly height: number;
+  // The direction of the drag, from where the pointer was last DIR_PX away.
+  private readonly dir: Dir = { x: 0, y: 0 };
+  private anchorX: number;
+  private anchorY: number;
   // Whether the pointer is over a column, where a drop puts the card.
   private overColumn = true;
   private frame = 0;
@@ -162,6 +178,10 @@ class CardDrag {
     this.offsetY = y - rect.top;
     this.x = x;
     this.y = y;
+    this.anchorX = x;
+    this.anchorY = y;
+    this.width = rect.width;
+    this.height = rect.height;
     this.home = { zone: el.parentElement!, next: el.nextElementSibling };
     const image = el.cloneNode(true) as HTMLElement;
     image.classList.add("drag-image");
@@ -188,6 +208,15 @@ class CardDrag {
   move(x: number, y: number) {
     this.x = x;
     this.y = y;
+    // The axis it mostly went along takes the direction; the other keeps its own.
+    const dx = x - this.anchorX;
+    const dy = y - this.anchorY;
+    if (Math.hypot(dx, dy) >= DIR_PX) {
+      if (Math.abs(dy) >= Math.abs(dx)) this.dir.y = Math.sign(dy);
+      else this.dir.x = Math.sign(dx);
+      this.anchorX = x;
+      this.anchorY = y;
+    }
     this.place();
     this.track();
   }
@@ -206,7 +235,10 @@ class CardDrag {
       null;
     this.overColumn = zone !== null;
     if (!zone) return this.unsettle();
-    const idx = dropIndex(zone, this.x, this.y, this.id);
+    const left = this.x - this.offsetX;
+    const top = this.y - this.offsetY;
+    const image = { left, top, right: left + this.width, bottom: top + this.height };
+    const idx = dropIndex(zone, image, this.dir, this.id);
     const there = this.el.parentElement === zone && [...zone.querySelectorAll("[data-card]")].indexOf(this.el) === idx;
     if (there) return this.unsettle();
     if (now) {
@@ -311,35 +343,85 @@ export function gridTracks(zone: HTMLElement): number {
   return !tracks || tracks === "none" ? 1 : tracks.split(" ").filter(Boolean).length;
 }
 
-export function dropIndex(zone: HTMLElement, clientX: number, clientY: number, excludeId: number): number {
-  const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")].filter(
-    (el) => Number(el.dataset.card) !== excludeId,
-  );
-  const rects = els.map((el) => el.getBoundingClientRect());
+// Where the dragged card goes among the others of the zone, from the box of
+// its image (not the pointer): it passes a neighbour once its leading edge
+// covers OVERLAP of it, which does not undo itself as the drag goes on, since
+// a passed neighbour stands behind it. Coming into a zone, or into another row
+// of a grid, it takes the place its middle is over.
+export function dropIndex(zone: HTMLElement, image: Box, dir: Dir, excludeId: number): number {
+  const all = [...zone.querySelectorAll<HTMLElement>("[data-card]")];
+  const els = all.filter((el) => Number(el.dataset.card) !== excludeId);
   if (els.length === 0) return 0;
-  // The pointer over the placeholder keeps its place: moving it reflows the
-  // column, which would otherwise send it back and forth.
+  const rects = els.map((el) => el.getBoundingClientRect());
   const ghost = state.draggingEl && zone.contains(state.draggingEl) ? state.draggingEl.getBoundingClientRect() : null;
-  if (ghost && clientX >= ghost.left && clientX <= ghost.right && clientY >= ghost.top && clientY <= ghost.bottom) {
-    return Math.max(0, ghostIndexInZone(zone));
-  }
-  if (gridTracks(zone) > 1) return gridDropIndex(rects, clientX, clientY);
-  // A list: after every card whose middle is above the pointer.
-  return rects.filter((r) => r.top + r.height / 2 < clientY).length;
+  const along = (d: number) => (ghost ? d : 0);
+  if (gridTracks(zone) > 1) return gridDropIndex(zone, rects, ghost, image, { x: along(dir.x), y: along(dir.y) });
+  return passed(
+    rects.map((r) => [r.top, r.bottom]),
+    image.top,
+    image.bottom,
+    along(dir.y),
+  );
 }
 
-// In a grid the cards read row by row: the card goes before the first card of
-// the pointer's row whose middle is right of the pointer.
-function gridDropIndex(rects: DOMRect[], x: number, y: number): number {
-  // The row: the last one starting above the pointer (rows share their top).
-  let rowTop = rects[0].top;
-  for (const r of rects) if (r.top <= y) rowTop = Math.max(rowTop, r.top);
-  let idx = 0;
-  for (const [i, r] of rects.entries()) {
-    if (r.top < rowTop - 1) idx = i + 1;
-    else if (Math.abs(r.top - rowTop) <= 1 && x > r.left + r.width / 2) idx = i + 1;
+// How many of `spans` (in order along one axis) come before a box from `a` to
+// `b` going in direction `dir`: a span is passed once the box's leading edge
+// covers OVERLAP of it, or with no direction, once the box's middle is past
+// the span's middle.
+function passed(spans: [number, number][], a: number, b: number, dir: number): number {
+  return spans.filter(([s, e]) =>
+    dir > 0 ? s + OVERLAP * (e - s) < b : dir < 0 ? e - OVERLAP * (e - s) < a : (s + e) / 2 < (a + b) / 2,
+  ).length;
+}
+
+// In a grid the dragged card goes into the cell it is over: its row and its
+// track, found from where its top left corner is. Cells stay where they are
+// when the cards reflow around the placeholder, which a count of the cards
+// before it would not: moving the placeholder to another row shifts a card
+// into the row it left. The corner, not an edge: the cards of a row take the
+// height of its tallest, so a card dragged out of a tall row is tall, and its
+// bottom edge would reach rows further down.
+function gridDropIndex(zone: HTMLElement, rects: DOMRect[], ghost: DOMRect | null, image: Box, dir: Dir): number {
+  const rows: [number, number][] = [];
+  for (const r of ghost ? [...rects, ghost] : rects) {
+    const row = rows.find(([top]) => Math.abs(top - r.top) <= 1);
+    if (row) row[1] = Math.max(row[1], r.bottom);
+    else rows.push([r.top, r.bottom]);
   }
-  return idx;
+  rows.sort((p, q) => p[0] - q[0]);
+  const tracks = trackSpans(zone);
+  const row = cell(rows.map(([top]) => top), image.top, dir.y);
+  const track = cell(tracks.map(([left]) => left), image.left, dir.x);
+  return Math.min(rects.length, row * tracks.length + track);
+}
+
+// Which cell along one axis (`starts`: where each begins, in order) a corner
+// at `pos` going in direction `dir` is in: it enters the next cell once it has
+// gone OVERLAP of the way there; with no direction, the nearest.
+function cell(starts: number[], pos: number, dir: number): number {
+  let i = 0;
+  for (let k = 1; k < starts.length; k++) {
+    const pitch = starts[k] - starts[k - 1];
+    const at = dir > 0 ? starts[k - 1] + OVERLAP * pitch : dir < 0 ? starts[k] - OVERLAP * pitch : starts[k] - pitch / 2;
+    if (pos >= at) i = k;
+  }
+  return i;
+}
+
+// The grid's tracks (its columns of cards), from its layout: there may be
+// fewer cards than tracks.
+function trackSpans(zone: HTMLElement): [number, number][] {
+  const style = getComputedStyle(zone);
+  const gap = parseFloat(style.columnGap) || 0;
+  let left = zone.getBoundingClientRect().left + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
+  return style.gridTemplateColumns
+    .split(" ")
+    .filter(Boolean)
+    .map((size) => {
+      const span: [number, number] = [left, left + parseFloat(size)];
+      left = span[1] + gap;
+      return span;
+    });
 }
 
 // The drop index counts only the cards shown in the zone, but a tag filter can
@@ -379,12 +461,6 @@ export function moveGhost(zone: HTMLElement, idx: number) {
   zone.insertBefore(state.draggingEl, anchor);
 }
 
-function ghostIndexInZone(zone: HTMLElement): number {
-  if (!state.draggingEl) return -1;
-  const els = [...zone.querySelectorAll<HTMLElement>("[data-card]")];
-  return els.indexOf(state.draggingEl);
-}
-
 // Columns are dragged by their header. The column element itself moves in the
 // DOM as a placeholder; on drop its new index is sent as the column position.
 // Cards stay with their column because they reference it by id.
@@ -393,12 +469,22 @@ export function wireColumnDrag() {
   const container = document.querySelector<HTMLElement>(".columns");
   if (!container) return;
   const columnEls = () => [...container.querySelectorAll<HTMLElement>(":scope > .column")];
+  // The dragged column's span as the pointer carries it, and its direction.
+  let grabX = 0;
+  let width = 0;
+  let anchorX = 0;
+  let dirX = 0;
 
   for (const header of container.querySelectorAll<HTMLElement>("[data-col-drag]")) {
     header.addEventListener("dragstart", (e) => {
       if (state.draggingId !== null) return; // a card drag is in progress
       state.draggingColId = header.dataset.colDrag!;
       state.draggingColEl = header.closest<HTMLElement>(".column");
+      const r = state.draggingColEl?.getBoundingClientRect();
+      grabX = r ? e.clientX - r.left : 0;
+      width = r?.width ?? 0;
+      anchorX = e.clientX;
+      dirX = 0;
       e.dataTransfer!.effectAllowed = "move";
       e.dataTransfer!.setData("text/plain", state.draggingColId);
       state.draggingColEl?.classList.add("ghost");
@@ -413,11 +499,18 @@ export function wireColumnDrag() {
   container.addEventListener("dragover", (e) => {
     if (state.draggingColId === null || !state.draggingColEl) return;
     e.preventDefault();
+    if (Math.abs(e.clientX - anchorX) >= DIR_PX) {
+      dirX = Math.sign(e.clientX - anchorX);
+      anchorX = e.clientX;
+    }
+    // As for cards: the column passes a neighbour once it covers OVERLAP of it.
     const others = columnEls().filter((el) => el !== state.draggingColEl);
-    const anchor = others.find((el) => {
+    const left = e.clientX - grabX;
+    const spans = others.map((el): [number, number] => {
       const r = el.getBoundingClientRect();
-      return e.clientX < r.left + r.width / 2;
+      return [r.left, r.right];
     });
+    const anchor = others[passed(spans, left, left + width, dirX)];
     if (anchor) {
       if (state.draggingColEl.nextElementSibling !== anchor) container.insertBefore(state.draggingColEl, anchor);
     } else {

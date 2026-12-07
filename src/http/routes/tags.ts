@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { jsonBody, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
-import { isHexColor, paletteColor, TagRow } from "../helpers";
+import { boardPalette, isHexColor, paletteColor, TagRow } from "../helpers";
 
 export function tagRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db, snapshotBefore } = ctx;
@@ -14,7 +14,7 @@ export function tagRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     const name = optString(body, "name");
     const color = optString(body, "color");
     if (!name || !name.trim()) return c.text("Tag name is required", 400);
-    const nextColor = color?.trim() ? color.trim() : paletteColor(name.trim());
+    const nextColor = color?.trim() ? color.trim() : paletteColor(name.trim(), boardPalette(db, boardId));
     if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
     const existing = db
       .query("SELECT id FROM tags WHERE board_id = ? AND name = ? COLLATE NOCASE")

@@ -56,7 +56,7 @@ const tags = {
   enhancement: { name: "enhancement", color: PALETTE.teal },
   design: { name: "design", color: PALETTE.purple },
   api: { name: "API", color: PALETTE.blue },
-  docs: { name: "docs", color: PALETTE.olive },
+  docs: { name: "docs", color: PALETTE.neutral },
   phase: { name: "Phase 2 — Quick wins and groundwork", color: PALETTE.green },
 };
 
@@ -150,7 +150,7 @@ const boards: BoardSpec[] = [
       { name: "a", color: PALETTE.red },
       { name: "An unusually long tag name for a tag", color: PALETTE.teal },
       { name: "Phase 3 — Polishing the rough edges", color: PALETTE.purple },
-      { name: "needs-follow-up-with-the-team", color: PALETTE.olive },
+      { name: "needs-follow-up-with-the-team", color: PALETTE.neutral },
     ],
     cards: [
       {

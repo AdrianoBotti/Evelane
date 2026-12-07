@@ -8,7 +8,7 @@ import { dropDrawer, flushDrawer, openDrawer, syncDrawer } from "./drawer/drawer
 import { applyFilters, createdBySelect, matchesSearch, resetFilters, saveFilters, searchTerms, setSearch, tagChip, toggleFilter } from "./filters";
 import { renderHistory } from "./history";
 import { keyMoveCard, keyMoveColumn } from "./keyboard";
-import { columnShare, isMinified, toggleCardMinified, toggleColumnMinified, wireColumnResize } from "./layout";
+import { columnShare, isMinified, toggleCardMinified, toggleColumnMinified, widthsEven, wireColumnResize } from "./layout";
 import { LIVE_RETRY_MS, liveBusy, scheduleLiveRefresh } from "./live";
 import { closePopover, openPopover, syncPopover, togglePopover } from "./popover";
 import { PREF_BOARD, setPref } from "./prefs";
@@ -21,7 +21,9 @@ export function renderBoard() {
   const main = $("#board-content");
   const archiveToggle = $("#archive-toggle");
   const historyToggle = $("#history-toggle");
+  const evenWidths = $<HTMLButtonElement>("#even-widths");
   const searchBox = $("#board-search-box");
+  hide(evenWidths); // shown again below, on the board itself
   if (!state.current) {
     $("#board-title").textContent = "";
     hide(archiveToggle);
@@ -49,6 +51,8 @@ export function renderBoard() {
     syncPopover(); // closes a column popover; a tag popover follows its archived-tag chip
     return;
   }
+  show(evenWidths);
+  evenWidths.disabled = widthsEven();
   const terms = searchTerms();
   const visible = cards.filter((c) => cardShown(c, terms));
   // Redraws also come from changes made elsewhere: keep the horizontal scroll,

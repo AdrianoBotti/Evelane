@@ -2,9 +2,45 @@ import { Hono } from "hono";
 import { BoardRow, CardRow } from "../../db/rows";
 import { DEFAULT_COLUMNS } from "../../db/schema";
 import { FilterError, parseCreatedBy } from "../../filter";
-import { jsonBody, optIdList, optString } from "../body";
+import { PALETTE, PALETTE_SLOTS, PaletteOverrides, PaletteSlot } from "../../palette";
+import { BadRequest, Body, jsonBody, optIdList, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
-import { boardColumns, boardFilters, columnOut, cardTagIds, TagRow, validateTagIds } from "../helpers";
+import {
+  boardColumns,
+  boardFilters,
+  boardPalette,
+  columnOut,
+  cardTagIds,
+  isHexColor,
+  TagRow,
+  validateTagIds,
+} from "../helpers";
+
+// `palette` in a request: an object of palette slots to hex values, which
+// replaces the board's palette ({} puts the defaults back). A slot set to its
+// default color is not kept as a change.
+function optPalette(body: Body): PaletteOverrides | undefined {
+  const v = body.palette;
+  if (v === undefined) return undefined;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    throw new BadRequest("palette must be an object of palette slots to colors");
+  }
+  const out: PaletteOverrides = {};
+  for (const [slot, color] of Object.entries(v as Record<string, unknown>)) {
+    if (!PALETTE_SLOTS.includes(slot as PaletteSlot)) {
+      throw new BadRequest(`palette.${slot} is not a palette slot (one of ${PALETTE_SLOTS.join(", ")})`);
+    }
+    if (typeof color !== "string" || !isHexColor(color)) {
+      throw new BadRequest(`palette.${slot} must be a hex value like #ff0000`);
+    }
+  }
+  // Stored in slot order, so the same palette is always the same text.
+  for (const slot of PALETTE_SLOTS) {
+    const color = (v as Record<string, string>)[slot]?.toLowerCase();
+    if (color && color !== PALETTE[slot]) out[slot] = color;
+  }
+  return out;
+}
 
 export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db, snapshotBefore } = ctx;
@@ -41,10 +77,15 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       | BoardRow
       | undefined;
     if (!board) return c.text("Board not found", 404);
-    const name = optString(await jsonBody(c), "name");
-    if (!name || !name.trim()) return c.text("Board name is required", 400);
-    db.query("UPDATE boards SET name = ? WHERE id = ?").run(name.trim(), id);
-    return c.json({ id, name: name.trim() });
+    const body = await jsonBody(c);
+    const name = optString(body, "name");
+    const palette = optPalette(body);
+    if (name === undefined ? palette === undefined : !name.trim()) return c.text("Board name is required", 400);
+    db.transaction(() => {
+      if (name !== undefined) db.query("UPDATE boards SET name = ? WHERE id = ?").run(name.trim(), id);
+      if (palette !== undefined) db.query("UPDATE boards SET palette = ? WHERE id = ?").run(JSON.stringify(palette), id);
+    })();
+    return c.json({ id, name: name?.trim() ?? board.name, palette: boardPalette(db, id) });
   });
 
   app.delete("/api/boards/:id", (c) => {
@@ -113,7 +154,7 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       .query("SELECT COUNT(*) AS archived FROM cards WHERE board_id = ? AND archived_at IS NOT NULL")
       .get(id) as { archived: number };
     return c.json({
-      board,
+      board: { ...board, palette: boardPalette(db, id) },
       columns: columns.map(columnOut),
       ...(withCards ? { cards: cardsOut } : {}),
       tags,

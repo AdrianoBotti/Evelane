@@ -3,7 +3,7 @@ import { ColumnRow } from "../../db/rows";
 import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, roundColumnWidth } from "../../limits";
 import { jsonBody, optBool, optInt, optNumber, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
-import { boardColumns, columnOut, firstColumnId, isHexColor, newColumnId, paletteColor } from "../helpers";
+import { boardColumns, boardPalette, columnOut, firstColumnId, isHexColor, newColumnId, paletteColor } from "../helpers";
 
 export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db, snapshotBefore } = ctx;
@@ -21,7 +21,7 @@ export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     if (existing.some((col) => col.title.toLowerCase() === title.trim().toLowerCase())) {
       return c.text("Column already exists", 409);
     }
-    const nextColor = color?.trim() ? color.trim() : paletteColor(title.trim());
+    const nextColor = color?.trim() ? color.trim() : paletteColor(title.trim(), boardPalette(db, boardId));
     if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
     const id = newColumnId(existing);
     const pos = position === undefined ? existing.length : Math.max(0, Math.min(position, existing.length));

@@ -71,7 +71,7 @@ Each card has two identifiers. `id` is global and is what every `/api/cards/:id`
 - `DELETE /api/cards/:id` — deletes the card and its log; agents don't: archive it with a log note on why (reference.md)
 
 Tags are per board, at most 10 per card. Their ids and names are in the board response.
-- `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
+- `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to one of the board's palette colors (reference.md)
 - `PATCH /api/tags/:id` — `{name?, color?}`
 - `DELETE /api/tags/:id` — also removes it from every card
 

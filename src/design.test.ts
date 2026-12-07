@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
-import { COLUMN_PALETTE } from "./palette";
+import { COLUMN_PALETTE, mutedTextReads } from "./palette";
 
 // The design rules that a machine can check. The stylesheet's tokens live in
 // :root (dark theme, sizes, type, ...) and in the light theme block; every
@@ -426,6 +426,36 @@ describe.each(themes)("contrast, $name theme", (theme) => {
         for (const tag of COLUMN_PALETTE) {
           check("--fg", mix(parseColor(tag, theme.tokens)!, card, chipT), `chip ${tag} on card ${col} over ${bg}`);
         }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  test("text on the tint of any color a board picks", () => {
+    // A board's palette and an item's own color can be anything. The main text
+    // reads on any tint; muted text (a tag chip's count) only where
+    // mutedTextReads says so, and the chip shows its count in --fg otherwise.
+    const steps = [0, 24, 48, 72, 96, 120, 144, 168, 192, 216, 240, 255];
+    const any = steps.flatMap((r) => steps.flatMap((g) => steps.map((b) => "#" + [r, g, b].map((x) => x.toString(16).padStart(2, "0")).join(""))));
+    const pct = (n: string) => Number(theme.tokens.get(n)!.replace("%", "")) / 100;
+    const [cardT, chipT] = [pct("--tint-bg-card"), pct("--tint-bg-chip")];
+    const bad: string[] = [];
+    const check = (fg: string, surface: RGBA, what: string) => {
+      const c = contrast(color(theme, fg), surface);
+      if (c < TEXT) bad.push(`${fg} on ${what} (${hex(surface)}): ${c.toFixed(2)}`);
+    };
+    for (const bg of bgs.filter((n) => !n.startsWith("--bg-state-"))) {
+      const base = color(theme, bg);
+      for (const hexColor of any) {
+        const c = parseColor(hexColor, theme.tokens)!;
+        const card = mix(c, base, cardT);
+        for (const fg of ["--fg", "--fg-muted"]) check(fg, card, `card ${hexColor} over ${bg}`);
+        const chip = mix(c, base, chipT);
+        check("--fg", chip, `chip ${hexColor} over ${bg}`);
+        const reads = mutedTextReads(hexColor)[theme.name as "dark" | "light"];
+        check(reads ? "--fg-muted" : "--fg", chip, `chip count ${hexColor} over ${bg}`);
+        // A tag chip on a card of any column color: the default ones, or this one.
+        check("--fg", mix(c, mix(c, base, cardT), chipT), `chip ${hexColor} on card ${hexColor} over ${bg}`);
       }
     }
     expect(bad).toEqual([]);

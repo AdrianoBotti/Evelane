@@ -9,6 +9,7 @@ import { renderTagChips } from "./drawer/tags";
 import { SEARCH_DEBOUNCE_MS, setSearch } from "./filters";
 import { toggleHistoryView } from "./history";
 import { undoKey, undoRedo } from "./keyboard";
+import { evenColumnWidths } from "./layout";
 import { watchChanges } from "./live";
 import { closePopover, popoverAnchor, positionPopover, togglePopover } from "./popover";
 import { PREF_BOARD, PREF_SIDEBAR_OPEN, getPref } from "./prefs";
@@ -94,6 +95,7 @@ function wire() {
   });
 
   $("#archive-toggle").addEventListener("click", () => void toggleArchiveView());
+  $("#even-widths").addEventListener("click", () => void evenColumnWidths());
   $("#history-toggle").addEventListener("click", () => void toggleHistoryView());
   $("#toast-undo").addEventListener("click", async () => {
     const undo = state.toastUndo;

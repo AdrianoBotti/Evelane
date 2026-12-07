@@ -51,8 +51,9 @@ export function restoreBoardFrom(
       )
       .get(boardId) as { taken: number };
     if (taken > 0) return { error: "The snapshot's ids are now used by another board", status: 409 };
-    const board = db.query("SELECT id, name, next_card_number FROM snap.boards WHERE id = ?").get(boardId) as BoardRow & {
+    const board = db.query("SELECT id, name, next_card_number, palette FROM snap.boards WHERE id = ?").get(boardId) as BoardRow & {
       next_card_number: number;
+      palette: string;
     };
     db.transaction(() => {
       db.query("DELETE FROM main.cards WHERE board_id = ?").run(boardId);
@@ -61,12 +62,14 @@ export function restoreBoardFrom(
       db.query("DELETE FROM main.board_filters WHERE board_id = ?").run(boardId);
       // Card numbers are never reused: keep the higher of the two counters.
       const updated = db
-        .query("UPDATE main.boards SET name = ?, next_card_number = MAX(next_card_number, ?) WHERE id = ?")
-        .run(board.name, board.next_card_number, boardId);
+        .query(
+          "UPDATE main.boards SET name = ?, palette = ?, next_card_number = MAX(next_card_number, ?) WHERE id = ?",
+        )
+        .run(board.name, board.palette, board.next_card_number, boardId);
       if (updated.changes === 0) {
         db.query(
-          `INSERT INTO main.boards (id, name, created_at, next_card_number)
-           SELECT id, name, created_at, next_card_number FROM snap.boards WHERE id = ?`,
+          `INSERT INTO main.boards (id, name, created_at, next_card_number, palette)
+           SELECT id, name, created_at, next_card_number, palette FROM snap.boards WHERE id = ?`,
         ).run(boardId);
       }
       db.query(

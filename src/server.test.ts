@@ -17,6 +17,7 @@ import { MIGRATIONS, NewerDatabaseError, SCHEMA_VERSION, migrate, type Migration
 import { journaledColumns, unjournaledColumns } from "./journal";
 import { isLoopbackHost } from "./http/guard";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
+import { PALETTE, TAG_SLOTS } from "./palette";
 import { createUpdater } from "./update";
 import { fakeGithub, fakeInstall, keyPair } from "./update-fakes";
 
@@ -592,6 +593,16 @@ describe("split", () => {
     }
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.cards).toHaveLength(4);
+  });
+
+  test("the epic's new tag takes its color from the board's palette", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const mine = Object.fromEntries(TAG_SLOTS.map((slot) => [slot, "#0a0b0c"]));
+    await req(app, "PATCH", `/api/boards/${board.id}`, { palette: mine });
+    const epic = await createCard(app, board.id, { title: "Painted epic" });
+    const r = await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"] });
+    expect(((await r.json()) as { tags: Tag[] }).tags[0].color).toBe("#0a0b0c");
   });
 
   test("reuses an existing tag with the epic's title", async () => {
@@ -1263,6 +1274,21 @@ describe("schema versions", () => {
     expect(data.columns[0]).toMatchObject({ width: 1, minified: false });
     expect(data.cards[0].display).toBe("auto");
     expect((await req(app, "PATCH", "/api/boards/1/columns/backlog", { width: 2, minified: true })).status).toBe(200);
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 6 adds the board's palette, empty (the defaults)", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 5);
+    old.exec("INSERT INTO boards (id, name) VALUES (1, 'Old')");
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1?cards=0")).json()) as { board: { palette: unknown } };
+    expect(data.board.palette).toEqual({});
+    const r = await req(app, "PATCH", "/api/boards/1", { palette: { blue: "#123456" } });
+    expect(await r.json()).toEqual({ id: 1, name: "Old", palette: { blue: "#123456" } });
     db.close();
     unlinkSync(file);
   });
@@ -3475,11 +3501,12 @@ describe("snapshots", () => {
     await req(app, "PATCH", `/api/cards/${archived.id}`, { archived: true });
     await req(app, "POST", `/api/cards/${kept.id}/events`, { text: "a note" });
     await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [tag.id] });
+    await req(app, "PATCH", `/api/boards/${board.id}`, { palette: { red: "#aa0000" } });
     const before = await state(app, board.id);
     const snap = await take(app);
 
     // Changes of every kind after the snapshot.
-    await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Renamed" });
+    await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Renamed", palette: { blue: "#0000aa" } });
     await req(app, "PATCH", `/api/cards/${kept.id}`, { title: "edited", column_id: "doing", tag_ids: [] });
     await req(app, "DELETE", `/api/cards/${gone.id}`);
     await req(app, "PATCH", `/api/cards/${archived.id}`, { archived: false });
@@ -4478,6 +4505,76 @@ describe("journal records only what changed", () => {
 });
 
 // ---------- Layout: column widths, minified columns and cards ----------
+
+describe("board palette", () => {
+  const boardOf = async (app: Fresh["app"], b: Board) =>
+    ((await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { board: { id: number; name: string; palette: Record<string, string> } }).board;
+
+  test("a board starts with the defaults; a palette replaces its slots, kept in lowercase, defaults dropped", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    expect((await boardOf(app, b)).palette).toEqual({});
+    const r = await req(app, "PATCH", `/api/boards/${b.id}`, { palette: { red: "#AA0011", blue: PALETTE.blue, neutral: "#101010" } });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ id: b.id, name: b.name, palette: { neutral: "#101010", red: "#aa0011" } });
+    expect(await boardOf(app, b)).toMatchObject({ name: b.name, palette: { neutral: "#101010", red: "#aa0011" } });
+    // The name alone leaves the palette; {} puts the defaults back.
+    expect((await req(app, "PATCH", `/api/boards/${b.id}`, { name: "Renamed" })).status).toBe(200);
+    expect((await boardOf(app, b)).palette).toEqual({ neutral: "#101010", red: "#aa0011" });
+    expect(await (await req(app, "PATCH", `/api/boards/${b.id}`, { palette: {} })).json()).toMatchObject({ name: "Renamed", palette: {} });
+  });
+
+  test("an invalid palette is refused, naming the slot, and changes nothing", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    await req(app, "PATCH", `/api/boards/${b.id}`, { palette: { red: "#aa0011" } });
+    const cases: [unknown, string][] = [
+      [{ crimson: "#aa0011" }, "palette.crimson is not a palette slot"],
+      [{ red: "red" }, "palette.red must be a hex value"],
+      [{ red: "#abc" }, "palette.red must be a hex value"],
+      [{ red: null }, "palette.red must be a hex value"],
+      [["#aa0011"], "palette must be an object"],
+      [null, "palette must be an object"],
+    ];
+    for (const [palette, message] of cases) {
+      const r = await req(app, "PATCH", `/api/boards/${b.id}`, { name: "Changed", palette });
+      expect(r.status).toBe(400);
+      expect(await r.text()).toContain(message);
+    }
+    expect(await boardOf(app, b)).toEqual({ id: b.id, name: b.name, palette: { red: "#aa0011" } });
+    expect((await req(app, "PATCH", `/api/boards/${b.id}`, {})).status).toBe(400);
+  });
+
+  test("new tags and columns without a color pick from the board's palette", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const mine = Object.fromEntries(TAG_SLOTS.map((s, i) => [s, `#0000${(16 + i).toString(16)}`]));
+    await req(app, "PATCH", `/api/boards/${b.id}`, { palette: mine });
+    const offered = new Set(Object.values(mine));
+    for (const name of ["one", "two", "three", "four"]) {
+      const tag = (await (await req(app, "POST", `/api/boards/${b.id}/tags`, { name })).json()) as { color: string };
+      expect(offered.has(tag.color)).toBe(true);
+      const col = (await (await req(app, "POST", `/api/boards/${b.id}/columns`, { title: name })).json()) as { color: string };
+      expect(offered.has(col.color)).toBe(true);
+    }
+    // A color sent is kept as it is, in the palette or not.
+    const own = (await (await req(app, "POST", `/api/boards/${b.id}/tags`, { name: "own", color: "#abcdef" })).json()) as { color: string };
+    expect(own.color).toBe("#abcdef");
+  });
+
+  test("a palette change is one undoable change in History", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    expect((await webReq(app, "PATCH", `/api/boards/${b.id}`, { palette: { teal: "#00aaaa" } })).status).toBe(200);
+    expect((await webReq(app, "PATCH", `/api/boards/${b.id}`, { palette: {} })).status).toBe(200);
+    const list = (await (await req(app, "GET", `/api/boards/${b.id}/changesets`)).json()) as { changesets: { summary: string }[] };
+    expect(list.changesets.slice(0, 2).map((c) => c.summary)).toEqual(["Reset the board's palette", "Changed the board's palette"]);
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    expect((await boardOf(app, b)).palette).toEqual({ teal: "#00aaaa" });
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    expect((await boardOf(app, b)).palette).toEqual({});
+  });
+});
 
 describe("layout", () => {
   const colPath = (b: Board, col: string) => `/api/boards/${b.id}/columns/${col}`;

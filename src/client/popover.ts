@@ -1,15 +1,15 @@
-import { COLUMN_PALETTE, PALETTE, TAG_PALETTE } from "../palette";
+import { COLUMN_SLOTS, TAG_SLOTS } from "../palette";
 import { archiveByTag } from "./archive";
 import { setColumnColor } from "./columns";
 import { moveColumn } from "./dnd";
 import { $, hide, plural, safeColor, show } from "./dom";
 import { moveDrawerCard, pickDrawerColumn } from "./drawer/drawer";
 import { renderSettingsPopover } from "./settings";
+import { closeColorEditor } from "./color-editor";
+import { boardOverrides, colorSwatches, resetPalette } from "./swatches";
 import { state } from "./state";
 import { deleteTag, renameTag, setTagColor } from "./tags";
 import type { DrawerState, PopoverTarget } from "./types";
-
-export const COLOR_NAMES = new Map(Object.entries(PALETTE).map(([name, hex]) => [hex, name]));
 
 function samePopover(a: PopoverTarget | null, b: PopoverTarget): boolean {
   return a !== null && a.kind === b.kind && a.id === b.id;
@@ -41,6 +41,7 @@ export function openPopover(t: PopoverTarget) {
 // `focusAnchor` puts the focus back where the popover came from (Escape).
 export function closePopover(opts: { focusAnchor?: boolean; cancel?: boolean } = {}) {
   if (!state.popover) return;
+  closeColorEditor();
   const anchor = popoverAnchor(state.popover);
   const commit = state.popoverCommit;
   state.popover = null;
@@ -61,24 +62,13 @@ export function syncPopover() {
   if (renderPopover()) positionPopover();
 }
 
-function swatches(colors: string[], selected: string, label: string, pick: (color: string) => void): HTMLElement {
-  const box = document.createElement("div");
-  box.className = "popover-swatches";
-  box.setAttribute("role", "group");
-  box.setAttribute("aria-label", label);
-  for (const color of colors) {
-    const sw = document.createElement("button");
-    sw.type = "button";
-    const isSelected = color.toLowerCase() === selected.toLowerCase();
-    sw.className = "swatch" + (isSelected ? " selected" : "");
-    sw.style.background = color;
-    sw.title = COLOR_NAMES.get(color) ?? color;
-    sw.setAttribute("aria-label", sw.title);
-    sw.setAttribute("aria-pressed", String(isSelected));
-    sw.addEventListener("click", () => pick(color));
-    box.appendChild(sw);
-  }
-  return box;
+// "Reset palette", when the board changed some of its palette's colors.
+function resetPaletteRow(): HTMLElement | null {
+  if (Object.keys(boardOverrides()).length === 0) return null;
+  const row = document.createElement("div");
+  row.className = "popover-actions";
+  row.appendChild(popoverButton("Reset palette", () => void resetPalette()));
+  return row;
 }
 
 export function popoverButton(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
@@ -104,7 +94,7 @@ export function renderPopover(): boolean {
   const nameFocused = oldInput !== null && document.activeElement === oldInput;
   const draft = oldInput && t.kind === "tag" && oldInput.dataset.tag === String(t.id) ? oldInput.value : null;
   const active = document.activeElement as HTMLElement | null;
-  const focusedColor = active?.closest("#popover .swatch") ? active.title : null;
+  const focusedColor = active?.closest("#popover .swatch") ? (active.dataset.swatch ?? null) : null;
   // Any other button keeps focus across the rebuild too (Move left twice).
   const focusedButton = active?.closest("#popover") && active.matches("button:not(.swatch)") ? active.textContent : null;
   el.innerHTML = "";
@@ -141,12 +131,14 @@ export function renderPopover(): boolean {
       }
     });
     el.appendChild(name);
-    el.appendChild(swatches(TAG_PALETTE, tag.color, "Tag color", (color) => void setTagColor(tagId, color)));
+    el.appendChild(colorSwatches({ id: `tag:${tagId}`, slots: TAG_SLOTS, selected: tag.color, label: "Tag color", pick: (color) => void setTagColor(tagId, color) }));
     const actions = document.createElement("div");
     actions.className = "popover-actions";
     if (tag.count > 0) actions.appendChild(popoverButton(`Archive ${plural(tag.count)}`, () => void archiveByTag(tagId)));
     actions.appendChild(popoverButton("Delete tag", () => void deleteTag(tagId), "danger"));
     el.appendChild(actions);
+    const reset = resetPaletteRow();
+    if (reset) el.appendChild(reset);
     if (nameFocused) name.focus();
   } else if (t.kind === "column") {
     const col = state.current.columns.find((x) => x.id === t.id);
@@ -157,7 +149,9 @@ export function renderPopover(): boolean {
     state.popoverCommit = null;
     el.setAttribute("aria-label", `Column ${col.title}`);
     const colId = col.id;
-    el.appendChild(swatches(COLUMN_PALETTE, col.color, "Column color", (color) => void setColumnColor(colId, color)));
+    el.appendChild(
+      colorSwatches({ id: `column:${colId}`, slots: COLUMN_SLOTS, selected: col.color, label: "Column color", pick: (color) => void setColumnColor(colId, color) }),
+    );
     // Moving without dragging, for touch screens (the keyboard has Alt+arrows).
     const index = state.current.columns.indexOf(col);
     const actions = document.createElement("div");
@@ -168,6 +162,8 @@ export function renderPopover(): boolean {
     right.disabled = index === state.current.columns.length - 1;
     actions.append(left, right);
     el.appendChild(actions);
+    const reset = resetPaletteRow();
+    if (reset) el.appendChild(reset);
   } else {
     if (!state.drawer) {
       closePopover({ cancel: true });
@@ -176,7 +172,7 @@ export function renderPopover(): boolean {
     state.popoverCommit = null;
     renderMovePopover(el, state.drawer);
   }
-  if (focusedColor) el.querySelector<HTMLElement>(`.swatch[title="${CSS.escape(focusedColor)}"]`)?.focus();
+  if (focusedColor) el.querySelector<HTMLElement>(`.swatch[data-swatch="${CSS.escape(focusedColor)}"]`)?.focus();
   if (focusedButton !== null) {
     // The same button, or, if it is now disabled (an edge), another one in its
     // row, or the popover itself: focus never drops out and closes it.

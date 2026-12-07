@@ -3,7 +3,7 @@ import { Context } from "hono";
 import { CardRow, ColumnRow, EVENT_COLUMNS, EventKind, EventRow, NOW_ISO } from "../db/rows";
 import { Creator } from "../filter";
 import { Actor, ActorKind } from "../journal";
-import { TAG_PALETTE } from "../palette";
+import { PALETTE_SLOTS, PaletteOverrides, slotColor, TAG_SLOTS } from "../palette";
 import { optIdList } from "./body";
 
 export function addEvent(db: Database, cardId: number, kind: EventKind, text: string, actor: Actor): EventRow {
@@ -151,10 +151,33 @@ export interface TagRow {
   color: string;
 }
 
-export function paletteColor(name: string): string {
+// The color a new tag or column gets when none is sent: one of the board's
+// tag colors, picked by its name.
+export function paletteColor(name: string, overrides: PaletteOverrides = {}): string {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return TAG_PALETTE[h % TAG_PALETTE.length];
+  return slotColor(overrides, TAG_SLOTS[h % TAG_SLOTS.length]);
+}
+
+// A board's palette as stored: the slots it changed. Anything unreadable
+// counts as the defaults.
+export function boardPalette(db: Database, boardId: number): PaletteOverrides {
+  const row = db.query("SELECT palette FROM boards WHERE id = ?").get(boardId) as { palette: string } | null;
+  return parsePalette(row?.palette);
+}
+
+export function parsePalette(stored: string | undefined): PaletteOverrides {
+  try {
+    const value = JSON.parse(stored ?? "{}") as Record<string, unknown>;
+    const out: PaletteOverrides = {};
+    for (const slot of PALETTE_SLOTS) {
+      const v = value?.[slot];
+      if (typeof v === "string" && isHexColor(v)) out[slot] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export function isHexColor(s: string): boolean {

@@ -7,7 +7,7 @@ import { foldText } from "../../text";
 import { actorOf } from "../actor";
 import { jsonBody, optBool, optIdList, optInt, optString, optStringList, queryInt } from "../body";
 import { AppEnv, Ctx } from "../context";
-import { addEvent, archiveCard, boardColumns, cardCreators, cardTagIds, columnExists, columnTitle, compactCard, endOfColumn, firstColumnId, paletteColor, positionBetween, restoreCard, tagNames, validateTagIds } from "../helpers";
+import { addEvent, archiveCard, boardColumns, boardPalette, cardCreators, cardTagIds, columnExists, columnTitle, compactCard, endOfColumn, firstColumnId, paletteColor, positionBetween, restoreCard, tagNames, validateTagIds } from "../helpers";
 
 export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db } = ctx;
@@ -354,7 +354,7 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
         } else {
           const info = db
             .query("INSERT INTO tags (board_id, name, color) VALUES (?, ?, ?)")
-            .run(epic.board_id, epic.title, paletteColor(epic.title));
+            .run(epic.board_id, epic.title, paletteColor(epic.title, boardPalette(db, epic.board_id)));
           tagIds = [Number(info.lastInsertRowid)];
         }
       }

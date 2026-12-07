@@ -1,4 +1,4 @@
-import { TAG_PALETTE } from "../palette";
+import { mutedTextReads, TAG_PALETTE } from "../palette";
 import type { ActorKind } from "./types";
 
 // "[Agent] claude-code/opus, for Ada" when an agent acted on the person's instruction.
@@ -27,6 +27,13 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 export function safeColor(c: string): string {
   return HEX_COLOR_RE.test(c) ? c : TAG_PALETTE[0];
+}
+
+// Classes for a chip of this color whose count would not read in muted text
+// in one of the themes (style.css, .strong-count-*).
+export function chipInk(color: string): string {
+  const reads = mutedTextReads(safeColor(color));
+  return (reads.dark ? "" : " strong-count-dark") + (reads.light ? "" : " strong-count-light");
 }
 
 export const $ = <T extends HTMLElement>(sel: string): T => {
