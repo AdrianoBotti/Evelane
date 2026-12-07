@@ -10,6 +10,10 @@ export interface ColumnRow {
   title: string;
   position: number;
   color: string;
+  // The column's share of the row, as a weight (1 by default).
+  width: number;
+  // 1 when the column's cards show minified by default.
+  minified: number;
 }
 export interface CardRow {
   id: number;
@@ -22,7 +26,12 @@ export interface CardRow {
   notes: string;
   // UTC ISO 8601 when the card was archived; null while it is on the board.
   archived_at: string | null;
+  // How the card shows: "auto" follows its column, "full" or "minified".
+  display: CardDisplay;
 }
+
+export const CARD_DISPLAYS = ["auto", "full", "minified"] as const;
+export type CardDisplay = (typeof CARD_DISPLAYS)[number];
 
 // A card's log: manual entries (kind "note") written by people or agents, and
 // automatic events recorded by the server when a card changes.

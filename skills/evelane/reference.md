@@ -12,7 +12,8 @@ The less common parts of the API. The everyday parts, and the identity headers e
 ## Columns
 
 - `POST /api/boards/:id/columns` — create `{title, color?, position?}`; titles are unique per board (case-insensitive, 409); `color` is hex `#rrggbb`; `position` is a 0-based index, default last
-- `PATCH /api/boards/:id/columns/:colId` — `{title?, color?, position?}`; `position` moves the column
+- `PATCH /api/boards/:id/columns/:colId` — `{title?, color?, position?, width?, minified?}`; `position` moves the column; `width` is the column's share of the row as a weight (default 1; 3 and 1 make 75% and 25%), from 0.02 to 50, rounded to 3 decimals; `minified` (true or false) shows the column's cards as title only by default. Columns come back with `width` and `minified`. `minified` is a view setting: kept out of undo and History
+- `PATCH /api/boards/:id/columns` — `{widths: {<column id>: <width>, ...}}`: several column widths at once (as `width` above), one change for undo and History; an unknown column or a width out of range is a 400 and nothing changes → the board's columns
 - `DELETE /api/boards/:id/columns/:colId` — only when the column is empty and is not the board's last column (409 otherwise)
 
 ## Splitting an epic

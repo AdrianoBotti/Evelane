@@ -85,6 +85,10 @@
   /* The smallest hit area of an icon button (archive, delete), around its glyph. */
   --hit-target: 1.5rem;
   --sidebar-width: 15rem;
+  /* A column's narrowest width, whatever its weight; a card's narrowest width
+     in a column wide enough to lay its cards out in a grid. */
+  --column-min-width: 15rem;
+  --card-min-width: 14rem;
   --drawer-width: min(30rem, 100vw);
 
   /* Elevation */
@@ -675,7 +679,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* --col-count (set with the columns) sizes the space the columns share: the
+   row minus its gaps and the add-column button. */
 .columns {
+  --columns-space: calc(100% - var(--col-count, 1) * var(--space-14) - var(--space-32));
   display: flex;
   gap: var(--space-14);
   align-items: flex-start;
@@ -683,10 +690,16 @@ body {
   padding-bottom: var(--space-4);
 }
 
+/* A column is exactly its share of the space (--col-share: its width weight
+   over the board's total, set per column), and never narrower than the
+   minimum: a column that would be holds the minimum and the row scrolls, so
+   no other column changes. The phone layout below ignores the shares. */
 .column {
   --col-color: var(--line);
-  flex: 1 1 0;
-  min-width: 15rem;
+  position: relative;
+  flex: 0 0 auto;
+  width: calc(var(--columns-space) * var(--col-share, 0.25));
+  min-width: var(--column-min-width);
   background: var(--bg-column);
   border: var(--border-thin) solid var(--line-subtle);
   border-radius: var(--radius-lg);
@@ -701,9 +714,53 @@ body {
   }
 
   .column {
+    flex: 1 1 0;
+    width: auto;
     min-width: min(19rem, 85vw);
     scroll-snap-align: start;
   }
+
+  .column-resize {
+    display: none;
+  }
+
+  .dropzone {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The resize handle: a slim strip in the gap right of the column. */
+.column-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(-1 * (var(--space-14) + var(--space-8)) / 2);
+  width: var(--space-8);
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: var(--radius-pill);
+}
+
+.column-resize::after {
+  content: "";
+  position: absolute;
+  top: var(--space-12);
+  bottom: var(--space-12);
+  left: calc(50% - var(--border-medium) / 2);
+  width: var(--border-medium);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  transition: background var(--duration) var(--ease);
+}
+
+.column-resize:hover::after,
+.column-resize:focus-visible::after,
+.column.resizing .column-resize::after {
+  background: var(--accent);
+}
+
+.column.resizing {
+  user-select: none;
 }
 
 /* Ends the columns row; slim, since it is rarely needed after setup. */
@@ -802,6 +859,7 @@ body {
 
 /* A column being created: just its name input, until Enter. */
 .new-column {
+  width: var(--column-min-width);
   min-height: 0;
   border-style: dashed;
   border-color: var(--accent);
@@ -820,9 +878,14 @@ body {
   color: var(--fg);
 }
 
+/* A list, or a grid when the column is wide: as many cards per row as fit at
+   --card-min-width, each under twice that. They read row by row, and the cards
+   of a row share its height (the tallest card's), so rows leave no gaps. */
 .dropzone {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--card-min-width), 100%), 1fr));
+  align-items: stretch;
+  align-content: start;
   gap: var(--space-8);
   min-height: 7.5rem;
 }
@@ -883,17 +946,43 @@ body {
   transition: opacity var(--duration);
 }
 
-.column-archive:hover {
+.column-archive:hover,
+.column-minify:hover {
   color: var(--fg-accent);
 }
 
+/* Minify sits next to archive and shows with it; while the column is
+   minified it stays shown, in the accent color, so the state is visible. */
+.column-minify {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--hit-target);
+  min-height: var(--hit-target);
+  background: none;
+  border: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  transition: opacity var(--duration);
+}
+
+.column-minify[aria-pressed="true"] {
+  color: var(--fg-accent);
+  opacity: 1;
+}
+
 .column:hover .column-delete,
-.column:hover .column-archive {
+.column:hover .column-archive,
+.column:hover .column-minify {
   opacity: 1;
 }
 
 .column-header:has(:focus-visible) .column-delete,
-.column-header:has(:focus-visible) .column-archive {
+.column-header:has(:focus-visible) .column-archive,
+.column-header:has(:focus-visible) .column-minify {
   opacity: 1;
 }
 
@@ -961,24 +1050,69 @@ body {
   transition: opacity var(--duration);
 }
 
+.card-minify {
+  position: absolute;
+  top: var(--space-4);
+  right: calc(var(--space-4) + 2 * var(--hit-target));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit-target);
+  height: var(--hit-target);
+  background: none;
+  border: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  transition: opacity var(--duration);
+}
+
 .card:hover .card-delete,
 .card:hover .card-archive,
+.card:hover .card-minify,
 .card:focus-visible .card-delete,
-.card:focus-visible .card-archive {
+.card:focus-visible .card-archive,
+.card:focus-visible .card-minify {
   opacity: 1;
 }
 
 .card:has(:focus-visible) .card-delete,
-.card:has(:focus-visible) .card-archive {
+.card:has(:focus-visible) .card-archive,
+.card:has(:focus-visible) .card-minify {
   opacity: 1;
 }
 
+.card-minify:hover,
 .card-archive:hover {
   color: var(--fg-accent);
 }
 
 .card-delete:hover {
   color: var(--fg-danger);
+}
+
+/* The copy of a dragged card that follows the pointer; the card itself stays
+   in the columns as the placeholder (.ghost). */
+.drag-image {
+  position: fixed;
+  top: 0;
+  left: 0;
+  margin: 0;
+  z-index: 25; /* above everything while it lasts */
+  pointer-events: none;
+  box-shadow: var(--elevation-1);
+  border-color: var(--accent);
+  /* Its own layer: following the pointer moves it without repainting it. */
+  will-change: transform;
+  transition: none;
+}
+
+body.dragging-card,
+body.dragging-card * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .card.ghost {
@@ -994,7 +1128,26 @@ body {
   line-height: 1.35;
   overflow-wrap: anywhere;
   text-wrap: pretty; /* no single word left on the last line */
-  padding-right: calc(2 * var(--space-24)); /* two --hit-target buttons */
+  padding-right: calc(3 * var(--space-24)); /* three --hit-target buttons: minify, archive, delete */
+}
+
+/* A minified card: its title and its tags as dots. */
+.card.minified {
+  padding: var(--space-8) var(--space-12);
+}
+
+.card-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-6);
+}
+
+.card-dot {
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-pill);
+  background: var(--chip-color);
 }
 
 .card-id {
@@ -1338,8 +1491,10 @@ select {
   .tag-edit,
   .column-delete,
   .column-archive,
+  .column-minify,
   .card-delete,
   .card-archive,
+  .card-minify,
   .board-delete,
   .board-rename {
     opacity: 1;

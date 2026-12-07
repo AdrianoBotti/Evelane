@@ -31,6 +31,11 @@ export const state = {
   draggingEl: null as HTMLElement | null,
   draggingColId: null as string | null,
   draggingColEl: null as HTMLElement | null,
+  // A column being resized by its edge: its id, while the pointer is down.
+  resizingColId: null as string | null,
+  // A board load that arrived while a card was being dragged: redrawing then
+  // would pull the board from under the pointer, so it waits for the drop.
+  loadAfterDrag: null as number | null,
   drawer: null as DrawerState | null,
   // The open card's log; automatic events are shown only with "details" on.
   logEvents: [] as CardEvent[],

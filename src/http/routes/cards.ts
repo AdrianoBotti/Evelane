@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { takeCardNumber } from "../../db/queries";
-import { CardRow } from "../../db/rows";
+import { CARD_DISPLAYS, CardRow } from "../../db/rows";
 import { compileFilter, Creator, FilterError, parseCreatedBy, textMatches } from "../../filter";
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MAX_TAGS_PER_CARD, NEXT_OFFSET_HEADER } from "../../limits";
 import { foldText } from "../../text";
@@ -186,6 +186,7 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
         title: title.trim(),
         notes,
         archived_at: null,
+        display: "auto",
         tag_ids: tagIds,
       }),
       201,
@@ -204,6 +205,10 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     const tag_ids = optIdList(body, "tag_ids");
     const position = optInt(body, "position");
     const archived = optBool(body, "archived");
+    const display = optString(body, "display");
+    if (display !== undefined && !(CARD_DISPLAYS as readonly string[]).includes(display)) {
+      return c.text(`display must be one of ${CARD_DISPLAYS.join(", ")}`, 400);
+    }
     if (column_id !== undefined && !columnExists(db, card.board_id, column_id)) {
       return c.text("Column not found", 400);
     }
@@ -237,8 +242,14 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       }[]
     ).map((r) => r.tag_id);
 
+    // Only display sent: a view setting, so the card's content, its
+    // updated_at and its log are left alone (and nothing is journaled).
+    const viewOnly =
+      title === undefined && notes === undefined && !moving && tag_ids === undefined && archived === undefined;
     db.transaction(() => {
-      if (moving) {
+      if (viewOnly) {
+        // nothing but the display below
+      } else if (moving) {
         // `position` is the 0-based index among the *other* cards in the target
         // column. The card takes a position between its new neighbours, so the
         // other cards are left alone (nothing to journal); the column is
@@ -263,6 +274,11 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
           "UPDATE cards SET title = ?, notes = ?, updated_at = datetime('now') WHERE id = ?",
         ).run(nextTitle, nextNotes, id);
       }
+
+      // A card that changes column follows its new column's display again,
+      // unless the same request sets one.
+      const nextDisplay = display ?? (targetColumn !== card.column_id ? "auto" : card.display);
+      if (nextDisplay !== card.display) db.query("UPDATE cards SET display = ? WHERE id = ?").run(nextDisplay, id);
 
       if (nextTagIds !== null) {
         db.query("DELETE FROM card_tags WHERE card_id = ?").run(id);
@@ -370,7 +386,7 @@ export function cardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   app.get("/api/cards/:id", (c) => {
     const card = db
       .query(
-        "SELECT id, board_id, number, column_id, position, title, notes, archived_at FROM cards WHERE id = ?",
+        "SELECT id, board_id, number, column_id, position, title, notes, archived_at, display FROM cards WHERE id = ?",
       )
       .get(Number(c.req.param("id"))) as CardRow | undefined;
     if (!card) return c.text("Card not found", 404);

@@ -2,12 +2,13 @@ import { MAX_CHANGESETS_PER_BOARD } from "../limits";
 import { ServerError, api, searchIds, send, undoChange, write } from "./api";
 import { archiveColumnCards, archiveFromCard, renderArchive } from "./archive";
 import { deleteColumn, renameColumnInPlace, startNewColumn } from "./columns";
-import { columnPosition, dropIndex, endDrag, moveCard, moveGhost, wireColumnDrag } from "./dnd";
+import { wireCardDrag, wireColumnDrag } from "./dnd";
 import { $, esc, hide, makeRenameInput, safeColor, show } from "./dom";
 import { dropDrawer, flushDrawer, openDrawer, syncDrawer } from "./drawer/drawer";
 import { applyFilters, createdBySelect, matchesSearch, resetFilters, saveFilters, searchTerms, setSearch, tagChip, toggleFilter } from "./filters";
 import { renderHistory } from "./history";
 import { keyMoveCard, keyMoveColumn } from "./keyboard";
+import { columnShare, isMinified, toggleCardMinified, toggleColumnMinified, wireColumnResize } from "./layout";
 import { LIVE_RETRY_MS, liveBusy, scheduleLiveRefresh } from "./live";
 import { closePopover, openPopover, syncPopover, togglePopover } from "./popover";
 import { PREF_BOARD, setPref } from "./prefs";
@@ -56,8 +57,8 @@ export function renderBoard() {
   const refocus = focusedBoardControl();
   main.innerHTML = `
     ${tagStripHtml()}
-    <div class="columns">
-      ${state.current.columns.map((col) => renderColumn(col, visible)).join("")}
+    <div class="columns" style="--col-count:${state.current.columns.length}">
+      ${state.current.columns.map((col, i, all) => renderColumn(col, visible, all[i + 1])).join("")}
       <button class="add-column" data-add-column title="Add column" aria-label="Add column">+</button>
     </div>
   `;
@@ -66,29 +67,6 @@ export function renderBoard() {
   wireTagStrip();
 
   for (const col of state.current.columns) {
-    const zone = document.querySelector<HTMLElement>(`[data-dropzone="${CSS.escape(col.id)}"]`)!;
-    zone.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      if (state.draggingId === null) return;
-      const idx = dropIndex(zone, e.clientY, state.draggingId);
-      moveGhost(zone, idx);
-    });
-    zone.addEventListener("drop", (e) => {
-      e.preventDefault();
-      if (state.draggingId === null) return;
-      const card = cards.find((c) => c.id === state.draggingId);
-      const idx = dropIndex(zone, e.clientY, state.draggingId);
-      const position = card ? columnPosition(zone, idx, card.id, col.id) : undefined;
-      endDrag();
-      if (!card) return;
-      // Compare with where the card was before the drag, not with the ghost:
-      // dragover has already moved the ghost to the drop index.
-      const original = cards.filter((c) => c.column_id === col.id).findIndex((c) => c.id === card.id);
-      // Same column with no visible neighbors (filter hides the rest): nothing
-      // to position against, so leave the card where it is.
-      if (card.column_id === col.id && (position === undefined || position === original)) return;
-      void moveCard(card, col.id, position);
-    });
     const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${CSS.escape(col.id)}"]`)!;
     addBtn.addEventListener("click", () => void openDrawer({ column: col.id }));
     const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${CSS.escape(col.id)}"]`)!;
@@ -105,6 +83,12 @@ export function renderBoard() {
     document
       .querySelector<HTMLButtonElement>(`[data-col-archive="${CSS.escape(col.id)}"]`)
       ?.addEventListener("click", () => void archiveColumnCards(col.id));
+    document
+      .querySelector<HTMLButtonElement>(`[data-col-minify="${CSS.escape(col.id)}"]`)
+      ?.addEventListener("click", () => void toggleColumnMinified(col));
+    const handle = document.querySelector<HTMLElement>(`[data-col-resize="${CSS.escape(col.id)}"]`);
+    const next = state.current.columns[state.current.columns.indexOf(col) + 1];
+    if (handle && next) wireColumnResize(handle, col, next);
     const delBtn = document.querySelector<HTMLButtonElement>(`[data-col-delete="${CSS.escape(col.id)}"]`);
     delBtn?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -127,6 +111,7 @@ export function focusedBoardControl(): string | null {
   for (const attr of [
     "data-card", "data-archive", "data-delete", "data-archived-card", "data-restore", "data-sort",
     "data-tag-edit", "data-col-color", "data-col-title", "data-col-archive", "data-col-delete", "data-add", "data-add-column",
+    "data-col-minify", "data-col-resize", "data-minify",
     "data-created-by",
   ]) {
     const v = el.getAttribute(attr);
@@ -136,10 +121,12 @@ export function focusedBoardControl(): string | null {
   return chip ? `[data-filter="${CSS.escape(chip.dataset.filter!)}"] .tag-filter` : null;
 }
 
-function renderColumn(col: Column, cards: Card[]): string {
+// `next`: the column to the right, if any; the divider between the two sits
+// on this one's right edge.
+function renderColumn(col: Column, cards: Card[], next?: Column): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
   return `
-    <div class="column" data-col="${esc(col.id)}" style="--col-color:${safeColor(col.color)}">
+    <div class="column${col.minified ? " minified" : ""}" data-col="${esc(col.id)}" style="--col-color:${safeColor(col.color)};--col-share:${columnShare(col)}">
       <div class="column-header" draggable="true" data-col-drag="${esc(col.id)}" title="Drag to move column, or Alt+←/→ on its buttons">
         <h3>
           <button type="button" class="column-color" data-col-color="${esc(col.id)}" title="Color and position" aria-label="Color and position of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
@@ -150,7 +137,8 @@ function renderColumn(col: Column, cards: Card[]): string {
         <div class="column-actions">
           ${
             state.current!.cards.some((c) => c.column_id === col.id)
-              ? `<button type="button" class="column-archive" data-col-archive="${esc(col.id)}" title="Archive all cards in this column" aria-label="Archive all cards in ${esc(col.title)}">${ARCHIVE_ICON}</button>`
+              ? `<button type="button" class="column-minify" data-col-minify="${esc(col.id)}" title="${col.minified ? "Show cards in full" : "Minify cards: title only"}" aria-label="Minify cards in ${esc(col.title)}" aria-pressed="${col.minified}">${MINIFY_ICON}</button>
+                 <button type="button" class="column-archive" data-col-archive="${esc(col.id)}" title="Archive all cards in this column" aria-label="Archive all cards in ${esc(col.title)}">${ARCHIVE_ICON}</button>`
               : ""
           }
           <button type="button" class="column-delete" data-col-delete="${esc(col.id)}" title="Delete column" aria-label="Delete column ${esc(col.title)}">×</button>
@@ -159,9 +147,19 @@ function renderColumn(col: Column, cards: Card[]): string {
       <div class="dropzone" data-dropzone="${esc(col.id)}">
         ${inColumn.map(renderCard).join("")}
       </div>
+      ${
+        next
+          ? `<div class="column-resize" data-col-resize="${esc(col.id)}" role="separator" aria-orientation="vertical" tabindex="0"
+        aria-label="Divider between ${esc(col.title)} and ${esc(next.title)}" aria-valuenow="${Math.round((100 * (Number(col.width) || 1)) / ((Number(col.width) || 1) + (Number(next.width) || 1)))}" aria-valuemin="0" aria-valuemax="100"
+        title="Drag to move width between these two columns; double-click to even them out. Keyboard: ←/→, Home"></div>`
+          : ""
+      }
     </div>
   `;
 }
+
+// Two lines pressed together: minify (title only) on cards and columns.
+const MINIFY_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 6.5h10.5M2.75 9.5h10.5M8 1.75v2.75M6.5 3.25 8 4.5l1.5-1.25M8 14.25V11.5M6.5 12.75 8 11.5l1.5 1.25"/></svg>`;
 
 // A box with a lid: the archive action on cards.
 const ARCHIVE_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="3.5" rx="0.75"/><path d="M3 6.25v6.25c0 .41.34.75.75.75h8.5c.41 0 .75-.34.75-.75V6.25M6.25 9h3.5"/></svg>`;
@@ -174,17 +172,30 @@ export function cardChips(card: Card): string {
     .join("");
 }
 
+// A minified card's tags: a colored dot each, named on hover and to screen readers.
+function cardDots(card: Card): string {
+  const tags = card.tag_ids
+    .map((id) => state.current?.tags.find((t) => t.id === id))
+    .filter((t): t is Tag => Boolean(t));
+  if (tags.length === 0) return "";
+  const names = tags.map((t) => t.name).join(", ");
+  return `<div class="card-dots" role="img" aria-label="Tags: ${esc(names)}" title="${esc(names)}">${tags
+    .map((t) => `<span class="card-dot" style="--chip-color:${safeColor(t.color)}"></span>`)
+    .join("")}</div>`;
+}
+
 function renderCard(card: Card): string {
-  const chips = cardChips(card);
-  const notes = card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : "";
+  const mini = isMinified(card);
+  const body = mini
+    ? cardDots(card)
+    : `${cardChips(card)}${card.notes ? `<p class="card-notes">${esc(card.notes)}</p>` : ""}<div class="card-id">#${card.number}</div>`;
   return `
-    <div class="card${state.drawer?.cardId === card.id ? " open" : ""}" draggable="true" data-card="${card.id}" tabindex="0" role="group" aria-label="Card #${card.number}: ${esc(card.title)}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown">
+    <div class="card${mini ? " minified" : ""}${state.drawer?.cardId === card.id ? " open" : ""}" data-card="${card.id}" tabindex="0" role="group" aria-label="Card #${card.number}: ${esc(card.title)}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown M">
+      <button class="card-minify" data-minify="${card.id}" title="${mini ? "Show in full (M)" : "Minify: title only (M)"}" aria-label="Minify card" aria-pressed="${mini}">${MINIFY_ICON}</button>
       <button class="card-archive" data-archive="${card.id}" title="Archive card" aria-label="Archive card">${ARCHIVE_ICON}</button>
       <button class="card-delete" data-delete="${card.id}" title="Delete card" aria-label="Delete card">×</button>
       <div class="card-title">${esc(card.title)}</div>
-      ${chips}
-      ${notes}
-      <div class="card-id">#${card.number}</div>
+      ${body}
     </div>
   `;
 }
@@ -228,6 +239,10 @@ export async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}):
       ? (await api<{ changesets: Changeset[] }>(`/api/boards/${id}/changesets?limit=${MAX_CHANGESETS_PER_BOARD}`)).changesets
       : [];
   if (seq !== state.loadSeq) return false;
+  if (state.draggingId !== null && state.current?.board.id === id) {
+    state.loadAfterDrag = id;
+    return false;
+  }
   const snapshot = JSON.stringify([state.view, data, createdIds, archived, history, failure, changes]);
   if (opts.ifChanged) {
     // A refresh for a change made elsewhere: skip it if this board didn't change,
@@ -374,17 +389,7 @@ function wireTagStrip() {
 // element stays right after the card's data is replaced.
 function wireCard(elCard: HTMLElement, id: number) {
   const card = () => state.current?.cards.find((c) => c.id === id);
-  elCard.addEventListener("dragstart", (e) => {
-    state.draggingId = id;
-    state.draggingEl = elCard;
-    e.dataTransfer!.effectAllowed = "move";
-    elCard.classList.add("ghost");
-  });
-  elCard.addEventListener("dragend", () => {
-    const cancelled = state.draggingId !== null;
-    endDrag();
-    if (cancelled && state.current) void loadBoard(state.current.board.id);
-  });
+  wireCardDrag(elCard, id);
   elCard.addEventListener("click", () => {
     const c = card();
     if (c) void openDrawer({ card: c });
@@ -397,10 +402,21 @@ function wireCard(elCard: HTMLElement, id: number) {
       keyMoveCard(id, e.key);
       return;
     }
+    if ((e.key === "m" || e.key === "M") && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const c = card();
+      if (c) void toggleCardMinified(c);
+      return;
+    }
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
     const c = card();
     if (c) void openDrawer({ card: c }, { focus: true });
+  });
+  elCard.querySelector<HTMLButtonElement>("[data-minify]")!.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const c = card();
+    if (c) void toggleCardMinified(c);
   });
   elCard.querySelector<HTMLButtonElement>("[data-archive]")!.addEventListener("click", (e) => {
     e.stopPropagation();

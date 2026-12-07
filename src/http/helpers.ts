@@ -39,10 +39,15 @@ export function compactCard<T extends { notes: string }>(c: Context, card: T): O
   return rest;
 }
 
+// A column as the API shows it.
+export function columnOut(col: Pick<ColumnRow, "id" | "title" | "position" | "color" | "width" | "minified">) {
+  return { id: col.id, title: col.title, position: col.position, color: col.color, width: col.width, minified: col.minified === 1 };
+}
+
 export function boardColumns(db: Database, boardId: number): ColumnRow[] {
   return db
     .query(
-      "SELECT id, board_id, title, position, color FROM columns WHERE board_id = ? ORDER BY position, id",
+      "SELECT id, board_id, title, position, color, width, minified FROM columns WHERE board_id = ? ORDER BY position, id",
     )
     .all(boardId) as ColumnRow[];
 }

@@ -70,15 +70,15 @@ export function restoreBoardFrom(
         ).run(boardId);
       }
       db.query(
-        `INSERT INTO main.columns (id, board_id, title, position, color)
-         SELECT id, board_id, title, position, color FROM snap.columns WHERE board_id = ?`,
+        `INSERT INTO main.columns (id, board_id, title, position, color, width, minified)
+         SELECT id, board_id, title, position, color, width, minified FROM snap.columns WHERE board_id = ?`,
       ).run(boardId);
       db.query(
         "INSERT INTO main.tags (id, board_id, name, color) SELECT id, board_id, name, color FROM snap.tags WHERE board_id = ?",
       ).run(boardId);
       db.query(
-        `INSERT INTO main.cards (id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at)
-         SELECT id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at
+        `INSERT INTO main.cards (id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at, display)
+         SELECT id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at, display
          FROM snap.cards WHERE board_id = ?`,
       ).run(boardId);
       db.query(

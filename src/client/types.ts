@@ -13,12 +13,20 @@ export interface Card {
   notes: string;
   tag_ids: number[];
   archived_at?: string | null; // set only on cards from the archive list
+  // How the card shows: "auto" follows its column, else its own choice.
+  display: CardDisplay;
 }
+
+export type CardDisplay = "auto" | "full" | "minified";
 
 export interface Column {
   id: string;
   title: string;
   color: string;
+  // The column's share of the row, a weight (1 by default).
+  width: number;
+  // Its cards show minified unless a card says otherwise.
+  minified: boolean;
 }
 
 export interface Tag {

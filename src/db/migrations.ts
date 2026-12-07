@@ -187,11 +187,28 @@ function migration4(db: Database) {
   )`);
 }
 
+// How the board is laid out, per column and per card: a column's width weight
+// (its share of the row: 3 and 1 make 75% and 25%), a column whose cards show
+// minified (title and tag dots only), and a card's own display, which
+// overrides its column's ("auto" follows it, "full" or "minified").
+// Each column is added only when missing: a database put back to version 0
+// runs every migration again.
+function migration5(db: Database) {
+  const add = (table: string, column: string, definition: string) => {
+    const has = (db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  };
+  add("columns", "width", "REAL NOT NULL DEFAULT 1");
+  add("columns", "minified", "INTEGER NOT NULL DEFAULT 0");
+  add("cards", "display", "TEXT NOT NULL DEFAULT 'auto'");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "schema at the start of versions", up: migration1 },
   { version: 2, name: "actors: kind and name in the log and the journal", up: migration2, rebuildsTables: true },
   { version: 3, name: "app settings", up: migration3 },
   { version: 4, name: "saved filter: created by", up: migration4 },
+  { version: 5, name: "layout: column widths, minified columns and cards", up: migration5 },
 ];
 
 // The newest schema version this Evelane knows.

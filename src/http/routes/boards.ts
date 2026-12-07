@@ -4,7 +4,7 @@ import { DEFAULT_COLUMNS } from "../../db/schema";
 import { FilterError, parseCreatedBy } from "../../filter";
 import { jsonBody, optIdList, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
-import { boardColumns, boardFilters, cardTagIds, TagRow, validateTagIds } from "../helpers";
+import { boardColumns, boardFilters, columnOut, cardTagIds, TagRow, validateTagIds } from "../helpers";
 
 export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db, snapshotBefore } = ctx;
@@ -67,7 +67,7 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     const cards = withCards
       ? (db
           .query(
-            "SELECT id, board_id, number, column_id, position, title, notes FROM cards WHERE board_id = ? AND archived_at IS NULL",
+            "SELECT id, board_id, number, column_id, position, title, notes, display FROM cards WHERE board_id = ? AND archived_at IS NULL",
           )
           .all(id) as CardRow[])
       : [];
@@ -114,7 +114,7 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       .get(id) as { archived: number };
     return c.json({
       board,
-      columns: columns.map(({ id: cid, title, position, color }) => ({ id: cid, title, position, color })),
+      columns: columns.map(columnOut),
       ...(withCards ? { cards: cardsOut } : {}),
       tags,
       filters: boardFilters(db, id),
@@ -128,7 +128,7 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     if (!board) return c.text("Board not found", 404);
     const cards = db
       .query(
-        `SELECT id, board_id, number, column_id, position, title, notes, archived_at FROM cards
+        `SELECT id, board_id, number, column_id, position, title, notes, archived_at, display FROM cards
          WHERE board_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC`,
       )
       .all(id) as CardRow[];

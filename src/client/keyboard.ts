@@ -1,6 +1,6 @@
 import { send } from "./api";
 import { loadBoard } from "./board";
-import { moveCard, moveColumn } from "./dnd";
+import { gridTracks, moveCard, moveColumn } from "./dnd";
 import { KEY_MOVES_MAX, flushDrawer } from "./drawer/drawer";
 import { state } from "./state";
 import { showToast } from "./toast";
@@ -49,25 +49,39 @@ function queueKeyMove(move: () => Promise<void> | undefined) {
 // column, at the place it has among the cards shown (with a filter on, the
 // target column's hidden cards count too); up and down past the previous or
 // next card shown.
+// In a column whose cards are in a grid, left and right move the card along
+// its row and only change column from the row's edge; up and down move it a
+// whole row (to the end when the row below is shorter).
 // At an edge the key does nothing.
 export function keyMoveCard(cardId: number, key: string) {
   queueKeyMove(() => {
     const card = state.current?.cards.find((c) => c.id === cardId);
     if (!state.current || !card) return;
     const others = (columnId: string) => state.current!.cards.filter((c) => c.column_id === columnId && c.id !== card.id);
-    const shown = [...document.querySelectorAll<HTMLElement>(`[data-dropzone="${CSS.escape(card.column_id)}"] [data-card]`)]
-      .map((el) => Number(el.dataset.card));
+    const zone = document.querySelector<HTMLElement>(`[data-dropzone="${CSS.escape(card.column_id)}"]`);
+    const shown = [...(zone?.querySelectorAll<HTMLElement>("[data-card]") ?? [])].map((el) => Number(el.dataset.card));
     const k = shown.indexOf(card.id);
-    if (key === "ArrowLeft" || key === "ArrowRight") {
+    const tracks = zone ? gridTracks(zone) : 1;
+    const along = key === "ArrowLeft" || key === "ArrowRight";
+    const atRowEdge = key === "ArrowLeft" ? k % tracks === 0 : k % tracks === tracks - 1 || k === shown.length - 1;
+    let step = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+    if (tracks > 1 && !along) {
+      step *= tracks;
+      // A shorter last row: Down from a card above its end goes to the end.
+      if (step > 0 && k + step >= shown.length && Math.floor(k / tracks) < Math.floor((shown.length - 1) / tracks)) {
+        step = shown.length - 1 - k;
+      }
+    }
+    if (along && !(tracks > 1 && k >= 0 && !atRowEdge)) {
       const ci = state.current.columns.findIndex((c) => c.id === card.column_id);
       const target = state.current.columns[ci + (key === "ArrowLeft" ? -1 : 1)];
       if (!target) return;
       return moveCard(card, target.id, Math.min(Math.max(k, 0), others(target.id).length));
     }
-    const pastId = shown[k + (key === "ArrowUp" ? -1 : 1)];
+    const pastId = shown[k + step];
     if (k < 0 || pastId === undefined) return;
     const pastIndex = others(card.column_id).findIndex((c) => c.id === pastId);
-    return moveCard(card, card.column_id, key === "ArrowUp" ? pastIndex : pastIndex + 1);
+    return moveCard(card, card.column_id, step < 0 ? pastIndex : pastIndex + 1);
   });
 }
 

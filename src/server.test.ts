@@ -14,7 +14,7 @@ import {
   type SnapshotInfo,
 } from "./snapshots";
 import { MIGRATIONS, NewerDatabaseError, SCHEMA_VERSION, migrate, type Migration } from "./db/migrations";
-import { journaledColumns } from "./journal";
+import { journaledColumns, unjournaledColumns } from "./journal";
 import { isLoopbackHost } from "./http/guard";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
 import { createUpdater } from "./update";
@@ -1184,7 +1184,8 @@ describe("schema versions", () => {
     old.close();
     const db = createDb(file);
     expect(userVersion(file)).toBe(SCHEMA_VERSION);
-    expect(db.query("SELECT * FROM cards").all()).toEqual(before);
+    // Unchanged, plus the columns later migrations add with their defaults.
+    expect(db.query("SELECT * FROM cards").all()).toEqual(before.map((r) => ({ ...(r as object), display: "auto" })));
     const data = (await (await req(createApp(db, { seed: false }), "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.columns.map((c) => c.title)).toEqual(["Backlog", "To Do", "In Progress", "Done"]);
     db.close();
@@ -1242,6 +1243,26 @@ describe("schema versions", () => {
     const data = (await (await req(app, "GET", "/api/boards/1?cards=0")).json()) as { filters: unknown };
     expect(data.filters).toEqual({ with: [], without: [], created_by: null });
     expect((await req(app, "PUT", "/api/boards/1/filters", { created_by: "agent-own" })).status).toBe(200);
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 5 adds column widths and minified flags and card displays, with their defaults", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 4);
+    old.exec("INSERT INTO boards (id, name) VALUES (1, 'Old')");
+    old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
+    old.exec("INSERT INTO cards (id, board_id, number, column_id, position, title) VALUES (1, 1, 1, 'backlog', 0, 'Card')");
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1")).json()) as {
+      columns: { width: number; minified: boolean }[];
+      cards: { display: string }[];
+    };
+    expect(data.columns[0]).toMatchObject({ width: 1, minified: false });
+    expect(data.cards[0].display).toBe("auto");
+    expect((await req(app, "PATCH", "/api/boards/1/columns/backlog", { width: 2, minified: true })).status).toBe(200);
     db.close();
     unlinkSync(file);
   });
@@ -3029,9 +3050,10 @@ describe("change journal", () => {
 
   test("the triggers record every column of every journaled table", () => {
     const { db } = fresh();
+    const left = unjournaledColumns();
     for (const [table, columns] of Object.entries(journaledColumns())) {
       const schema = (db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
-      expect([table, [...columns].sort()]).toEqual([table, [...schema].sort()]);
+      expect([table, [...columns, ...(left[table] ?? [])].sort()]).toEqual([table, [...schema].sort()]);
     }
   });
 
@@ -4453,4 +4475,107 @@ describe("journal records only what changed", () => {
   async function card(app: Fresh["app"], id: number) {
     return (await (await req(app, "GET", `/api/cards/${id}`)).json()) as Card;
   }
+});
+
+// ---------- Layout: column widths, minified columns and cards ----------
+
+describe("layout", () => {
+  const colPath = (b: Board, col: string) => `/api/boards/${b.id}/columns/${col}`;
+  const changesetCount = (db: Database) => (db.query("SELECT COUNT(*) AS n FROM changesets").get() as { n: number }).n;
+
+  test("a column's width is a weight, validated, rounded and undoable", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await webReq(app, "PATCH", colPath(b, "todo"), { width: 2.45678 });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ id: "todo", width: 2.457, minified: false });
+    for (const width of [0, 0.01, 51, "2"]) {
+      expect((await req(app, "PATCH", colPath(b, "todo"), { width })).status).toBe(400);
+    }
+    const data = (await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { columns: { id: string; width: number }[] };
+    expect(data.columns.find((c) => c.id === "todo")!.width).toBe(2.457);
+    const list = (await (await req(app, "GET", `/api/boards/${b.id}/changesets`)).json()) as { changesets: { summary: string }[] };
+    expect(list.changesets[0].summary).toBe('Resized column "To Do"');
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    const after = (await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { columns: { id: string; width: number }[] };
+    expect(after.columns.find((c) => c.id === "todo")!.width).toBe(1);
+  });
+
+  test("several widths are saved at once, as one undoable change", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await webReq(app, "PATCH", `/api/boards/${b.id}/columns`, { widths: { todo: 1.5, doing: 0.5 } });
+    expect(r.status).toBe(200);
+    const cols = (await r.json()) as { id: string; width: number }[];
+    expect(cols.map((c) => [c.id, c.width])).toEqual([["backlog", 1], ["todo", 1.5], ["doing", 0.5], ["done", 1]]);
+    const list = (await (await req(app, "GET", `/api/boards/${b.id}/changesets`)).json()) as { changesets: { summary: string }[] };
+    expect(list.changesets.filter((c) => c.summary.startsWith("Resized")).length).toBe(1);
+    expect(list.changesets[0].summary).toBe('Resized columns "To Do" and "In Progress"');
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    const after = (await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { columns: { width: number }[] };
+    expect(after.columns.map((c) => c.width)).toEqual([1, 1, 1, 1]);
+  });
+
+  test("several widths: an unknown column or a bad width changes nothing", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    for (const body of [{}, { widths: [1] }, { widths: { todo: 2, nope: 1 } }, { widths: { todo: 2, doing: 51 } }, { widths: { todo: "2" } }]) {
+      expect((await req(app, "PATCH", `/api/boards/${b.id}/columns`, body)).status).toBe(400);
+    }
+    expect((await req(app, "PATCH", "/api/boards/999/columns", { widths: {} })).status).toBe(404);
+    const data = (await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { columns: { width: number }[] };
+    expect(data.columns.map((c) => c.width)).toEqual([1, 1, 1, 1]);
+  });
+
+  test("a new column starts at the default width, not minified", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await req(app, "POST", `/api/boards/${b.id}/columns`, { title: "Review" });
+    expect(await r.json()).toMatchObject({ title: "Review", width: 1, minified: false });
+  });
+
+  test("minifying a column or a card is a view setting: no changeset, no log entry", async () => {
+    const { app, db } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "Card", column_id: "todo" });
+    const before = changesetCount(db);
+    const logBefore = (await events(app, c.id)).length;
+    const col = await req(app, "PATCH", colPath(b, "todo"), { minified: true });
+    expect(await col.json()).toMatchObject({ minified: true });
+    const r = await req(app, "PATCH", `/api/cards/${c.id}`, { display: "full" });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ display: "full" });
+    expect(changesetCount(db)).toBe(before);
+    expect((await events(app, c.id)).length).toBe(logBefore);
+    const got = (await (await req(app, "GET", `/api/cards/${c.id}`)).json()) as { display: string };
+    expect(got.display).toBe("full");
+    expect((await req(app, "PATCH", `/api/cards/${c.id}`, { display: "tiny" })).status).toBe(400);
+    expect((await req(app, "PATCH", colPath(b, "todo"), { minified: "yes" })).status).toBe(400);
+  });
+
+  test("a card's display resets to follow the column when it moves to another column", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "Card", column_id: "todo" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { display: "minified" });
+    // A reorder within the column keeps it.
+    const same = await req(app, "PATCH", `/api/cards/${c.id}`, { position: 0 });
+    expect(((await same.json()) as { display: string }).display).toBe("minified");
+    const moved = await req(app, "PATCH", `/api/cards/${c.id}`, { column_id: "done" });
+    expect(((await moved.json()) as { display: string }).display).toBe("auto");
+    // Unless the move sets one.
+    const both = await req(app, "PATCH", `/api/cards/${c.id}`, { column_id: "todo", display: "full" });
+    expect(((await both.json()) as { display: string }).display).toBe("full");
+  });
+
+  test("deleting a column moves its archived cards to the first column, following its display", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "Card", column_id: "done" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { display: "minified" });
+    await req(app, "PATCH", `/api/cards/${c.id}`, { archived: true });
+    expect((await req(app, "DELETE", colPath(b, "done"))).status).toBe(200);
+    const got = (await (await req(app, "GET", `/api/cards/${c.id}`)).json()) as { column_id: string; display: string };
+    expect(got).toMatchObject({ column_id: "backlog", display: "auto" });
+  });
 });

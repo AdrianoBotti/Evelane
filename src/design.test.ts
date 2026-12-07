@@ -223,7 +223,7 @@ describe("design tokens", () => {
   test("every var() is defined, and every token is used", () => {
     const defined = new Set(decls.filter((d) => d.prop.startsWith("--")).map((d) => d.prop));
     // Set by the client on elements, from data.
-    for (const runtime of ["--col-color", "--chip-color"]) defined.add(runtime);
+    for (const runtime of ["--col-color", "--chip-color", "--col-share", "--col-count"]) defined.add(runtime);
     const undefinedRefs: string[] = [];
     const used = new Set<string>();
     for (const d of decls) {

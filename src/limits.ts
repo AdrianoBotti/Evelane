@@ -15,3 +15,16 @@ export const MAX_CHANGESETS_PER_BOARD = 100;
 export const DEFAULT_SEARCH_LIMIT = 100;
 export const MAX_SEARCH_LIMIT = 1000;
 export const NEXT_OFFSET_HEADER = "X-Evelane-Next-Offset";
+
+// A column's width is a weight, its share of the row (3 and 1 make 75% and
+// 25%), so the layout holds on any screen; 1 by default. The client also keeps
+// every column at a minimum width, whatever its weight.
+// The range is wide so that the UI, which sets weights proportional to the
+// widths it shows, never meets it before a column's minimum width; 3 decimals
+// keep a weight within a fraction of a pixel.
+export const COLUMN_WIDTH_DEFAULT = 1;
+export const COLUMN_WIDTH_MIN = 0.02;
+export const COLUMN_WIDTH_MAX = 50;
+export function roundColumnWidth(w: number): number {
+  return Math.round(w * 1000) / 1000;
+}

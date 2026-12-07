@@ -39,6 +39,13 @@ export function optInt(body: Body, field: string): number | undefined {
   return v;
 }
 
+export function optNumber(body: Body, field: string): number | undefined {
+  const v = body[field];
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isFinite(v)) throw new BadRequest(`${field} must be a number`);
+  return v;
+}
+
 export function optBool(body: Body, field: string): boolean | undefined {
   const v = body[field];
   if (v === undefined) return undefined;

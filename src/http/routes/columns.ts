@@ -1,8 +1,9 @@
 import { Hono } from "hono";
 import { ColumnRow } from "../../db/rows";
-import { jsonBody, optInt, optString } from "../body";
+import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, roundColumnWidth } from "../../limits";
+import { jsonBody, optBool, optInt, optNumber, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
-import { boardColumns, firstColumnId, isHexColor, newColumnId, paletteColor } from "../helpers";
+import { boardColumns, columnOut, firstColumnId, isHexColor, newColumnId, paletteColor } from "../helpers";
 
 export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db, snapshotBefore } = ctx;
@@ -37,10 +38,35 @@ export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
       ordered.forEach((cid, i) => setPos.run(i, cid, boardId));
     })();
-    const col = db
-      .query("SELECT id, title, position, color FROM columns WHERE board_id = ? AND id = ?")
-      .get(boardId, id) as { id: string; title: string; position: number; color: string };
-    return c.json(col, 201);
+    const col = db.query("SELECT * FROM columns WHERE board_id = ? AND id = ?").get(boardId, id) as ColumnRow;
+    return c.json(columnOut(col), 201);
+  });
+
+  // Several column widths at once: a resize between two columns changes both,
+  // and is one change (one undo, one History entry).
+  app.patch("/api/boards/:id/columns", async (c) => {
+    const boardId = Number(c.req.param("id"));
+    const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
+    if (!board) return c.text("Board not found", 404);
+    const body = await jsonBody(c);
+    const widths = body.widths;
+    if (widths === undefined) return c.text("widths is required", 400);
+    if (widths === null || typeof widths !== "object" || Array.isArray(widths)) {
+      return c.text("widths must be an object of column ids to widths", 400);
+    }
+    const ids = new Set(boardColumns(db, boardId).map((col) => col.id));
+    const entries = Object.entries(widths as Record<string, unknown>);
+    for (const [colId, w] of entries) {
+      if (!ids.has(colId)) return c.text(`Column not found: ${colId}`, 400);
+      if (typeof w !== "number" || !Number.isFinite(w) || w < COLUMN_WIDTH_MIN || w > COLUMN_WIDTH_MAX) {
+        return c.text(`widths.${colId} must be a number between ${COLUMN_WIDTH_MIN} and ${COLUMN_WIDTH_MAX}`, 400);
+      }
+    }
+    db.transaction(() => {
+      const set = db.query("UPDATE columns SET width = ? WHERE board_id = ? AND id = ?");
+      for (const [colId, w] of entries) set.run(roundColumnWidth(w as number), boardId, colId);
+    })();
+    return c.json(boardColumns(db, boardId).map(columnOut));
   });
 
   app.patch("/api/boards/:id/columns/:colId", async (c) => {
@@ -54,6 +80,11 @@ export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     const title = optString(body, "title");
     const position = optInt(body, "position");
     const color = optString(body, "color");
+    const width = optNumber(body, "width");
+    const minified = optBool(body, "minified");
+    if (width !== undefined && (width < COLUMN_WIDTH_MIN || width > COLUMN_WIDTH_MAX)) {
+      return c.text(`width must be between ${COLUMN_WIDTH_MIN} and ${COLUMN_WIDTH_MAX}`, 400);
+    }
     const nextTitle = title !== undefined ? title.trim() : col.title;
     if (!nextTitle) return c.text("Column title is required", 400);
     const nextColor = color?.trim() || col.color;
@@ -65,12 +96,18 @@ export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       if (dup) return c.text("Column already exists", 409);
     }
     db.transaction(() => {
-      db.query("UPDATE columns SET title = ?, color = ? WHERE board_id = ? AND id = ?").run(
+      const nextWidth = width === undefined ? col.width : roundColumnWidth(width);
+      db.query("UPDATE columns SET title = ?, color = ?, width = ? WHERE board_id = ? AND id = ?").run(
         nextTitle,
         nextColor,
+        nextWidth,
         boardId,
         colId,
       );
+      // A view setting, left out of the journal (src/journal.ts).
+      if (minified !== undefined) {
+        db.query("UPDATE columns SET minified = ? WHERE board_id = ? AND id = ?").run(minified ? 1 : 0, boardId, colId);
+      }
       if (position !== undefined) {
         const ordered = boardColumns(db, boardId).map((c) => c.id);
         const from = ordered.indexOf(colId);
@@ -83,10 +120,8 @@ export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
         }
       }
     })();
-    const updated = db
-      .query("SELECT id, title, position, color FROM columns WHERE board_id = ? AND id = ?")
-      .get(boardId, colId) as { id: string; title: string; position: number; color: string };
-    return c.json(updated);
+    const updated = db.query("SELECT * FROM columns WHERE board_id = ? AND id = ?").get(boardId, colId) as ColumnRow;
+    return c.json(columnOut(updated));
   });
 
   app.delete("/api/boards/:id/columns/:colId", (c) => {
@@ -109,8 +144,8 @@ export function columnRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       const setPos = db.query("UPDATE columns SET position = ? WHERE id = ? AND board_id = ?");
       boardColumns(db, boardId).forEach((c, i) => setPos.run(i, c.id, boardId));
       // Archived cards don't block the delete; they now belong to the first
-      // column, which is where a restore puts them.
-      db.query("UPDATE cards SET column_id = ? WHERE board_id = ? AND column_id = ?").run(
+      // column, which is where a restore puts them, following its display.
+      db.query("UPDATE cards SET column_id = ?, display = 'auto' WHERE board_id = ? AND column_id = ?").run(
         firstColumnId(db, boardId),
         boardId,
         colId,

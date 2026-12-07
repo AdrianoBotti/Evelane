@@ -13,17 +13,22 @@ test.describe("keyboard", () => {
     const f = await setup(request, [{ title: "A", column: "todo" }, { title: "B", column: "todo" }]);
     await open(page, f.boardId);
     await page.locator('[data-add="todo"]').focus();
-    await page.keyboard.press("Tab"); // past the column's archive and delete
+    await page.keyboard.press("Tab"); // past the column's minify, archive and delete
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     const a = card(page, "todo", "A");
     await expect(a).toBeFocused();
     await expect(a.locator(".card-archive")).toHaveCSS("opacity", "1");
     await expect(a.locator(".card-delete")).toHaveCSS("opacity", "1");
+    await expect(a.locator(".card-minify")).toHaveCSS("opacity", "1");
     await expect(card(page, "todo", "B").locator(".card-archive")).toHaveCSS("opacity", "0");
     await page.keyboard.press("Tab"); // into the card: its own actions stay shown
+    await expect(a.locator(".card-minify")).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(a.locator(".card-archive")).toBeFocused();
     await expect(a.locator(".card-delete")).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
     await expect(page.locator("#drawer")).toBeVisible();
@@ -168,7 +173,7 @@ test.describe("keyboard", () => {
     await open(page, f.boardId);
     await page.locator('[data-add="todo"]').focus();
     await page.keyboard.press("Tab");
-    const button = await ring(page.locator('[data-col-archive="todo"]'));
+    const button = await ring(page.locator('[data-col-minify="todo"]'));
     expect(button.startsWith("solid")).toBe(true);
     await page.locator('[data-col-delete="todo"]').focus();
     await page.keyboard.press("Tab");

@@ -83,7 +83,7 @@ const EVENT_COLUMNS = [
 // Parents before children: the order rows are put back in.
 const TABLES: TableSpec[] = [
   { name: "boards", columns: ["id", "name", "created_at", "next_card_number"], key: ["id"], context: ["name"], soft: [], keep: ["next_card_number"], loose: false },
-  { name: "columns", columns: ["id", "board_id", "title", "position", "color"], key: ["board_id", "id"], context: ["title"], soft: ["position"], keep: [], loose: false },
+  { name: "columns", columns: ["id", "board_id", "title", "position", "color", "width"], key: ["board_id", "id"], context: ["title"], soft: ["position"], keep: [], loose: false },
   { name: "tags", columns: ["id", "board_id", "name", "color"], key: ["id"], context: ["board_id", "name"], soft: [], keep: [], loose: false },
   {
     name: "cards",
@@ -101,10 +101,19 @@ const TABLES: TableSpec[] = [
 ];
 const SPEC = new Map(TABLES.map((t) => [t.name, t]));
 
-// The columns the triggers record, per table: a test compares them with the
-// schema, so a column added later can't silently escape the journal.
+// View settings the journal leaves out on purpose: minifying a column or a
+// card is how the board looks, not a change of its content, so it stays out of
+// undo and History (and a toggle alone makes no changeset).
+const UNJOURNALED: Record<string, string[]> = { columns: ["minified"], cards: ["display"] };
+
+// The columns the triggers record, per table, and the ones they leave out on
+// purpose: a test compares them with the schema, so a column added later
+// can't silently escape the journal.
 export function journaledColumns(): Record<string, string[]> {
   return Object.fromEntries(TABLES.map((t) => [t.name, [...t.columns]]));
+}
+export function unjournaledColumns(): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(UNJOURNALED).map(([t, cols]) => [t, [...cols]]));
 }
 
 const CHANGESET_COLUMNS =
@@ -560,6 +569,10 @@ function summarize(db: Database, changes: Change[]): string {
     if (diff(ch, "title")) return `Renamed column "${ch.before!.title}" to "${ch.after!.title}"`;
     if (diff(ch, "color")) return `Changed the color of column "${ch.after!.title}"`;
   }
+  const resized = updated(columns).filter((ch) => diff(ch, "width"));
+  if (resized.length === 1) return `Resized column "${resized[0].after!.title}"`;
+  if (resized.length === 2) return `Resized columns "${resized[0].after!.title}" and "${resized[1].after!.title}"`;
+  if (resized.length > 2) return `Resized ${resized.length} columns`;
 
   const events = of("card_events");
   const split = added(events).find((ch) => ch.after!.kind === "split");
