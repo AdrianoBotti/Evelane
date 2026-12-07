@@ -15,6 +15,9 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     headless: true,
     viewport: { width: 1600, height: 900 },
+    // A failing test keeps its trace (network, console, DOM) in test-results/;
+    // CI uploads it (see .github/workflows/ci.yml).
+    trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],
   webServer: {
