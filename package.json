@@ -11,7 +11,7 @@
     "bundle": "bun run build:client && bun build --compile src/main.ts --define EVELANE_COMPILED=true --outfile evelane",
     "bundle:win": "bun run build:client && bun build --compile src/main.ts --target=bun-windows-x64 --define EVELANE_COMPILED=true --windows-hide-console --outfile evelane.exe",
     "test": "bun test",
-    "check": "tsc --noEmit && bun test",
+    "check": "bun run build:client && tsc --noEmit && bun test",
     "install-skill": "bun scripts/install-agent-assets.ts",
     "server": "bash scripts/server.sh",
     "install-agent-assets": "bun scripts/install-agent-assets.ts",

@@ -5,7 +5,7 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 ## Commands
 
 - `bun run dev` — build the client and run the server with hot reload (http://localhost:4747)
-- `bun run check` — typecheck and tests; must pass before reporting work as done
+- `bun run check` — build the client (which generates `src/assets.ts`), typecheck and tests; must pass before reporting work as done
 - `bun test` — server/API tests only
 - `bun run e2e` — Playwright UI suite (`tests/e2e/*.e2e.ts`, headless Chromium); starts its own server on port 4848 with an in-memory database, never the real one. First time on a machine: `bunx playwright install chromium`
 - `bun run screenshots` — capture every screen and state of the UI at HD, 2K and phone size for design review (`tests/screenshots/`, same throwaway server as e2e, port 4849). Output in `screenshots/<set>/<size>-<theme>/` (gitignored) with a `manifest.json` describing each shot; `SHOTS_SET` names the set (default `current`)
