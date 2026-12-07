@@ -68,7 +68,11 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 ### Map
 
-- `src/server.ts` — opening the database (`createDb`), seed data, all HTTP routes (`createApp`). About 1,900 lines (~33k tokens): never read it whole; search it (grep for the route or function) and read only the lines you need
+- `src/server.ts` — only re-exports the entry points (`createApp`, `createDb`, `seed`, `createLogger`, header names); the code is in the modules below
+- `src/http/app.ts` — `createApp`: the middleware (request log, guard, stats, on-behalf check, change feed, journal/write queue) and the registration of the route modules; `context.ts` (`Ctx`, options, `AppEnv`) is what the modules share
+- `src/http/routes/` — the routes, one module per group: `boards`, `columns`, `cards` (search, create, patch, split, delete), `archive` (bulk), `tags`, `events` (card log), `history` (changesets, undo/redo), `snapshots`, `system` (version, info, settings), `feed` (`/api/changes`); find a route with `grep -rn '"/api/...' src/http/routes`
+- `src/http/stats.ts` (request stats: recording, routes, pruning), `actor.ts` (headers, who is acting), `helpers.ts` (shared queries), `snapshot-service.ts` (taking, backing up and hourly snapshots)
+- `src/db/` — `schema.ts`, `migrations.ts`, `create.ts` (`createDb`), `seed.ts`, `rows.ts` (row types), `queries.ts`, `restore-board.ts` (per-board restore); `src/log.ts` — the file logger
 - `src/db/schema.ts` — the schema as migration 1 creates it; `src/db/migrations.ts` — numbered migrations on `PRAGMA user_version`, refusing a database from a newer Evelane
 - `src/server.test.ts` — API tests, including migrations and the skill drift test
 - `src/main.test.ts` — the server process: `--version`, snapshots at start, refusing a newer database, graceful stop
@@ -87,7 +91,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/settings.ts` — app-wide settings saved in the database (the person's name, the backup folder), set from the UI's Settings in the sidebar
 - `src/filter.ts` — card search filter expressions (`tag:`, `column:`, `created_by:`…)
 - `src/journal.ts` — the change journal behind undo, redo and History's Revert: TEMP triggers record each write request's row changes as a changeset; reverting refuses when a changed field was changed again since
-- `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/server.ts`
+- `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/db/restore-board.ts`
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them

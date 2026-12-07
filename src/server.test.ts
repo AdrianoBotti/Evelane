@@ -908,7 +908,10 @@ describe("reorder", () => {
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     const backlog = data.cards.filter((x) => x.column_id === "backlog");
     expect(backlog.map((x) => x.title)).toEqual(["B", "C", "A"]);
-    expect(backlog.map((x) => x.position)).toEqual([0, 1, 2]);
+    // Positions are an order, not indexes: strictly increasing.
+    const positions = backlog.map((x) => x.position);
+    expect([...positions].sort((x, y) => x - y)).toEqual(positions);
+    expect(new Set(positions).size).toBe(3);
   });
 
   test("moves a card to the top of a column", async () => {
@@ -3942,4 +3945,143 @@ describe("request bodies", () => {
     expect((await req(app, "PATCH", `/api/cards/${card.id}`, { notes: 42 })).status).toBe(400);
     expect((await (await req(app, "GET", `/api/cards/${card.id}`)).json()).notes).toBe("");
   });
+});
+
+// ---------- Journal format and card positions ----------
+
+describe("journal records only what changed", () => {
+  const WEB = { "Content-Type": "application/json", "X-Evelane-Client": "web" };
+  const web = (app: Fresh["app"], method: string, path: string, body?: unknown) =>
+    app.request(path, { method, headers: WEB, body: body === undefined ? undefined : JSON.stringify(body) });
+  const csOf = (r: Response) => Number(r.headers.get("X-Evelane-Changeset"));
+  const rows = (db: Database, cs: number, tbl: string) =>
+    (db.query("SELECT before, after FROM changes WHERE changeset_id = ? AND tbl = ?").all(cs, tbl) as {
+      before: string | null;
+      after: string | null;
+    }[]).map((r) => ({ before: r.before && JSON.parse(r.before), after: r.after && JSON.parse(r.after) }));
+  const board = async (app: Fresh["app"], id: number) =>
+    (await (await req(app, "GET", `/api/boards/${id}`)).json()) as BoardData;
+
+  test("an update stores its key, a little context and the columns it changed", async () => {
+    const { db, app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "Fix login", notes: "x".repeat(5000) });
+    const r = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "Fix sign-in" });
+    const [row] = rows(db, csOf(r), "cards");
+    expect(Object.keys(row.before).filter((k) => k !== "updated_at").sort()).toEqual(["board_id", "column_id", "id", "number", "title"]);
+    expect(row.before.title).toBe("Fix login");
+    expect(row.after.title).toBe("Fix sign-in");
+    expect(JSON.stringify(row)).not.toContain("xxxx");
+  });
+
+  test("a move rewrites only the moved card, however long the column", async () => {
+    const { db, app } = fresh();
+    const b = await createBoard(app);
+    const ids: number[] = [];
+    for (let i = 0; i < 30; i++) ids.push((await createCard(app, b.id, { title: `Card ${i}` })).id);
+    const r = await web(app, "PATCH", `/api/cards/${ids[29]}`, { position: 0 });
+    expect(rows(db, csOf(r), "cards")).toHaveLength(1);
+    const titles = (await board(app, b.id)).cards.map((x) => x.title);
+    expect(titles[0]).toBe("Card 29");
+    expect(titles.slice(1)).toEqual(ids.slice(0, 29).map((_, i) => `Card ${i}`));
+  });
+
+  test("moving to another column leaves the cards of both columns alone", async () => {
+    const { db, app } = fresh();
+    const b = await createBoard(app);
+    const a = await createCard(app, b.id, { title: "A" });
+    for (const t of ["B", "C"]) await createCard(app, b.id, { title: t });
+    const d = await createCard(app, b.id, { title: "D", column_id: "done" });
+    const r = await web(app, "PATCH", `/api/cards/${a.id}`, { column_id: "done", position: 0 });
+    expect(rows(db, csOf(r), "cards")).toHaveLength(1);
+    const data = await board(app, b.id);
+    expect(data.cards.filter((x) => x.column_id === "done").map((x) => x.title)).toEqual(["A", "D"]);
+    expect(data.cards.filter((x) => x.column_id === "backlog").map((x) => x.title)).toEqual(["B", "C"]);
+    expect(d.id).toBeGreaterThan(0);
+  });
+
+  test("the order holds when the gap between neighbours runs out", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const first = await createCard(app, b.id, { title: "first" });
+    await createCard(app, b.id, { title: "last" });
+    const expected = ["first", "last"];
+    // Each card goes right after "first": the gap halves until it is renumbered.
+    for (let i = 0; i < 70; i++) {
+      const c = await createCard(app, b.id, { title: `n${i}`, column_id: "todo" });
+      expect((await req(app, "PATCH", `/api/cards/${c.id}`, { column_id: "backlog", position: 1 })).status).toBe(200);
+      expected.splice(1, 0, `n${i}`);
+    }
+    const backlog = (await board(app, b.id)).cards.filter((x) => x.column_id === "backlog");
+    expect(backlog.map((x) => x.title)).toEqual(expected);
+    expect(new Set(backlog.map((x) => x.position)).size).toBe(backlog.length);
+    expect(first.id).toBeGreaterThan(0);
+  });
+
+  test("History's Revert of an older move still works after later moves rewrite the neighbours", async () => {
+    // Positions are soft columns: later moves of the neighbours don't make
+    // Revert refuse; only a change to the card's own column or title does.
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const made: Card[] = [];
+    for (const t of ["A", "B", "C", "D"]) made.push(await createCard(app, b.id, { title: t }));
+    const [A, B, , D] = made;
+    const first = await web(app, "PATCH", `/api/cards/${A.id}`, { position: 2 });
+    await web(app, "PATCH", `/api/cards/${D.id}`, { position: 0 });
+    await web(app, "PATCH", `/api/cards/${B.id}`, { position: 3 });
+    const rev = await web(app, "POST", `/api/changesets/${csOf(first)}/revert`);
+    expect(rev.status).toBe(200);
+    // A goes back to the top, where the move found it; the later moves stay.
+    expect((await board(app, b.id)).cards.map((x) => x.title)).toEqual(["A", "D", "C", "B"]);
+  });
+
+  test("a change recorded in the old format (whole rows) still reverts, and still detects conflicts", async () => {
+    const { db, app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "Old title", notes: "keep me" });
+    const r = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "New title" });
+    const cs = csOf(r);
+    // Rewrite the change as the previous format stored it: every column, before and after.
+    const cols = "id, board_id, number, column_id, position, title, notes, archived_at, created_at, updated_at";
+    const full = db
+      .query(`SELECT json_object(${cols.split(", ").map((k) => `'${k}', ${k}`).join(", ")}) AS j FROM cards WHERE id = ?`)
+      .get(c.id) as { j: string };
+    const after = JSON.parse(full.j);
+    const before = { ...after, title: "Old title" };
+    db.query("UPDATE changes SET before = ?, after = ? WHERE changeset_id = ? AND tbl = 'cards'").run(
+      JSON.stringify(before),
+      JSON.stringify(after),
+      cs,
+    );
+    const rev = await web(app, "POST", `/api/changesets/${cs}/revert`);
+    expect(rev.status).toBe(200);
+    const now = await card(app, c.id);
+    expect([now.title, now.notes]).toEqual(["Old title", "keep me"]);
+
+    // A second one, edited again since: refused.
+    const r2 = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "Second" });
+    const cs2 = csOf(r2);
+    db.query("UPDATE changes SET before = ?, after = ? WHERE changeset_id = ? AND tbl = 'cards'").run(
+      JSON.stringify({ ...after, title: "Old title" }),
+      JSON.stringify({ ...after, title: "Second" }),
+      cs2,
+    );
+    await web(app, "PATCH", `/api/cards/${c.id}`, { title: "Third" });
+    expect((await web(app, "POST", `/api/changesets/${cs2}/revert`)).status).toBe(409);
+  });
+
+  test("two updates in one changeset merge into one change", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const c = await createCard(app, b.id, { title: "T", notes: "n" });
+    // One request that renames, then edits notes, then moves: a single revert undoes all.
+    const r = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "T2", notes: "n2", column_id: "done" });
+    expect((await web(app, "POST", `/api/changesets/${csOf(r)}/revert`)).status).toBe(200);
+    const now = await card(app, c.id);
+    expect([now.title, now.notes, now.column_id]).toEqual(["T", "n", "backlog"]);
+  });
+
+  async function card(app: Fresh["app"], id: number) {
+    return (await (await req(app, "GET", `/api/cards/${id}`)).json()) as Card;
+  }
 });

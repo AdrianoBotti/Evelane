@@ -47,6 +47,10 @@ interface TableSpec {
   name: string;
   columns: string[];
   key: string[];
+  // Columns an update records besides the ones it changed, so a change can be
+  // put in words (card number, title, column) without the row's other, maybe
+  // large, columns. Inserts and deletes record every column.
+  context: string[];
   // Columns that other changes rewrite as a side effect (positions renumbered,
   // updated_at): a difference there is no conflict, and a revert puts them
   // back only if they are unchanged since.
@@ -78,21 +82,22 @@ const EVENT_COLUMNS = [
 
 // Parents before children: the order rows are put back in.
 const TABLES: TableSpec[] = [
-  { name: "boards", columns: ["id", "name", "created_at", "next_card_number"], key: ["id"], soft: [], keep: ["next_card_number"], loose: false },
-  { name: "columns", columns: ["id", "board_id", "title", "position", "color"], key: ["board_id", "id"], soft: ["position"], keep: [], loose: false },
-  { name: "tags", columns: ["id", "board_id", "name", "color"], key: ["id"], soft: [], keep: [], loose: false },
+  { name: "boards", columns: ["id", "name", "created_at", "next_card_number"], key: ["id"], context: ["name"], soft: [], keep: ["next_card_number"], loose: false },
+  { name: "columns", columns: ["id", "board_id", "title", "position", "color"], key: ["board_id", "id"], context: ["title"], soft: ["position"], keep: [], loose: false },
+  { name: "tags", columns: ["id", "board_id", "name", "color"], key: ["id"], context: ["board_id", "name"], soft: [], keep: [], loose: false },
   {
     name: "cards",
     columns: ["id", "board_id", "number", "column_id", "position", "title", "notes", "archived_at", "created_at", "updated_at"],
     key: ["id"],
+    context: ["board_id", "number", "column_id", "title"],
     soft: ["position", "updated_at"],
     keep: [],
     loose: false,
   },
-  { name: "card_tags", columns: ["card_id", "tag_id"], key: ["card_id", "tag_id"], soft: [], keep: [], loose: false },
-  { name: "board_filters", columns: ["board_id", "tag_id", "mode"], key: ["board_id", "tag_id"], soft: [], keep: [], loose: true },
-  { name: "board_creator_filter", columns: ["board_id", "created_by"], key: ["board_id"], soft: [], keep: [], loose: true },
-  { name: "card_events", columns: EVENT_COLUMNS, key: ["id"], soft: [], keep: [], loose: false },
+  { name: "card_tags", columns: ["card_id", "tag_id"], key: ["card_id", "tag_id"], context: [], soft: [], keep: [], loose: false },
+  { name: "board_filters", columns: ["board_id", "tag_id", "mode"], key: ["board_id", "tag_id"], context: ["mode"], soft: [], keep: [], loose: true },
+  { name: "board_creator_filter", columns: ["board_id", "created_by"], key: ["board_id"], context: [], soft: [], keep: [], loose: true },
+  { name: "card_events", columns: EVENT_COLUMNS, key: ["id"], context: ["card_id", "kind"], soft: [], keep: [], loose: false },
 ];
 const SPEC = new Map(TABLES.map((t) => [t.name, t]));
 
@@ -112,6 +117,16 @@ export function installJournalTriggers(db: Database) {
   db.exec("CREATE TEMP TABLE IF NOT EXISTS journal_ctx (changeset_id INTEGER NOT NULL)");
   for (const t of TABLES) {
     const obj = (p: string) => `json_object(${t.columns.map((c) => `'${c}', ${p}.${c}`).join(", ")})`;
+    // An update records its key, its context and the columns it changed.
+    const always = new Set([...t.key, ...t.context]);
+    const part = (p: string) =>
+      `(SELECT json_group_object(k, v) FROM (${t.columns
+        .map((c) =>
+          always.has(c)
+            ? `SELECT '${c}' AS k, ${p}.${c} AS v`
+            : `SELECT '${c}', ${p}.${c} WHERE OLD.${c} IS NOT NEW.${c}`,
+        )
+        .join(" UNION ALL ")}))`;
     const key = (p: string) => `json_array(${t.key.map((c) => `${p}.${c}`).join(", ")})`;
     const open = "EXISTS (SELECT 1 FROM journal_ctx)";
     const record = (keyOf: string, before: string, after: string) =>
@@ -122,7 +137,7 @@ export function installJournalTriggers(db: Database) {
       CREATE TEMP TRIGGER IF NOT EXISTS journal_${t.name}_insert AFTER INSERT ON ${t.name} WHEN ${open}
       BEGIN ${record(key("NEW"), "NULL", obj("NEW"))} END;
       CREATE TEMP TRIGGER IF NOT EXISTS journal_${t.name}_update AFTER UPDATE ON ${t.name} WHEN ${open} AND (${changed})
-      BEGIN ${record(key("OLD"), obj("OLD"), obj("NEW"))} END;
+      BEGIN ${record(key("OLD"), part("OLD"), part("NEW"))} END;
       CREATE TEMP TRIGGER IF NOT EXISTS journal_${t.name}_delete AFTER DELETE ON ${t.name} WHEN ${open}
       BEGIN ${record(key("OLD"), obj("OLD"), "NULL")} END;
     `);
@@ -363,10 +378,18 @@ function collapse(db: Database, changesetId: number): Change[] {
   const byRow = new Map<string, Change>();
   for (const r of raw) {
     const id = `${r.tbl} ${r.row_key}`;
+    const before = r.before === null ? null : (JSON.parse(r.before) as Row);
     const after = r.after === null ? null : (JSON.parse(r.after) as Row);
     const seen = byRow.get(id);
-    if (seen) seen.after = after;
-    else byRow.set(id, { tbl: r.tbl, key: r.row_key, before: r.before === null ? null : (JSON.parse(r.before) as Row), after });
+    if (!seen) {
+      byRow.set(id, { tbl: r.tbl, key: r.row_key, before, after });
+      continue;
+    }
+    // An update records only the columns it changed (changesets from before
+    // that recorded all of them): the row's state before is the earliest
+    // value recorded of each column, after is the latest.
+    if (before && seen.before) seen.before = { ...before, ...seen.before };
+    seen.after = after && seen.after ? { ...seen.after, ...after } : after;
   }
   return [...byRow.values()].filter((ch) => {
     if (ch.before === null || ch.after === null) return ch.before !== ch.after;
@@ -431,8 +454,8 @@ function renumber(db: Database, changes: Change[]) {
   for (const c of columns) {
     const [boardId, columnId] = JSON.parse(c) as [number, string];
     const ids = db
-      .query("SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND archived_at IS NULL ORDER BY position, id")
-      .all(boardId, columnId) as { id: number }[];
+      .query("SELECT id, position FROM cards WHERE board_id = ? AND column_id = ? AND archived_at IS NULL ORDER BY position, id")
+      .all(boardId, columnId) as { id: number; position: number }[];
     ids.forEach((r, i) => setCard.run(i, r.id, i));
   }
   const setColumn = db.query("UPDATE columns SET position = ? WHERE board_id = ? AND id = ? AND position IS NOT ?");
