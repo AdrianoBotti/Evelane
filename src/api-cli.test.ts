@@ -118,7 +118,7 @@ describe("evelane api", () => {
     const dir = mkdtempSync(join(tmpdir(), "evelane-api-"));
     const port = 5400 + Math.floor(Math.random() * 400);
     const server = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
-      env: { ...process.env, EVELANE_DATA_DIR: dir, PORT: String(port), EVELANE_NO_OPEN: "1", EVELANE_BACKUP_DIR: "" },
+      env: { ...process.env, EVELANE_DATA_DIR: dir, PORT: String(port), EVELANE_NO_OPEN: "1" },
       stdout: "ignore",
       stderr: "ignore",
     });

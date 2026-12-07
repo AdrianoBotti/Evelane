@@ -35,18 +35,41 @@ interface CardEvent {
   card_id: number;
   kind: string;
   text: string;
-  author: "You" | "Agent";
-  on_behalf_of: "You" | null; // an agent acting on the user's instruction
+  // Who: a person (the web UI) or an agent, by name; null for an agent that
+  // didn't name itself. on_behalf_of names the person an agent acted for.
+  author_kind: ActorKind;
+  author: string | null;
+  session: string | null;
+  on_behalf_of: string | null;
   created_at: string;
   edited_at: string | null;
-  edited_by: "You" | "Agent" | null; // null for edits made before it was recorded
-  edited_on_behalf_of: "You" | null;
+  edited_by_kind: ActorKind | null; // null for edits made before it was recorded
+  edited_by: string | null;
+  edited_session: string | null;
+  edited_on_behalf_of: string | null;
+}
+type ActorKind = "human" | "agent";
+
+// "[Agent] claude-code/opus, for Ada" when an agent acted on the person's instruction.
+// As HTML: an agent's name follows an "Agent" badge, so an agent can't pass for
+// the person by taking their name; the badge is text, so it is read out too.
+function actorHtml(kind: ActorKind, name: string | null, onBehalfOf: string | null): string {
+  const who =
+    kind === "agent" ? `<span class="actor-kind">Agent</span>${name ? ` ${esc(name)}` : ""}` : esc(name ?? "You");
+  return onBehalfOf ? `${who}, for ${esc(onBehalfOf)}` : who;
 }
 
-// "Agent, for You" when an agent acted on the user's instruction.
-function actorLabel(author: string, onBehalfOf: string | null): string {
-  return onBehalfOf ? `${author}, for ${onBehalfOf}` : author;
+// The agent's session, as a tooltip on its name.
+function sessionTitle(session: string | null): string {
+  return session ? ` title="Session ${esc(session)}"` : "";
 }
+
+// App-wide settings (GET /api/settings), read at start.
+interface Settings {
+  person_name: string;
+  backup_dir: string | null; // where each day's latest snapshot is also copied
+}
+let settings: Settings | null = null;
 // A copy of the whole database (see src/snapshots.ts).
 interface Snapshot {
   id: string;
@@ -66,8 +89,10 @@ interface SnapshotAttempt {
 interface Changeset {
   id: number;
   at: string;
-  author: "You" | "Agent";
-  on_behalf_of: "You" | null;
+  author_kind: ActorKind;
+  author: string | null;
+  session: string | null;
+  on_behalf_of: string | null;
   kind: "change" | "undo" | "redo";
   summary: string;
   reverts: number | null;
@@ -78,7 +103,7 @@ interface BoardData {
   columns: Column[];
   cards: Card[];
   tags: Tag[];
-  filters: { with: number[]; without: number[] };
+  filters: { with: number[]; without: number[]; created_by: string | null };
   archived_count: number;
 }
 
@@ -87,6 +112,17 @@ let boards: Board[] = [];
 let current: BoardData | null = null;
 const filterWith = new Set<number>();
 const filterWithout = new Set<number>();
+// Who created the cards to show (a card search created_by value), saved with
+// the tag filter, and the cards it matches, read with the board.
+let filterCreatedBy: string | null = null;
+let creatorIds: Set<number> | null = null;
+const CREATED_BY_OPTIONS: [string, string][] = [
+  ["", "Anyone"],
+  ["human", "A person"],
+  ["agent", "An agent"],
+  ["agent-own", "An agent, on its own"],
+  ["agent-for", "An agent, for a person"],
+];
 // The search box: narrows the cards (board and archive) and the tag chips.
 // A view setting kept in the page only, cleared when another board opens.
 let search = "";
@@ -142,7 +178,8 @@ let splitCard: Card | null = null;
 let dialogResolve: ((v: boolean) => void) | null = null;
 let dialogReturnFocus: HTMLElement | null = null;
 
-// Every request says it comes from the web UI, so the card log credits "You".
+// Every request says it comes from the web UI, so the card log credits the
+// person (the person_name setting).
 function send(url: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("X-Evelane-Client", "web");
@@ -342,6 +379,7 @@ function renderBoard() {
   const visible = cards.filter((c) => {
     if (filterWith.size > 0 && !c.tag_ids.some((t) => filterWith.has(t))) return false;
     for (const t of filterWithout) if (c.tag_ids.includes(t)) return false;
+    if (creatorIds && !creatorIds.has(c.id)) return false;
     return matchesSearch(c, terms);
   });
   // A tag being filtered on stays visible even when the search or the
@@ -356,15 +394,14 @@ function renderBoard() {
   // and the focus on a tag's or a column's control.
   const scrollLeft = main.querySelector(".columns")?.scrollLeft ?? 0;
   const refocus = focusedBoardControl();
-  const filtering = filterWith.size > 0 || filterWithout.size > 0 || terms.length > 0;
-  const strip =
-    shownTags.length > 0 || filtering
-      ? `<div class="tag-strip">
+  const filtering = filterWith.size > 0 || filterWithout.size > 0 || filterCreatedBy !== null || terms.length > 0;
+  // Always shown: "Created by" filters every board, tags or not.
+  const strip = `<div class="tag-strip">
       <span class="tag-strip-label">Filter</span>
       ${shownTags.map(tagChip).join("")}
+      ${createdBySelect()}
       ${filtering ? `<button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>` : ""}
-    </div>`
-      : "";
+    </div>`;
   main.innerHTML = `
     ${strip}
     <div class="columns">
@@ -388,6 +425,12 @@ function renderBoard() {
       openPopover({ kind: "tag", id });
     });
   }
+
+  main.querySelector<HTMLSelectElement>("[data-created-by]")?.addEventListener("change", (e) => {
+    filterCreatedBy = (e.target as HTMLSelectElement).value || null;
+    saveFilters();
+    if (current) void loadBoard(current.board.id); // reads the matching cards
+  });
 
   const resetBtn = document.querySelector<HTMLButtonElement>("[data-filter-reset]");
   resetBtn?.addEventListener("click", () => {
@@ -494,6 +537,7 @@ function focusedBoardControl(): string | null {
   for (const attr of [
     "data-card", "data-archive", "data-delete", "data-archived-card", "data-restore", "data-sort",
     "data-tag-edit", "data-col-color", "data-col-title", "data-col-archive", "data-col-delete", "data-add", "data-add-column",
+    "data-created-by",
   ]) {
     const v = el.getAttribute(attr);
     if (v !== null) return `[${attr}="${CSS.escape(v)}"]`;
@@ -505,6 +549,22 @@ function focusedBoardControl(): string | null {
 function resetFilters() {
   filterWith.clear();
   filterWithout.clear();
+  filterCreatedBy = null;
+  creatorIds = null;
+}
+
+// "Created by" in the filter bar. A value set over the API that the list
+// doesn't have (a named agent or person) is shown as it is.
+function createdBySelect(): string {
+  const options = [...CREATED_BY_OPTIONS];
+  if (filterCreatedBy && !options.some(([v]) => v === filterCreatedBy)) options.push([filterCreatedBy, filterCreatedBy]);
+  const selected = filterCreatedBy ?? "";
+  return `<label class="creator-filter${filterCreatedBy ? " active" : ""}">
+      <span>Created by</span>
+      <select data-created-by="">${options
+        .map(([v, label]) => `<option value="${esc(v)}"${v === selected ? " selected" : ""}>${esc(label)}</option>`)
+        .join("")}</select>
+    </label>`;
 }
 
 // Every term must match: the card's title, notes or tag names (case ignored),
@@ -549,7 +609,7 @@ let filterSave: Promise<unknown> = Promise.resolve();
 function saveFilters() {
   if (!current) return;
   const boardId = current.board.id;
-  const body = JSON.stringify({ with: [...filterWith], without: [...filterWithout] });
+  const body = JSON.stringify({ with: [...filterWith], without: [...filterWithout], created_by: filterCreatedBy });
   filterSave = filterSave
     .then(() =>
       api(`/api/boards/${boardId}/filters`, {
@@ -563,10 +623,12 @@ function saveFilters() {
     });
 }
 
-function applyFilters(board: BoardData) {
+function applyFilters(board: BoardData, createdIds: number[] | null) {
   resetFilters();
   for (const id of board.filters.with) filterWith.add(id);
   for (const id of board.filters.without) filterWithout.add(id);
+  filterCreatedBy = board.filters.created_by;
+  creatorIds = createdIds && new Set(createdIds);
 }
 
 function tagChip(tag: Tag): string {
@@ -811,7 +873,7 @@ function renderHistory() {
       return `
     <tr class="history-row">
       <td class="col-when"><time datetime="${esc(cs.at)}">${esc(formatTime(cs.at))}</time></td>
-      <td class="col-who">${esc(actorLabel(cs.author, cs.on_behalf_of))}</td>
+      <td class="col-who"${sessionTitle(cs.session)}>${actorHtml(cs.author_kind, cs.author, cs.on_behalf_of)}</td>
       <td class="col-what">${esc(cs.summary)}</td>
       <td class="col-actions">${action}</td>
     </tr>`;
@@ -863,9 +925,11 @@ function renderHistory() {
       }
       ${
         serverInfo?.data_dir
-          ? `<p class="history-hint data-dir">Data folder: <span class="path">${esc(serverInfo.data_dir)}</span>${
-              serverInfo.backup_dir ? `. Daily copies in <span class="path">${esc(serverInfo.backup_dir)}</span>` : ""
-            }</p>`
+          ? `<p class="history-hint data-dir">Data folder: <span class="path">${esc(serverInfo.data_dir)}</span>. ${
+              serverInfo.backup_dir
+                ? `Daily copies in <span class="path">${esc(serverInfo.backup_dir)}</span>`
+                : "No daily copies to another folder: set a backup folder in Settings, at the bottom of the sidebar"
+            }.</p>`
           : ""
       }
       ${serverInfo ? `<p class="history-hint app-version">Evelane ${esc(serverInfo.version)}</p>` : ""}
@@ -1181,6 +1245,10 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   // write) and never cancels them.
   const seq = opts.ifChanged ? loadSeq : ++loadSeq;
   const data = await api<BoardData>(`/api/boards/${id}`);
+  const createdBy = data.filters.created_by;
+  const createdIds = createdBy
+    ? (await api<{ id: number }[]>(`/api/boards/${id}/cards?created_by=${encodeURIComponent(createdBy)}`)).map((c) => c.id)
+    : null;
   const archived = view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
   const listed =
     view === "history"
@@ -1200,7 +1268,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
       ? (await api<{ changesets: Changeset[] }>(`/api/boards/${id}/changesets?limit=${MAX_CHANGESETS_PER_BOARD}`)).changesets
       : [];
   if (seq !== loadSeq) return false;
-  const snapshot = JSON.stringify([view, data, archived, history, failure, changes]);
+  const snapshot = JSON.stringify([view, data, createdIds, archived, history, failure, changes]);
   if (opts.ifChanged) {
     // A refresh for a change made elsewhere: skip it if this board didn't change,
     // and wait if the user started dragging or renaming in the meantime.
@@ -1216,7 +1284,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   snapshotFailure = failure;
   changesets = changes;
   current = data;
-  applyFilters(data);
+  applyFilters(data, createdIds);
   setPref(PREF_BOARD, String(id));
   syncDrawer();
   renderSidebar();
@@ -1709,7 +1777,12 @@ async function deleteTag(id: number) {
 // press outside or Escape closes it, and the board stays as it is.
 
 // "move" is the drawer's column picker: id is the open card's id, 0 for a new card.
-type PopoverTarget = { kind: "tag"; id: number } | { kind: "column"; id: string } | { kind: "move"; id: number };
+// "settings" is the app's settings, from the sidebar (id is always 0).
+type PopoverTarget =
+  | { kind: "tag"; id: number }
+  | { kind: "column"; id: string }
+  | { kind: "move"; id: number }
+  | { kind: "settings"; id: 0 };
 let popover: PopoverTarget | null = null;
 // Saves the tag name typed in the popover, if it changed; set while it is open.
 let popoverCommit: (() => void) | null = null;
@@ -1724,6 +1797,7 @@ function samePopover(a: PopoverTarget | null, b: PopoverTarget): boolean {
 
 function popoverAnchor(t: PopoverTarget): HTMLElement | null {
   if (t.kind === "move") return drawer && (drawer.cardId ?? 0) === t.id ? $("#drawer-column") : null;
+  if (t.kind === "settings") return $("#settings-toggle");
   const sel = t.kind === "tag" ? `[data-tag-edit="${t.id}"]` : `[data-col-color="${CSS.escape(t.id)}"]`;
   return document.querySelector<HTMLElement>(sel);
 }
@@ -1800,6 +1874,10 @@ function popoverButton(label: string, onClick: () => void, cls = ""): HTMLButton
 // column is gone. A tag name being typed survives the rebuild.
 function renderPopover(): boolean {
   const t = popover;
+  if (t?.kind === "settings") {
+    renderSettingsPopover($("#popover"));
+    return true;
+  }
   if (!t || !current) return false;
   const el = $("#popover");
   const oldInput = el.querySelector<HTMLInputElement>(".popover-name");
@@ -1889,6 +1967,104 @@ function renderPopover(): boolean {
     (same && !same.disabled ? same : fallback ?? el).focus();
   }
   return true;
+}
+
+// The app's settings, saved as they are entered: Enter or leaving a field
+// saves it, Escape drops what was typed. A refused value stays in its field
+// with the server's reason under it.
+let settingsError: string | null = null;
+// Set after a save: the next render shows the saved values, not what was typed.
+let settingsSaved = false;
+
+function renderSettingsPopover(el: HTMLElement) {
+  const drafts = new Map<string, string>();
+  if (!settingsSaved) {
+    for (const input of el.querySelectorAll<HTMLInputElement>(".settings input")) drafts.set(input.id, input.value);
+  }
+  settingsSaved = false;
+  const focusedId = (document.activeElement as HTMLElement | null)?.closest("#popover") ? document.activeElement!.id : "";
+  el.innerHTML = "";
+  el.setAttribute("aria-label", "Settings");
+  const box = document.createElement("div");
+  box.className = "settings";
+  box.innerHTML = `
+    <h3 class="settings-title">Settings</h3>
+    <label class="settings-field">
+      <span class="section-label">Your name</span>
+      <input id="settings-name" class="popover-name" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="settings-name-hint" />
+    </label>
+    <p id="settings-name-hint" class="hint">How the log and History name you, and the person agents act for. Earlier entries keep the name they had.</p>
+    <label class="settings-field">
+      <span class="section-label">Backup folder</span>
+      <input id="settings-backup" class="popover-name" placeholder="None" autocomplete="off" spellcheck="false" aria-describedby="settings-backup-hint settings-error" />
+    </label>
+    <p id="settings-backup-hint" class="hint">Another disk, a NAS or a synced folder, as a full path: it gets a copy of the latest snapshot of each day, kept for 30 days. Empty for none.</p>
+    <p id="settings-error" class="settings-error" role="alert">${settingsError ? esc(settingsError) : ""}</p>`;
+  el.appendChild(box);
+  const name = box.querySelector<HTMLInputElement>("#settings-name")!;
+  const folder = box.querySelector<HTMLInputElement>("#settings-backup")!;
+  name.value = drafts.get(name.id) ?? settings?.person_name ?? "";
+  folder.value = drafts.get(folder.id) ?? settings?.backup_dir ?? "";
+  let saving = false;
+  const commit = () => {
+    if (saving || !settings) return;
+    const changes: Partial<Settings> = {};
+    const typedName = name.value.trim();
+    if (typedName && typedName !== settings.person_name) changes.person_name = typedName;
+    const typedFolder = folder.value.trim() || null;
+    if (typedFolder !== settings.backup_dir) changes.backup_dir = typedFolder;
+    if (Object.keys(changes).length === 0) return;
+    saving = true;
+    void saveSettings(changes).finally(() => (saving = false));
+  };
+  popoverCommit = commit;
+  for (const input of [name, folder]) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.stopPropagation();
+        settingsError = null;
+        closePopover({ focusAnchor: true, cancel: true });
+      }
+    });
+  }
+  if (focusedId) box.querySelector<HTMLElement>(`#${CSS.escape(focusedId)}`)?.focus();
+}
+
+async function loadSettings() {
+  settings = await api<Settings>("/api/settings");
+}
+
+async function saveSettings(changes: Partial<Settings>) {
+  try {
+    settings = await api<Settings>("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes),
+    });
+  } catch (e) {
+    if (!(e instanceof ServerError)) throw e;
+    settingsError = e.message;
+    if (popover?.kind === "settings") renderPopover();
+    else showToast(e.message);
+    return;
+  }
+  settingsError = null;
+  if (serverInfo) serverInfo.backup_dir = settings.backup_dir;
+  if (popover?.kind === "settings") {
+    settingsSaved = true;
+    renderPopover();
+  }
+  if (view === "history" && current) renderHistory();
+  showToast(
+    "backup_dir" in changes
+      ? settings.backup_dir
+        ? "Backup folder set: the latest snapshot was copied there"
+        : "Backup folder turned off"
+      : "Settings saved",
+  );
 }
 
 // The drawer's column picker: pick a column to move the card there (to its
@@ -2361,13 +2537,13 @@ function renderLog() {
     item.dataset.kind = ev.kind;
     item.innerHTML = `
       <div class="log-meta">
-        <span class="log-author">${esc(actorLabel(ev.author, ev.on_behalf_of))}</span>
+        <span class="log-author"${sessionTitle(ev.session)}>${actorHtml(ev.author_kind, ev.author, ev.on_behalf_of)}</span>
         <time datetime="${esc(ev.created_at)}">${esc(formatTime(ev.created_at))}</time>
       </div>
       <div class="log-text"></div>
       ${
         ev.edited_at
-          ? `<div class="log-edited">Edited${ev.edited_by ? ` by ${esc(actorLabel(ev.edited_by, ev.edited_on_behalf_of))}` : ""} · <time datetime="${esc(ev.edited_at)}">${esc(formatTime(ev.edited_at))}</time></div>`
+          ? `<div class="log-edited">Edited${ev.edited_by_kind ? ` by ${actorHtml(ev.edited_by_kind, ev.edited_by, ev.edited_on_behalf_of)}` : ""} · <time datetime="${esc(ev.edited_at)}">${esc(formatTime(ev.edited_at))}</time></div>`
           : ""
       }`;
     item.querySelector(".log-text")!.textContent = ev.text;
@@ -2758,11 +2934,15 @@ function wire() {
   $("#sidebar-toggle").addEventListener("click", () => {
     setSidebarOpen($("#sidebar").classList.contains("collapsed"));
   });
+  $("#settings-toggle").addEventListener("click", () => {
+    if (popover?.kind !== "settings") settingsError = null; // a fresh start
+    togglePopover({ kind: "settings", id: 0 });
+  });
 
   document.addEventListener(
     "pointerdown",
     (e) => {
-      if (!overlaySidebarOpen() || (e.target as Element).closest("#sidebar, #sidebar-toggle")) return;
+      if (!overlaySidebarOpen() || (e.target as Element).closest("#sidebar, #sidebar-toggle, #popover")) return;
       closeOverlaySidebar();
       swallowNextClick();
     },
@@ -2940,7 +3120,9 @@ function wire() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (overlaySidebarOpen()) closeOverlaySidebar();
+    // The settings popover sits above the phone's sidebar it opened from.
+    if (popover?.kind === "settings") closePopover({ focusAnchor: true, cancel: true });
+    else if (overlaySidebarOpen()) closeOverlaySidebar();
     else if (!$("#dialog").classList.contains("hidden")) closeDialog(false);
     else if (splitCard) closeSplit();
     else if (popover) closePopover({ focusAnchor: true, cancel: true });
@@ -2972,6 +3154,7 @@ async function showAppVersion() {
 async function init() {
   wire();
   void showAppVersion();
+  void loadSettings().catch(() => {});
   applyTheme();
   if (getPref(PREF_SIDEBAR_OPEN) === "1") $("#sidebar").classList.remove("collapsed");
   await refreshBoards();

@@ -98,3 +98,41 @@ describe("filter expressions", () => {
     bad("()", "empty side");
   });
 });
+
+describe("created_by", () => {
+  const by = (kind: "human" | "agent", name: string | null, on_behalf_of: string | null = null) =>
+    card({ creator: { kind, name, on_behalf_of } });
+  const person = by("human", "Ada");
+  const ownAgent = by("agent", "claude-code/opus");
+  const forAda = by("agent", "claude-code/opus", "Ada");
+  const unnamed = by("agent", null);
+  const unknown = card({ creator: null }); // from before the log
+  const all = [person, ownAgent, forAda, unnamed, unknown];
+  const matching = (expr: string) => all.map((c) => run(expr, c));
+
+  test("by kind, by name (case and accents ignored), and on whose behalf", () => {
+    expect(matching("created_by:human")).toEqual([true, false, false, false, false]);
+    expect(matching("created_by:human:ada")).toEqual([true, false, false, false, false]);
+    expect(matching("created_by:human:Bob")).toEqual([false, false, false, false, false]);
+    expect(matching("created_by:agent")).toEqual([false, true, true, true, false]);
+    expect(matching('created_by:"agent:Claude-Code/Opus"')).toEqual([false, true, true, false, false]);
+    expect(matching("created_by:agent-for")).toEqual([false, false, true, false, false]);
+    expect(matching("created_by:agent-for:Ada")).toEqual([false, false, true, false, false]);
+    expect(matching("created_by:agent-own")).toEqual([false, true, false, true, false]);
+    // the same as agent-own, spelled out
+    expect(matching("created_by:agent -created_by:agent-for")).toEqual(matching("created_by:agent-own"));
+    expect(matching("-created_by:agent")).toEqual([true, false, false, false, true]);
+  });
+
+  test("an unknown value or a missing name is an error naming it", () => {
+    for (const bad of ["created_by:robot", "created_by:agent-own:x", "created_by:human:", "created_by:agent: "]) {
+      expect(() => compileFilter(bad, ctx)).toThrow(FilterError);
+    }
+    expect(() => compileFilter("created_by:robot", ctx)).toThrow("created_by must be");
+  });
+
+  test("says when the filter needs the creators", () => {
+    expect(compileFilter("tag:ux", ctx).usesCreator).toBe(false);
+    expect(compileFilter("-(created_by:human OR tag:ux)", ctx).usesCreator).toBe(true);
+  });
+});

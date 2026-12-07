@@ -7,8 +7,18 @@
 // `.`, so the name alone says when and why it was taken; it is the snapshot's
 // id without `.db`.
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative, resolve, isAbsolute } from "node:path";
 import { SCHEMA_VERSION } from "./db/migrations";
 
 export const SNAPSHOT_REASONS = [
@@ -130,6 +140,11 @@ function ids(dir: string): string[] {
     .reverse();
 }
 
+// The newest snapshot's id, or null when there is none.
+export function latestSnapshotId(dir: string): string | null {
+  return ids(dir)[0] ?? null;
+}
+
 // Every snapshot in the folder, newest first.
 export function listSnapshots(dir: string): SnapshotInfo[] {
   return ids(dir)
@@ -151,11 +166,47 @@ export function takeSnapshot(db: Database, dir: string, reason: SnapshotReason, 
   return snapshotInfo(dir, id)!;
 }
 
-// Copies a snapshot to the backup folder (EVELANE_BACKUP_DIR: another disk, a
-// NAS, a synced folder), where it replaces that UTC day's earlier copy, so the
+// The folder's real path (links followed; case folded on Windows, where names
+// are case-insensitive); a folder that doesn't exist yet is resolved as given.
+function realDir(dir: string): string {
+  let real: string;
+  try {
+    real = realpathSync(dir);
+  } catch {
+    real = resolve(dir);
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
+// Whether `dir` is `parent` or inside it, links followed.
+function sameOrInside(dir: string, parent: string): boolean {
+  const rel = relative(realDir(parent), realDir(dir));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+// A backup folder must not be the snapshots folder or inside it: each copy
+// prunes the folder it lands in, which there would delete real snapshots. A
+// backup folder holding the snapshots folder deeper down is fine: pruning
+// only looks at the files directly in it.
+export function backupDirClash(backupDir: string, snapshotDir: string): boolean {
+  return sameOrInside(backupDir, snapshotDir);
+}
+
+// Creates the backup folder if needed and checks that a file can be written
+// there; throws with the reason when not.
+export function checkBackupDir(backupDir: string): void {
+  mkdirSync(backupDir, { recursive: true });
+  const probe = join(backupDir, `.evelane-write-check-${crypto.randomUUID()}.tmp`);
+  writeFileSync(probe, "");
+  unlinkSync(probe);
+}
+
+// Copies a snapshot to the backup folder (the backup_dir setting: another
+// disk, a NAS, a synced folder), where it replaces that UTC day's earlier copy, so the
 // folder holds the latest snapshot of each day, for as long as retention keeps
 // daily snapshots.
 export function backupSnapshot(dir: string, id: string, backupDir: string, now = new Date()): void {
+  if (backupDirClash(backupDir, dir)) throw new Error("the backup folder overlaps the snapshots folder");
   mkdirSync(backupDir, { recursive: true });
   const tmp = join(backupDir, `.${id}.db.tmp`);
   copyFileSync(join(dir, `${id}.db`), tmp);

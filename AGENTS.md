@@ -20,7 +20,7 @@ Each fact lives where it cannot go missing: where a card stands, decisions inclu
 | **Done** | approved by the user |
 | archived from any column but **Done** | rejected or dropped; the reason is in a log note |
 
-- Create cards only in **Backlog**, including the card for a task the user asks for right now.
+- Create cards only in **Backlog**, including the card for a task the user asks for right now. A card the user asked for is created with the `X-Evelane-On-Behalf: user` header; one you propose on your own is created without it. The log's creation event is then the record of whose idea a card was: card search `created_by=agent-own` lists your own proposals, and the UI's filter "Created by" does the same.
 - Pick work only from **To Do**, or from **Backlog** when the user explicitly names the card.
 - Every decision the user makes about a card, in any words, lands on the board in the same turn, sent with the `X-Evelane-On-Behalf: user` header (see the skill) so the log shows it was theirs: agreed → **To Do**; "work on #N" → **In Progress**; approved → **Done**; rejected or dropped → archived, with a log note on why. Never make one of these moves on your own judgment, and don't ask again once the user has decided.
 - Never delete a card. To drop one (a duplicate or a mistake included), archive it with a log note on why. (An agent rule only: the UI keeps its delete.)
@@ -37,7 +37,6 @@ Tags classify cards, for searching and filtering. They never record status or de
 | Dimension | Tags | Rule |
 |---|---|---|
 | kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them; card search `filter=-tag:enhancement -tag:bug` finds them |
-| source | `AI Suggestion` | added by the agent when it creates its own proposal (this repo: see Dogfooding), never removed. A card without it is the user's |
 | epic | `Phase N — …`, or a split epic's tag | the tag is the membership: a card is in the phase or epic exactly when it has the tag |
 
 - Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (read it lean with `GET /api/boards/:id?cards=0`; the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
@@ -69,7 +68,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 ### Map
 
-- `src/server.ts` — opening the database (`createDb`), seed data, all HTTP routes (`createApp`). About 1,750 lines (~30k tokens): never read it whole; search it (grep for the route or function) and read only the lines you need
+- `src/server.ts` — opening the database (`createDb`), seed data, all HTTP routes (`createApp`). About 1,900 lines (~33k tokens): never read it whole; search it (grep for the route or function) and read only the lines you need
 - `src/db/schema.ts` — the schema as migration 1 creates it; `src/db/migrations.ts` — numbered migrations on `PRAGMA user_version`, refusing a database from a newer Evelane
 - `src/server.test.ts` — API tests, including migrations and the skill drift test
 - `src/main.test.ts` — the server process: `--version`, snapshots at start, refusing a newer database, graceful stop
@@ -85,6 +84,8 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/lock.ts` — one server per data folder: an exclusive SQLite lock on `evelane.lock`, the pid in `evelane.pid`
 - `src/http/guard.ts` — keeps other websites out: Host and Origin checks, JSON-only writes
 - `src/http/body.ts` — request body validation: a field sent but invalid is a 400 naming it
+- `src/settings.ts` — app-wide settings saved in the database (the person's name, the backup folder), set from the UI's Settings in the sidebar
+- `src/filter.ts` — card search filter expressions (`tag:`, `column:`, `created_by:`…)
 - `src/journal.ts` — the change journal behind undo, redo and History's Revert: TEMP triggers record each write request's row changes as a changeset; reverting refuses when a changed field was changed again since
 - `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/server.ts`
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
@@ -125,4 +126,4 @@ On top of the generic tags, this board uses:
 
 ### Dogfooding
 
-You use Evelane while developing it. When an idea comes up for improving the board from a user's point of view (friction, a missing feature, a confusing behavior), add a card to the **Backlog** column of the Evelane board tagged **AI Suggestion** and its kind, with a short note on what you hit and why it matters. Don't implement it unless asked.
+You use Evelane while developing it. When an idea comes up for improving the board from a user's point of view (friction, a missing feature, a confusing behavior), add a card to the **Backlog** column of the Evelane board tagged with its kind and created without the on-behalf header (so the log shows it as your own proposal), with a short note on what you hit and why it matters. Don't implement it unless asked.

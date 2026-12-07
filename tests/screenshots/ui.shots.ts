@@ -149,6 +149,13 @@ test("split window", async ({ page }) => {
   await shot(page, "13-split-window", "Split window over the drawer, with three tasks typed in.");
 });
 
+test("settings", async ({ page }) => {
+  await open(page, MAIN, { sidebarOpen: true });
+  await page.click("#settings-toggle");
+  await expect(page.locator("#popover")).not.toHaveClass(/hidden/);
+  await shot(page, "02b-settings", "Settings popover from the sidebar: the person's name used in the log and History.");
+});
+
 test("tag popover", async ({ page, request: api }) => {
   const board = await boardData(api, ids[MAIN]!);
   const tag = board.tags.find((t) => t.name === "design")!.id;

@@ -10,20 +10,26 @@
 import type { Database } from "bun:sqlite";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
 
-export type JournalAuthor = "You" | "Agent";
-export interface JournalActor {
-  author: JournalAuthor;
-  onBehalfOf: "You" | null;
+// Who made a change: a person or an agent, by name (null for an agent that
+// didn't say which it is), the agent's session, and the person an agent acted
+// for on their instruction.
+export type ActorKind = "human" | "agent";
+export interface Actor {
+  kind: ActorKind;
+  name: string | null;
   // The agent's X-Evelane-Session, to tell one agent's changes from another's.
   session: string | null;
+  onBehalfOf: string | null;
 }
 export type ChangesetKind = "change" | "undo" | "redo";
 export interface ChangesetRow {
   id: number;
   board_id: number | null;
   at: string;
-  author: JournalAuthor;
-  on_behalf_of: "You" | null;
+  author_kind: ActorKind;
+  author: string | null;
+  session: string | null;
+  on_behalf_of: string | null;
   kind: ChangesetKind;
   summary: string;
   // The changeset this one reverted (undo and redo), and the one that
@@ -58,11 +64,15 @@ const EVENT_COLUMNS = [
   "card_id",
   "kind",
   "text",
+  "author_kind",
   "author",
+  "session",
   "on_behalf_of",
   "created_at",
   "edited_at",
+  "edited_by_kind",
   "edited_by",
+  "edited_session",
   "edited_on_behalf_of",
 ];
 
@@ -81,6 +91,7 @@ const TABLES: TableSpec[] = [
   },
   { name: "card_tags", columns: ["card_id", "tag_id"], key: ["card_id", "tag_id"], soft: [], keep: [], loose: false },
   { name: "board_filters", columns: ["board_id", "tag_id", "mode"], key: ["board_id", "tag_id"], soft: [], keep: [], loose: true },
+  { name: "board_creator_filter", columns: ["board_id", "created_by"], key: ["board_id"], soft: [], keep: [], loose: true },
   { name: "card_events", columns: EVENT_COLUMNS, key: ["id"], soft: [], keep: [], loose: false },
 ];
 const SPEC = new Map(TABLES.map((t) => [t.name, t]));
@@ -91,7 +102,8 @@ export function journaledColumns(): Record<string, string[]> {
   return Object.fromEntries(TABLES.map((t) => [t.name, [...t.columns]]));
 }
 
-const CHANGESET_COLUMNS = "id, board_id, at, author, on_behalf_of, kind, summary, reverts, reverted_by";
+const CHANGESET_COLUMNS =
+  "id, board_id, at, author_kind, author, session, on_behalf_of, kind, summary, reverts, reverted_by";
 
 // The journal's own tables (changesets, changes) are in the schema, src/db/schema.ts.
 
@@ -118,10 +130,10 @@ export function installJournalTriggers(db: Database) {
 }
 
 // Opens a changeset: writes from now on are recorded into it.
-export function beginChangeset(db: Database, actor: JournalActor): number {
+export function beginChangeset(db: Database, actor: Actor): number {
   const { id } = db
-    .query("INSERT INTO changesets (author, on_behalf_of, session) VALUES (?, ?, ?) RETURNING id")
-    .get(actor.author, actor.onBehalfOf, actor.session) as { id: number };
+    .query("INSERT INTO changesets (author_kind, author, on_behalf_of, session) VALUES (?, ?, ?, ?) RETURNING id")
+    .get(actor.kind, actor.name, actor.onBehalfOf, actor.session) as { id: number };
   db.exec("DELETE FROM journal_ctx");
   db.query("INSERT INTO journal_ctx (changeset_id) VALUES (?)").run(id);
   return id;
@@ -178,32 +190,35 @@ export function listChangesets(db: Database, boardId: number, limit: number, bef
     .all(boardId, before ?? Number.MAX_SAFE_INTEGER, limit) as ChangesetRow[];
 }
 
-const ACTOR_MATCH = "author = ? AND (author = 'You' OR session IS ?)";
+// The caller's own changes: a person's are every person's (one person per
+// server, whatever name they went by), an agent's those of its session.
+const ACTOR_MATCH = "author_kind = ? AND (author_kind = 'human' OR session IS ?)";
 
 // What undo reverts: the actor's latest change (or redo) on the board that is
 // not reverted yet. `below` is the changeset of the undo request itself.
-export function undoTarget(db: Database, boardId: number, actor: JournalActor, below: number): number | null {
+export function undoTarget(db: Database, boardId: number, actor: Actor, below: number): number | null {
   const row = db
     .query(
       `SELECT id FROM changesets WHERE board_id = ? AND id < ? AND ${ACTOR_MATCH}
        AND kind IN ('change', 'redo') AND reverted_by IS NULL ORDER BY id DESC LIMIT 1`,
     )
-    .get(boardId, below, actor.author, actor.session) as { id: number } | null;
+    .get(boardId, below, actor.kind, actor.session) as { id: number } | null;
   return row?.id ?? null;
 }
 
 // What redo reverts: the actor's latest undo on the board not reverted yet,
 // unless the actor has made a new change since (which ends the redo chain).
-export function redoTarget(db: Database, boardId: number, actor: JournalActor, below: number): number | null {
+export function redoTarget(db: Database, boardId: number, actor: Actor, below: number): number | null {
   const row = db
     .query(
-      `SELECT id FROM changesets WHERE board_id = ?1 AND id < ?2 AND author = ?3 AND (author = 'You' OR session IS ?4)
+      `SELECT id FROM changesets WHERE board_id = ?1 AND id < ?2
+       AND author_kind = ?3 AND (author_kind = 'human' OR session IS ?4)
        AND kind = 'undo' AND reverted_by IS NULL
        AND id > COALESCE((SELECT MAX(id) FROM changesets WHERE board_id = ?1 AND id < ?2
-         AND author = ?3 AND (author = 'You' OR session IS ?4) AND kind = 'change'), 0)
+         AND author_kind = ?3 AND (author_kind = 'human' OR session IS ?4) AND kind = 'change'), 0)
        ORDER BY id DESC LIMIT 1`,
     )
-    .get(boardId, below, actor.author, actor.session) as { id: number } | null;
+    .get(boardId, below, actor.kind, actor.session) as { id: number } | null;
   return row?.id ?? null;
 }
 
@@ -601,15 +616,23 @@ function whatHappened(ch: Change, now: Row | null): string {
   return "was changed";
 }
 
+// "claude-code/opus, for Adriano": how a person reads an actor. An agent that
+// didn't name itself is "Agent".
+export function actorLabel(kind: ActorKind, name: string | null, onBehalfOf: string | null): string {
+  const who = name ?? (kind === "agent" ? "Agent" : "You");
+  return onBehalfOf ? `${who}, for ${onBehalfOf}` : who;
+}
+
 // ", by Agent: Moved #12 to Done": the latest change to the row after the target.
 function who(db: Database, ch: Change, targetId: number, currentId: number): string {
   const row = db
     .query(
-      `SELECT cs.author, cs.on_behalf_of, cs.summary FROM changes c JOIN changesets cs ON cs.id = c.changeset_id
+      `SELECT cs.author_kind, cs.author, cs.on_behalf_of, cs.summary FROM changes c JOIN changesets cs ON cs.id = c.changeset_id
        WHERE c.tbl = ? AND c.row_key = ? AND c.changeset_id > ? AND c.changeset_id != ? ORDER BY c.id DESC LIMIT 1`,
     )
-    .get(ch.tbl, ch.key, targetId, currentId) as { author: string; on_behalf_of: string | null; summary: string } | null;
+    .get(ch.tbl, ch.key, targetId, currentId) as
+    | { author_kind: ActorKind; author: string | null; on_behalf_of: string | null; summary: string }
+    | null;
   if (!row) return "";
-  const by = row.on_behalf_of ? `${row.author}, for ${row.on_behalf_of}` : row.author;
-  return ` (by ${by}: ${row.summary})`;
+  return ` (by ${actorLabel(row.author_kind, row.author, row.on_behalf_of)}: ${row.summary})`;
 }

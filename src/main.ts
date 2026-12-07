@@ -6,7 +6,6 @@ import { createApp, createDb, createLogger } from "./server";
 import { DB_FILE, LOG_FILE, SNAPSHOT_FOLDER, dataDir, moveLegacyData } from "./datadir";
 import { acquireLock, lockHolder } from "./lock";
 import {
-  backupSnapshot,
   newestSnapshotUpTo,
   restoreDatabase,
   takeSnapshot,
@@ -28,7 +27,6 @@ const IS_COMPILED = typeof EVELANE_COMPILED !== "undefined" && EVELANE_COMPILED 
 // root when run from source. Only read, to move it into the data folder.
 const LEGACY_DIR = IS_COMPILED ? dirname(process.execPath) : join(import.meta.dir, "..");
 const DATA_DIR = dataDir(process.env, process.platform, homedir());
-const BACKUP_DIR = process.env.EVELANE_BACKUP_DIR?.trim() || undefined;
 
 const HOST = process.env.HOST ?? "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 4747);
@@ -114,7 +112,6 @@ for (const signal of STOP_SIGNALS) process.on(signal, exitNow);
 const log = createLogger(join(DATA_DIR, LOG_FILE));
 log("info", `Evelane ${VERSION} starting`);
 log("info", `data folder ${DATA_DIR}`);
-if (BACKUP_DIR) log("info", `backup folder ${BACKUP_DIR}`);
 
 // A database left next to the program by an older version moves in first,
 // unless an older server still has it open: it holds no lock here, so ask the
@@ -150,14 +147,7 @@ if (existsSync(DB_PATH) && statSync(DB_PATH).size > 0) {
     if (reason) {
       const taken = takeSnapshot(raw, SNAPSHOT_DIR, reason);
       startSnapshot = { at: taken.created_at, reason, id: taken.id, error: null };
-      log("info", `snapshot ${taken.id}`);
-      if (BACKUP_DIR) {
-        try {
-          backupSnapshot(SNAPSHOT_DIR, taken.id, BACKUP_DIR);
-        } catch (err) {
-          log("error", `backup of snapshot ${taken.id} failed: ${errorMessage(err)}`);
-        }
-      }
+      log("info", `snapshot ${taken.id}`); // copied to the backup folder by createApp
     } else {
       log("info", "no snapshot at start: nothing changed since the latest one");
     }
@@ -204,7 +194,6 @@ const app = createApp(db, {
   logFile: join(DATA_DIR, LOG_FILE),
   host: HOST,
   dataDir: DATA_DIR,
-  backupDir: BACKUP_DIR,
   startSnapshot,
   assets: IS_COMPILED
     ? { html: INDEX_HTML, css: STYLE_CSS, js: INDEX_JS, favicon: FAVICON_SVG }

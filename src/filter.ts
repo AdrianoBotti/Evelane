@@ -2,8 +2,8 @@
 //   tag:ux -tag:mobile -tag:desktop
 //   (tag:bug OR tag:enhancement) column:"In Progress" login
 // Terms are ANDed (AND is optional), OR groups, parentheses nest, a leading
-// - negates a term or a group. Predicates: tag:, column:, number:, archived:;
-// anything else is a word searched in title and notes (case and accents
+// - negates a term or a group. Predicates: tag:, column:, number:, archived:,
+// created_by: (see parseCreatedBy); anything else is a word searched in title and notes (case and accents
 // ignored). Values with spaces are quoted.
 
 import { foldText } from "./text";
@@ -20,7 +20,41 @@ export type FilterCard = {
   notes: string;
   archived: boolean;
   tag_ids: number[];
+  // Who created the card (its created or split log event); null when its log
+  // has no such event (cards from before the log). Filled in only when the
+  // filter uses created_by:.
+  creator?: Creator | null;
 };
+
+export type Creator = { kind: "human" | "agent"; name: string | null; on_behalf_of: string | null };
+
+// A created_by value: who created a card.
+//   human, human:<name>         a person, in the web UI (that person)
+//   agent, agent:<name>         an agent (that agent), on its own or for a person
+//   agent-for, agent-for:<name> an agent on behalf of a person (that person)
+//   agent-own                   an agent on its own, on behalf of no one
+// Names are matched whole, case and accents ignored.
+export const CREATED_BY_VALUES = "human, human:<name>, agent, agent:<name>, agent-for, agent-for:<name> or agent-own";
+
+export function parseCreatedBy(value: string): (creator: Creator | null | undefined) => boolean {
+  const colon = value.indexOf(":");
+  const what = colon < 0 ? value : value.slice(0, colon);
+  const name = colon < 0 ? null : foldText(value.slice(colon + 1).trim());
+  if (name === "") throw new FilterError(`created_by ${what}: needs a name after the colon`);
+  const named = (n: string | null) => name === null || (n !== null && foldText(n) === name);
+  switch (what) {
+    case "human":
+      return (c) => c?.kind === "human" && named(c.name);
+    case "agent":
+      return (c) => c?.kind === "agent" && named(c.name);
+    case "agent-for":
+      return (c) => c?.kind === "agent" && c.on_behalf_of !== null && named(c.on_behalf_of);
+    case "agent-own":
+      if (name !== null) break;
+      return (c) => c?.kind === "agent" && c.on_behalf_of === null;
+  }
+  throw new FilterError(`created_by must be ${CREATED_BY_VALUES}, got ${value}`);
+}
 export type FilterContext = {
   tags: { id: number; name: string }[];
   columns: { id: string; title: string }[];
@@ -136,6 +170,7 @@ export type CompiledFilter = {
   // what the test reads, so the caller fetches only that
   usesText: boolean;
   usesTags: boolean;
+  usesCreator: boolean;
 };
 
 // Folded title and notes, computed at most once per card object.
@@ -156,6 +191,7 @@ export function compileFilter(input: string, ctx: FilterContext): CompiledFilter
   let mentionsArchived = false;
   let usesText = false;
   let usesTags = false;
+  let usesCreator = false;
   function build(n: Node): (c: FilterCard) => boolean {
     if (n.op === "and") {
       const fs = n.items.map(build);
@@ -200,8 +236,13 @@ export function compileFilter(input: string, ctx: FilterContext): CompiledFilter
       mentionsArchived = true;
       return (c) => value === "all" || c.archived === (value === "1");
     }
+    if (key === "created_by") {
+      const matches = parseCreatedBy(value);
+      usesCreator = true;
+      return (c) => matches(c.creator);
+    }
     throw new FilterError(`Unknown predicate in filter: ${key}:`);
   }
   const test = root ? build(root) : () => true;
-  return { test, mentionsArchived, usesText, usesTags };
+  return { test, mentionsArchived, usesText, usesTags, usesCreator };
 }

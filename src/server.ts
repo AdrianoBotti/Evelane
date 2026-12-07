@@ -3,10 +3,10 @@ import { serveStatic } from "hono/bun";
 import { streamSSE } from "hono/streaming";
 import { matchedRoutes } from "hono/route";
 import { Database } from "bun:sqlite";
-import { appendFileSync, copyFileSync, renameSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, copyFileSync, existsSync, renameSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { MAX_TAGS_PER_CARD } from "./limits";
-import { FilterError, compileFilter, textMatches } from "./filter";
+import { FilterError, compileFilter, parseCreatedBy, textMatches, type Creator } from "./filter";
 import { foldText } from "./text";
 import { BadRequest, jsonBody, optBool, optIdList, optInt, optString, optStringList } from "./http/body";
 import { requestGuard } from "./http/guard";
@@ -17,6 +17,9 @@ import { VERSION } from "./version";
 import {
   SNAPSHOT_INTERVAL_MS,
   backupSnapshot,
+  backupDirClash,
+  checkBackupDir,
+  latestSnapshotId,
   listSnapshots,
   snapshotFile,
   snapshotInfo,
@@ -35,8 +38,10 @@ import {
   redoTarget,
   revertChangeset,
   undoTarget,
-  type JournalActor,
+  type Actor,
+  type ActorKind,
 } from "./journal";
+import { PERSON_NAME_MAX, getSettings, setSettings } from "./settings";
 
 interface BoardRow {
   id: number;
@@ -77,34 +82,41 @@ type EventKind =
   | "snapshot_restored"
   | "undone"
   | "redone";
-type Author = "You" | "Agent";
 interface EventRow {
   id: number;
   card_id: number;
   kind: EventKind;
   text: string;
-  author: Author;
-  // "You" when an agent made the change on the user's instruction, else null.
-  on_behalf_of: "You" | null;
+  // Who: a person or an agent, by name (null for an agent that didn't name
+  // itself), the agent's session, and the person an agent acted for.
+  author_kind: ActorKind;
+  author: string | null;
+  session: string | null;
+  on_behalf_of: string | null;
   created_at: string;
-  // When and by whom a manual entry's text was last changed; null if never edited.
+  // When and by whom a manual entry's text was last changed; null if never
+  // edited (edited_by_kind is null for edits made before it was recorded).
   edited_at: string | null;
-  edited_by: Author | null;
-  edited_on_behalf_of: "You" | null;
+  edited_by_kind: ActorKind | null;
+  edited_by: string | null;
+  edited_session: string | null;
+  edited_on_behalf_of: string | null;
 }
 
 const EVENT_COLUMNS =
-  "id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of";
+  "id, card_id, kind, text, author_kind, author, session, on_behalf_of, created_at, " +
+  "edited_at, edited_by_kind, edited_by, edited_session, edited_on_behalf_of";
 const NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
 // The web UI identifies itself with this header; any other client is an agent.
 export const CLIENT_HEADER = "X-Evelane-Client";
 // An agent sends `X-Evelane-On-Behalf: user` when the user told it to make
-// the change (e.g. "approved, move it to Done"). The server still decides the
-// author, so an agent can't pose as You; the web UI's own changes ignore it.
+// the change (e.g. "approved, move it to Done"); the log names the person by
+// the person_name setting. The server still decides the author, so an agent
+// can't pose as the person; the web UI's own changes ignore it.
 export const ON_BEHALF_HEADER = "X-Evelane-On-Behalf";
-// Optional headers an agent sends so its requests can be told apart in the
-// request stats: an id for its conversation, and which tool/model it is.
+// Headers an agent sends so its changes and requests can be told apart: an id
+// for its conversation, and which tool/model it is (its name in the log).
 export const SESSION_HEADER = "X-Evelane-Session";
 export const AGENT_HEADER = "X-Evelane-Agent";
 // Every write that changed something answers with the id of its changeset
@@ -112,11 +124,6 @@ export const AGENT_HEADER = "X-Evelane-Agent";
 export const CHANGESET_HEADER = "X-Evelane-Changeset";
 const STATS_LABEL_MAX = 100;
 const CHANGES_PING_MS = 5000;
-
-interface Actor {
-  author: Author;
-  onBehalfOf: "You" | null;
-}
 
 function isOnBehalfOfUser(header: string | undefined): boolean {
   return header?.trim().toLowerCase() === "user";
@@ -126,23 +133,29 @@ function badOnBehalf(header: string | undefined): boolean {
   return header !== undefined && !isOnBehalfOfUser(header);
 }
 
-function actorOf(c: Context): Actor {
-  const author: Author = c.req.header(CLIENT_HEADER)?.trim().toLowerCase() === "web" ? "You" : "Agent";
-  const forUser = author === "Agent" && isOnBehalfOfUser(c.req.header(ON_BEHALF_HEADER));
-  return { author, onBehalfOf: forUser ? "You" : null };
+function isWebClient(c: Context): boolean {
+  return c.req.header(CLIENT_HEADER)?.trim().toLowerCase() === "web";
 }
 
-// Who a changeset belongs to: undo and redo act on the caller's own changes,
-// an agent's told apart by its session.
-function journalActorOf(c: Context): JournalActor {
-  const actor = actorOf(c);
-  return { ...actor, session: actor.author === "Agent" ? statsLabel(c.req.header(SESSION_HEADER)) : null };
+// Who is making the request: the web UI is the person, by the person_name
+// setting; any other client is an agent, named by its X-Evelane-Agent and told
+// apart from other agents by its X-Evelane-Session.
+function actorOf(db: Database, c: Context): Actor {
+  if (isWebClient(c)) return { kind: "human", name: getSettings(db).person_name, session: null, onBehalfOf: null };
+  const forUser = isOnBehalfOfUser(c.req.header(ON_BEHALF_HEADER));
+  return {
+    kind: "agent",
+    name: statsLabel(c.req.header(AGENT_HEADER)),
+    session: statsLabel(c.req.header(SESSION_HEADER)),
+    onBehalfOf: forUser ? getSettings(db).person_name : null,
+  };
 }
 
 // Writes that are not journaled: request stats, snapshots (they have their own
-// undo), and the saved filter, which stays out of the undo stack.
+// undo), app settings and the saved filter, which stay out of the undo stack.
 function isJournaled(method: string, path: string): boolean {
   if (isStatsPath(path) || path === "/api/snapshots" || path.startsWith("/api/snapshots/")) return false;
+  if (path === "/api/settings") return false;
   return !(method === "PUT" && /^\/api\/boards\/\d+\/filters$/.test(path));
 }
 
@@ -252,8 +265,10 @@ function statsFilter(c: Context): { where: string[]; args: (string | number)[] }
 
 function addEvent(db: Database, cardId: number, kind: EventKind, text: string, actor: Actor): EventRow {
   const info = db
-    .query("INSERT INTO card_events (card_id, kind, text, author, on_behalf_of) VALUES (?, ?, ?, ?, ?)")
-    .run(cardId, kind, text, actor.author, actor.onBehalfOf);
+    .query(
+      "INSERT INTO card_events (card_id, kind, text, author_kind, author, session, on_behalf_of) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(cardId, kind, text, actor.kind, actor.name, actor.session, actor.onBehalfOf);
   return db
     .query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ?`)
     .get(Number(info.lastInsertRowid)) as EventRow;
@@ -328,14 +343,37 @@ function cardTagIds(db: Database, cardId: number): number[] {
   ).map((r) => r.tag_id);
 }
 
-function boardFilters(db: Database, boardId: number): { with: number[]; without: number[] } {
+function boardFilters(
+  db: Database,
+  boardId: number,
+): { with: number[]; without: number[]; created_by: string | null } {
   const rows = db
     .query("SELECT tag_id, mode FROM board_filters WHERE board_id = ? ORDER BY tag_id")
     .all(boardId) as { tag_id: number; mode: "with" | "without" }[];
+  const creator = db.query("SELECT created_by FROM board_creator_filter WHERE board_id = ?").get(boardId) as {
+    created_by: string;
+  } | null;
   return {
     with: rows.filter((r) => r.mode === "with").map((r) => r.tag_id),
     without: rows.filter((r) => r.mode === "without").map((r) => r.tag_id),
+    created_by: creator?.created_by ?? null,
   };
+}
+
+// Who created each card: its first created or split log event; cards whose
+// log has none (from before the log) are left out.
+function cardCreators(db: Database, cardIds: number[]): Map<number, Creator> {
+  const map = new Map<number, Creator>();
+  if (cardIds.length === 0) return map;
+  const rows = db
+    .query(
+      `SELECT card_id, author_kind, author, on_behalf_of FROM card_events WHERE id IN (
+         SELECT MIN(id) FROM card_events WHERE kind IN ('created', 'split')
+           AND card_id IN (SELECT value FROM json_each(?)) GROUP BY card_id)`,
+    )
+    .all(JSON.stringify(cardIds)) as { card_id: number; author_kind: ActorKind; author: string | null; on_behalf_of: string | null }[];
+  for (const r of rows) map.set(r.card_id, { kind: r.author_kind, name: r.author, on_behalf_of: r.on_behalf_of });
+  return map;
 }
 
 function newColumnId(existing: ColumnRow[]): string {
@@ -519,6 +557,10 @@ function restoreBoardFrom(
       db.query(
         "INSERT INTO main.board_filters (board_id, tag_id, mode) SELECT board_id, tag_id, mode FROM snap.board_filters WHERE board_id = ?",
       ).run(boardId);
+      db.query("DELETE FROM main.board_creator_filter WHERE board_id = ?").run(boardId);
+      db.query(
+        "INSERT INTO main.board_creator_filter (board_id, created_by) SELECT board_id, created_by FROM snap.board_creator_filter WHERE board_id = ?",
+      ).run(boardId);
       db.query(
         `INSERT INTO main.card_events (${EVENT_COLUMNS})
          SELECT ${EVENT_COLUMNS.split(", ").map((c) => `e.${c}`).join(", ")}
@@ -616,8 +658,6 @@ export function createApp(
     host?: string;
     // The data folder (src/datadir.ts), shown by GET /api/info.
     dataDir?: string;
-    // Where each day's latest snapshot is also copied (EVELANE_BACKUP_DIR).
-    backupDir?: string;
     // The snapshot main.ts took (or failed to take) at start, if any.
     startSnapshot?: SnapshotAttempt | null;
     // Aborted when the server stops (src/main.ts): open change feeds end, so
@@ -627,7 +667,7 @@ export function createApp(
 ): Hono<AppEnv> {
   if (options.seed !== false) seed(db);
 
-  const { logFile = null, assets, snapshotDir, backupDir } = options;
+  const { logFile = null, assets, snapshotDir } = options;
   const log = createLogger(logFile);
 
   const app = new Hono<AppEnv>();
@@ -651,7 +691,7 @@ export function createApp(
   );
   app.use("/api/*", async (c, next) => {
     const path = c.req.path;
-    if (actorOf(c).author !== "Agent" || path === "/api/changes" || isStatsPath(path)) return next();
+    if (isWebClient(c) || path === "/api/changes" || isStatsPath(path)) return next();
     const at = new Date().toISOString();
     const start = performance.now();
     // Resolve the board before the handler runs, so a deleted card still counts for its board.
@@ -725,7 +765,7 @@ export function createApp(
     await previous;
     try {
       if (!isJournaled(method, c.req.path)) return await next();
-      const id = beginChangeset(db, journalActorOf(c));
+      const id = beginChangeset(db, actorOf(db, c));
       c.set("changeset", id);
       try {
         await next();
@@ -747,7 +787,7 @@ export function createApp(
   const revert = (c: Context<AppEnv>, targetId: number, refusedHint = "") => {
     try {
       const changeset = revertChangeset(db, targetId, c.get("changeset"), (cardId, kind, text) =>
-        addEvent(db, cardId, kind, text, actorOf(c)),
+        addEvent(db, cardId, kind, text, actorOf(db, c)),
       );
       return c.json({ changeset, reverted: targetId });
     } catch (err) {
@@ -778,14 +818,14 @@ export function createApp(
     return revert(c, id);
   });
 
-  // Undo and redo the caller's own changes on a board (the web UI's are
-  // "You"; an agent's are those of its X-Evelane-Session).
+  // Undo and redo the caller's own changes on a board (the web UI's are the
+  // person's; an agent's are those of its X-Evelane-Session).
   for (const action of ["undo", "redo"] as const) {
     app.post(`/api/boards/:id/${action}`, (c) => {
       const boardId = Number(c.req.param("id"));
       if (!db.query("SELECT id FROM boards WHERE id = ?").get(boardId)) return c.text("Board not found", 404);
       const find = action === "undo" ? undoTarget : redoTarget;
-      const target = find(db, boardId, journalActorOf(c), c.get("changeset"));
+      const target = find(db, boardId, actorOf(db, c), c.get("changeset"));
       if (target === null) return c.text(action === "undo" ? "Nothing to undo" : "Nothing to redo", 409);
       // A change that can't be reverted stops the stack there, rather than
       // skipping to older ones; History can still revert those one by one.
@@ -796,6 +836,18 @@ export function createApp(
   // ---------- Snapshots (see src/snapshots.ts) ----------
 
   let snapshotVersion = version; // the version the last snapshot holds
+  // Copies a snapshot to the backup folder, if one is set; a failure is logged.
+  const backup = (id: string) => {
+    const backupDir = getSettings(db).backup_dir;
+    if (!backupDir || !snapshotDir) return;
+    try {
+      backupSnapshot(snapshotDir, id, backupDir);
+    } catch (err) {
+      log("error", `backup of snapshot ${id} to ${backupDir} failed: ${errorText(err)}`);
+    }
+  };
+  // The snapshot main.ts took at start, before the settings could be read.
+  if (options.startSnapshot?.id) backup(options.startSnapshot.id);
   // The latest attempt, failed or not, starting with main.ts's at start.
   let lastAttempt: SnapshotAttempt | null = options.startSnapshot ?? null;
   const snapshot = (reason: SnapshotReason): SnapshotInfo => {
@@ -809,13 +861,7 @@ export function createApp(
     lastAttempt = { at: taken.created_at, reason, id: taken.id, error: null };
     snapshotVersion = version;
     log("info", `snapshot ${taken.id}`);
-    if (backupDir) {
-      try {
-        backupSnapshot(snapshotDir!, taken.id, backupDir);
-      } catch (err) {
-        log("error", `backup of snapshot ${taken.id} failed: ${errorText(err)}`);
-      }
-    }
+    backup(taken.id);
     return taken;
   };
   // Before a destructive operation: a failed snapshot is logged, and the
@@ -854,9 +900,52 @@ export function createApp(
     c.json({
       data_dir: options.dataDir ?? null,
       snapshot_dir: snapshotDir ?? null,
-      backup_dir: backupDir ?? null,
+      backup_dir: getSettings(db).backup_dir,
     }),
   );
+
+  // ---------- App settings (src/settings.ts) ----------
+
+  app.get("/api/settings", (c) => c.json(getSettings(db)));
+
+  app.patch("/api/settings", async (c) => {
+    const body = await jsonBody(c);
+    const personName = optString(body, "person_name")?.trim();
+    if (personName !== undefined && (personName === "" || personName.length > PERSON_NAME_MAX)) {
+      return c.text(`person_name must be 1-${PERSON_NAME_MAX} characters`, 400);
+    }
+    // null turns the copies off; a folder must be absolute, writable, and not
+    // the snapshot folder itself (each copy prunes the folder it lands in).
+    let backupDir: string | null | undefined;
+    if (body.backup_dir === null) backupDir = null;
+    else {
+      backupDir = optString(body, "backup_dir")?.trim();
+      if (backupDir === "") backupDir = null;
+    }
+    if (backupDir) {
+      if (!isAbsolute(backupDir)) return c.text("backup_dir must be an absolute path", 400);
+      // Checked again once the folder exists, so links to it are followed.
+      const clash = () => snapshotDir !== undefined && backupDirClash(backupDir!, snapshotDir);
+      const clashText = "backup_dir must be outside the snapshots folder";
+      if (clash()) return c.text(clashText, 400);
+      const existed = existsSync(backupDir);
+      try {
+        checkBackupDir(backupDir);
+        if (clash()) {
+          if (!existed) rmdirSync(backupDir);
+          return c.text(clashText, 400);
+        }
+        // The latest snapshot goes there now, so the folder is known to work.
+        const latest = snapshotDir ? latestSnapshotId(snapshotDir) : null;
+        if (latest) backupSnapshot(snapshotDir!, latest, backupDir);
+      } catch (err) {
+        return c.text(`backup_dir can't be used: ${errorText(err)}`, 400);
+      }
+    }
+    setSettings(db, { person_name: personName, backup_dir: backupDir });
+    if (backupDir !== undefined) log("info", backupDir ? `backup folder set to ${backupDir}` : "backup folder turned off");
+    return c.json(getSettings(db));
+  });
 
   app.post("/api/snapshots", (c) => {
     if (!snapshotDir) return c.text("Snapshots are not enabled on this server", 409);
@@ -886,7 +975,7 @@ export function createApp(
     }
     let result: ReturnType<typeof restoreBoardFrom>;
     try {
-      result = restoreBoardFrom(db, from, copy, board_id as number, actorOf(c));
+      result = restoreBoardFrom(db, from, copy, board_id as number, actorOf(db, c));
     } catch (err) {
       // The transaction rolled back: the board is as it was.
       log("error", `restore of board ${board_id} from ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -1208,6 +1297,14 @@ export function createApp(
     const column = c.req.query("column");
     const tagParams = c.req.queries("tag") ?? [];
     for (const tag of tagParams) if (!/^\d+$/.test(tag)) return c.text("tag must be a tag id", 400);
+    const createdByParam = c.req.query("created_by");
+    let createdBy: ReturnType<typeof parseCreatedBy> | null = null;
+    try {
+      if (createdByParam !== undefined) createdBy = parseCreatedBy(createdByParam.trim());
+    } catch (err) {
+      if (err instanceof FilterError) return c.text(err.message, 400);
+      throw err;
+    }
 
     // The plain parameters narrow in SQL; the filter and q run on what is left.
     const where = ["c.board_id = ?"];
@@ -1252,13 +1349,23 @@ export function createApp(
       return map;
     };
     // one object per card, so its folded text is computed at most once
-    const cardsIn = rows.map((r) => ({ ...r, archived: r.archived_at !== null, tag_ids: [] as number[] }));
+    const cardsIn = rows.map((r) => ({
+      ...r,
+      archived: r.archived_at !== null,
+      tag_ids: [] as number[],
+      creator: undefined as Creator | null | undefined,
+    }));
     const foldedQ = q ? foldText(q) : "";
     let kept = foldedQ ? cardsIn.filter((r) => textMatches(r, foldedQ)) : cardsIn;
     let tagMap: Map<number, number[]> | undefined;
     if (compiled.usesTags) {
       tagMap = tagsOf(kept);
       for (const r of kept) r.tag_ids = tagMap.get(r.id) ?? [];
+    }
+    if (createdBy || compiled.usesCreator) {
+      const creators = cardCreators(db, kept.map((r) => r.id));
+      for (const r of kept) r.creator = creators.get(r.id) ?? null;
+      if (createdBy) kept = kept.filter((r) => createdBy(r.creator));
     }
     kept = kept.filter((r) => compiled.test(r));
     tagMap = tagsOf(kept);
@@ -1298,7 +1405,7 @@ export function createApp(
       where.push("c.column_id = ?");
       params.push(column_id);
     }
-    const actor = actorOf(c);
+    const actor = actorOf(db, c);
     const cards = db
       .query(`SELECT c.* FROM cards c WHERE ${where.join(" AND ")} ORDER BY c.id`)
       .all(...params) as CardRow[];
@@ -1335,7 +1442,7 @@ export function createApp(
         a.position - b.position ||
         a.id - b.id,
     );
-    const actor = actorOf(c);
+    const actor = actorOf(db, c);
     db.transaction(() => {
       for (const card of cards) restoreCard(db, card, actor);
     })();
@@ -1353,11 +1460,25 @@ export function createApp(
     if (withIds.some((t) => withoutIds.includes(t))) {
       return c.text("A tag cannot be in both with and without", 400);
     }
+    // The whole filter is replaced: left out or null, created_by is cleared.
+    const createdBy = body.created_by === null ? null : optString(body, "created_by")?.trim() || null;
+    if (createdBy !== null) {
+      try {
+        parseCreatedBy(createdBy);
+      } catch (err) {
+        if (err instanceof FilterError) return c.text(err.message, 400);
+        throw err;
+      }
+    }
     db.transaction(() => {
       db.query("DELETE FROM board_filters WHERE board_id = ?").run(boardId);
       const insert = db.query("INSERT INTO board_filters (board_id, tag_id, mode) VALUES (?, ?, ?)");
       for (const t of withIds) insert.run(boardId, t, "with");
       for (const t of withoutIds) insert.run(boardId, t, "without");
+      db.query("DELETE FROM board_creator_filter WHERE board_id = ?").run(boardId);
+      if (createdBy !== null) {
+        db.query("INSERT INTO board_creator_filter (board_id, created_by) VALUES (?, ?)").run(boardId, createdBy);
+      }
     })();
     return c.json(boardFilters(db, boardId));
   });
@@ -1430,7 +1551,7 @@ export function createApp(
     const tagIds = validateTagIds(db, boardId, tag_ids);
     if (tagIds === null) return c.text("Tag not found", 400);
     if (tagIds.length > MAX_TAGS_PER_CARD) return c.text(`A card can have at most ${MAX_TAGS_PER_CARD} tags`, 400);
-    const actor = actorOf(c);
+    const actor = actorOf(db, c);
     const max = endOfColumn(db, boardId, column) - 1;
     const { id, number } = db.transaction(() => {
       const number = takeCardNumber(db, boardId);
@@ -1498,7 +1619,7 @@ export function createApp(
     // Restoring puts the card back on the board: into column_id if given,
     // otherwise its own column, at `position` or the end.
     const moving = moveRequested || restoring;
-    const actor = actorOf(c);
+    const actor = actorOf(db, c);
     const nextNotes = notes ?? card.notes;
     const oldTagIds = (
       db.query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id").all(id) as {
@@ -1594,7 +1715,7 @@ export function createApp(
       return c.text("Column not found", 400);
     }
     const column = column_id ?? epic.column_id;
-    const actor = actorOf(c);
+    const actor = actorOf(db, c);
 
     const result = db.transaction(() => {
       const epicTags = db
@@ -1677,7 +1798,7 @@ export function createApp(
     if (!card) return c.text("Card not found", 404);
     const text = optString(await jsonBody(c), "text");
     if (text === undefined || !text.trim()) return c.text("Entry text is required", 400);
-    const event = addEvent(db, id, "note", text.trim(), actorOf(c));
+    const event = addEvent(db, id, "note", text.trim(), actorOf(db, c));
     return c.json(event, 201);
   });
 
@@ -1694,10 +1815,11 @@ export function createApp(
     const text = optString(await jsonBody(c), "text");
     if (text === undefined || !text.trim()) return c.text("Entry text is required", 400);
     if (text.trim() === event.text) return c.json(event);
-    const editor = actorOf(c);
+    const editor = actorOf(db, c);
     db.query(
-      `UPDATE card_events SET text = ?, edited_at = ${NOW_ISO}, edited_by = ?, edited_on_behalf_of = ? WHERE id = ?`,
-    ).run(text.trim(), editor.author, editor.onBehalfOf, eventId);
+      `UPDATE card_events SET text = ?, edited_at = ${NOW_ISO}, edited_by_kind = ?, edited_by = ?, edited_session = ?,
+         edited_on_behalf_of = ? WHERE id = ?`,
+    ).run(text.trim(), editor.kind, editor.name, editor.session, editor.onBehalfOf, eventId);
     return c.json(db.query(`SELECT ${EVENT_COLUMNS} FROM card_events WHERE id = ?`).get(eventId));
   });
 

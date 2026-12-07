@@ -75,7 +75,6 @@ Environment variables:
 | `PORT` | `4747` | HTTP port |
 | `HOST` | `127.0.0.1` | Bind address (set `0.0.0.0` to expose on the network) |
 | `EVELANE_DATA_DIR` | see [Data](#data) | Folder for the database, its snapshots and the log |
-| `EVELANE_BACKUP_DIR` | unset | A second folder (another disk, a NAS, a synced folder) that gets a copy of the latest snapshot of each day, kept for 30 days |
 | `EVELANE_NO_OPEN` | unset | Set `1` to disable auto-opening the browser (packaged builds only) |
 
 The server only answers requests addressed to `localhost`, `127.0.0.1`, `[::1]` or its `HOST`, and refuses writes sent from other websites' pages, so a page open in the same browser can't change or read your boards. With `HOST=0.0.0.0` the server answers to any name, so the name check (which stops DNS rebinding) is off, and there is no login: anyone who can reach the port can use every board.
@@ -110,6 +109,8 @@ Boards, columns, cards, tags, and each board's tag filter live in `evelane.db`, 
 | macOS | `~/Library/Application Support/Evelane` |
 
 `EVELANE_DATA_DIR` picks another folder; `evelane data-dir` prints the one in use, and History shows it under Snapshots. The folder holds `evelane.db`, `snapshots/` and `evelane.log`. Only one server runs on a folder at a time (a second one refuses to start), and `evelane restore` refuses while one is running. Uninstalling Evelane (deleting the program) leaves the data folder in place; delete it to remove your boards.
+
+For a copy away from the data folder, set a backup folder (another disk, a NAS, a synced folder) in the web UI's Settings, at the bottom of the sidebar: it gets a copy of the latest snapshot of each day, kept for 30 days. The setting is saved in the database, so restoring the whole database to an older snapshot also brings back the backup folder that snapshot had.
 
 An older Evelane kept `evelane.db` next to the program. The first start of a newer one moves it into the data folder: it takes a snapshot, copies the database and its snapshots, checks the copy, and renames the old file to `evelane.db.moved` (delete it once you're happy).
 

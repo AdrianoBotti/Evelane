@@ -301,7 +301,7 @@ test.describe("filters", () => {
     await chip(page, f.tagId).locator(".tag-filter").click();
     await expect
       .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters)
-      .toEqual({ with: [f.tagId], without: [] });
+      .toEqual({ with: [f.tagId], without: [], created_by: null });
     // A fresh browser context shares no storage with the first one.
     const other = await browser.newContext();
     const page2 = await other.newPage();
@@ -309,6 +309,58 @@ test.describe("filters", () => {
     await expect(chip(page2, f.tagId)).toHaveClass(/\bwith\b/);
     await expect(card(page2, "todo", "B")).toHaveCount(0);
     await other.close();
+  });
+
+  test("Created by shows the cards a person or an agent created, is saved, and Reset clears it", async ({ page, browser, request }) => {
+    const f = await setup(request, [{ title: "By agent", column: "todo", tagged: true }]);
+    const post = (title: string, headers: Record<string, string>) =>
+      request.post(`/api/boards/${f.boardId}/cards`, { data: { title, column_id: "todo" }, headers });
+    await post("By person", { "X-Evelane-Client": "web" });
+    await post("For person", { "X-Evelane-On-Behalf": "user" });
+    await open(page, f.boardId);
+    const select = page.locator("[data-created-by]");
+    const shown = () => page.locator('[data-dropzone="todo"] .card-title');
+    await expect(select).toHaveValue("");
+    await expect(shown()).toHaveText(["By agent", "By person", "For person"]);
+    await select.selectOption({ label: "A person" });
+    await expect(shown()).toHaveText(["By person"]);
+    await select.selectOption({ label: "An agent, on its own" });
+    await expect(shown()).toHaveText(["By agent"]);
+    await select.selectOption({ label: "An agent, for a person" });
+    await expect(shown()).toHaveText(["For person"]);
+    await expect(page.locator(".creator-filter")).toHaveClass(/active/);
+    await expect
+      .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters.created_by)
+      .toBe("agent-for");
+    // Saved with the board, so another browser sees it too; a named value set
+    // over the API shows as it is.
+    await request.put(`/api/boards/${f.boardId}/filters`, { data: { created_by: "human:You" } });
+    const other = await browser.newContext();
+    const page2 = await other.newPage();
+    await open(page2, f.boardId);
+    await expect(page2.locator("[data-created-by]")).toHaveValue("human:You");
+    await expect(page2.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
+    await page2.click("[data-filter-reset]");
+    await expect(page2.locator("[data-created-by]")).toHaveValue("");
+    await expect(page2.locator('[data-dropzone="todo"] .card-title')).toHaveCount(3);
+    await expect
+      .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters.created_by)
+      .toBeNull();
+    await other.close();
+  });
+
+  test("on a phone Created by fits in the filter bar and filters", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "By agent", column: "todo", tagged: true }]);
+    await request.post(`/api/boards/${f.boardId}/cards`, {
+      data: { title: "By person", column_id: "todo" },
+      headers: { "X-Evelane-Client": "web" },
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    const box = (await page.locator(".creator-filter").boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    await page.locator("[data-created-by]").selectOption("human");
+    await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
   });
 
   test("a saved filter on a deleted tag is ignored", async ({ page, request }) => {
@@ -593,7 +645,7 @@ test.describe("card log", () => {
       id: number;
       kind: string;
       text: string;
-      author: string;
+      author: string | null;
       edited_at: string | null;
       edited_by: string | null;
     }[];
@@ -661,6 +713,106 @@ test.describe("card log", () => {
     await page.check("#log-details");
     await expect(page.locator('#log-list .log-entry[data-kind="moved"] .log-author')).toHaveText("Agent, for You");
     await expect(page.locator('#log-list .log-entry[data-kind="created"] .log-author')).toHaveText("Agent");
+  });
+
+  test("names the person from Settings and agents by their header, in the log and History", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    try {
+      await open(page, f.boardId, { sidebarOpen: true });
+      await page.click("#settings-toggle");
+      await expect(page.locator("#popover .settings")).toBeVisible();
+      await expect(page.locator("#settings-toggle")).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator("#settings-name")).toBeFocused();
+      await expect(page.locator("#settings-name")).toHaveValue("You");
+      await page.fill("#settings-name", "  Ada ");
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#toast-message")).toHaveText("Settings saved");
+      expect((await (await request.get("/api/settings")).json()).person_name).toBe("Ada");
+      // Escape drops a draft and gives focus back to the button.
+      await page.fill("#settings-name", "Bob");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#popover")).toBeHidden();
+      await expect(page.locator("#settings-toggle")).toBeFocused();
+      expect((await (await request.get("/api/settings")).json()).person_name).toBe("Ada");
+
+      const agent = { "X-Evelane-Agent": "tool/model", "X-Evelane-Session": "s-e2e", "X-Evelane-On-Behalf": "user" };
+      await request.patch(`/api/cards/${f.cards.A}`, { data: { column_id: "done" }, headers: agent });
+      await card(page, "done", "A").click();
+      await page.fill("#log-text", "mine");
+      await page.click("#log-add");
+      await expect(entries(page).locator(".log-author")).toHaveText("Ada");
+      await page.check("#log-details");
+      const moved = page.locator('#log-list .log-entry[data-kind="moved"] .log-author');
+      await expect(moved).toHaveText("Agent tool/model, for Ada");
+      await expect(moved.locator(".actor-kind")).toHaveText("Agent"); // the kind, not just a name
+      await expect(moved).toHaveAttribute("title", "Session s-e2e");
+      await page.keyboard.press("Escape");
+      await page.click("#history-toggle");
+      await expect(page.locator(".changes-table .col-who").filter({ hasText: "for Ada" })).toHaveText(["Agent tool/model, for Ada"]);
+    } finally {
+      await request.patch("/api/settings", { data: { person_name: "You" } });
+    }
+  });
+
+  test("the backup folder is set in Settings: a refused path says why, a good one shows in History", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const { data_dir } = await (await request.get("/api/info")).json();
+    const folder = `${data_dir}/backup-e2e`;
+    try {
+      await open(page, f.boardId, { sidebarOpen: true });
+      await page.click("#settings-toggle");
+      await expect(page.locator("#settings-backup")).toHaveValue("");
+      await page.fill("#settings-backup", "relative/folder");
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#settings-error")).toHaveText("backup_dir must be an absolute path");
+      await expect(page.locator("#settings-backup")).toHaveValue("relative/folder"); // kept, to fix
+      expect((await (await request.get("/api/settings")).json()).backup_dir).toBeNull();
+      await page.fill("#settings-backup", folder);
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#toast-message")).toHaveText("Backup folder set: the latest snapshot was copied there");
+      await expect(page.locator("#settings-error")).toBeHidden();
+      expect((await (await request.get("/api/settings")).json()).backup_dir).toBe(folder);
+      await page.keyboard.press("Escape");
+      await page.click("#history-toggle");
+      await expect(page.locator(".snapshots-section .data-dir")).toHaveText(`Data folder: ${data_dir}. Daily copies in ${folder}.`);
+      // Emptied, the copies stop.
+      await page.click("#settings-toggle");
+      await page.fill("#settings-backup", "");
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#toast-message")).toHaveText("Backup folder turned off");
+      await expect(page.locator(".snapshots-section .data-dir")).toContainText("No daily copies");
+    } finally {
+      await request.patch("/api/settings", { data: { backup_dir: null } });
+    }
+  });
+
+  test("on a phone Settings opens over the sidebar, inside the screen; Esc closes it first", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    try {
+      await open(page, f.boardId);
+      await page.click("#sidebar-toggle");
+      await page.click("#settings-toggle");
+      const pop = page.locator("#popover");
+      await expect(pop).toBeVisible();
+      const box = (await pop.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      // A tap inside the popover keeps the sidebar open.
+      await page.locator("#settings-name").click();
+      await expect(page.locator("#sidebar")).not.toHaveClass(/collapsed/);
+      await page.fill("#settings-name", "Ada");
+      await page.locator(".settings-title").click(); // still inside: nothing saved yet
+      await page.keyboard.press("Escape");
+      await expect(pop).toBeHidden();
+      await expect(page.locator("#sidebar")).not.toHaveClass(/collapsed/);
+      expect((await (await request.get("/api/settings")).json()).person_name).toBe("You");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#sidebar")).toHaveClass(/collapsed/);
+    } finally {
+      await request.patch("/api/settings", { data: { person_name: "You" } });
+    }
   });
 
   test("deletes a manual entry", async ({ page, request }) => {
@@ -1366,6 +1518,7 @@ test.describe("search", () => {
     expect((await (await request.get(`/api/boards/${f.boardId}`)).json()).filters).toEqual({
       with: [f.tagId],
       without: [],
+      created_by: null,
     });
 
     await page.click("[data-filter-reset]");
@@ -1840,12 +1993,29 @@ test.describe("filter bar and add column", () => {
     await expect(page.locator(".tag-reset")).toBeVisible();
   });
 
-  test("a board without tags shows no filter bar", async ({ page, request }) => {
-    const f = await setup(request, [{ title: "A", column: "todo" }]);
-    await request.delete(`/api/tags/${f.tagId}`);
-    await open(page, f.boardId);
-    await expect(page.locator(".tag-strip")).toHaveCount(0);
-  });
+  for (const size of [
+    { name: "desktop", width: 1600, height: 900 },
+    { name: "phone", width: 390, height: 844 },
+  ]) {
+    test(`a board without tags shows the filter bar with Created by only (${size.name})`, async ({ page, request }) => {
+      const f = await setup(request, [{ title: "By agent", column: "todo" }]);
+      await request.delete(`/api/tags/${f.tagId}`);
+      await request.post(`/api/boards/${f.boardId}/cards`, {
+        data: { title: "By person", column_id: "todo" },
+        headers: { "X-Evelane-Client": "web" },
+      });
+      await page.setViewportSize({ width: size.width, height: size.height });
+      await open(page, f.boardId);
+      await expect(page.locator(".tag-strip")).toHaveCount(1);
+      await expect(page.locator(".tag-strip .tag-chip")).toHaveCount(0);
+      const box = (await page.locator(".creator-filter").boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+      await page.locator("[data-created-by]").selectOption({ label: "A person" });
+      await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
+      await page.click("[data-filter-reset]");
+      await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveCount(2);
+    });
+  }
 
   test("a tag is deleted from its popover without a confirm; Undo puts it back on its cards", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
@@ -2623,7 +2793,9 @@ test.describe("history", () => {
     await expect(page.locator("#board-search-box")).toBeHidden(); // nothing to search
     await expect(page.locator(".snapshots-section .empty")).toHaveText("No snapshots of this board yet.");
     const { data_dir } = await (await request.get("/api/info")).json();
-    await expect(page.locator(".snapshots-section .data-dir")).toHaveText(`Data folder: ${data_dir}`);
+    await expect(page.locator(".snapshots-section .data-dir")).toHaveText(
+      `Data folder: ${data_dir}. No daily copies to another folder: set a backup folder in Settings, at the bottom of the sidebar.`,
+    );
 
     await page.getByRole("button", { name: "Take snapshot" }).click();
     const rows = page.locator(".snapshots-table .history-row");

@@ -155,11 +155,29 @@ describe("backup folder", () => {
     const app = createApp(createDb(":memory:"), {
       seed: false,
       snapshotDir: join(dir, "snapshots"),
-      backupDir: join(dir, "backup"),
     });
+    const json = { "Content-Type": "application/json" };
+    const set = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: json,
+      body: JSON.stringify({ backup_dir: join(dir, "backup") }),
+    });
+    expect(set.status).toBe(200);
+    expect(readdirSync(join(dir, "backup"))).toEqual([]); // no snapshot yet to copy
     const r = await app.request("/api/snapshots", { method: "POST" });
     const { id } = (await r.json()) as { id: string };
     expect(readdirSync(join(dir, "backup"))).toEqual([`${id}.db`]);
+    done();
+  });
+
+  test("the snapshot taken at start is copied there too", () => {
+    const { dir, done } = tempDir();
+    const snaps = join(dir, "snapshots");
+    const db = createDb(":memory:");
+    db.query("INSERT INTO settings (key, value) VALUES ('backup_dir', ?)").run(JSON.stringify(join(dir, "backup")));
+    const taken = takeSnapshot(db, snaps, "start");
+    createApp(db, { seed: false, snapshotDir: snaps, startSnapshot: { at: taken.created_at, reason: "start", id: taken.id, error: null } });
+    expect(readdirSync(join(dir, "backup"))).toEqual([`${taken.id}.db`]);
     done();
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { LOG_KEEP, LOG_MAX_BYTES, STATS_RETENTION_DAYS, createApp, createDb, createLogger, pruneRequestStats } from "./server";
 import {
@@ -54,6 +54,15 @@ function fresh() {
 }
 
 type Fresh = ReturnType<typeof fresh>;
+
+// A database file at an older schema version, as that Evelane created it: for
+// tests of the migrations after it.
+function createDbAt(file: string, version: number): Database {
+  const db = new Database(file, { create: true });
+  db.exec("PRAGMA foreign_keys = ON;");
+  migrate(db, MIGRATIONS.slice(0, version));
+  return db;
+}
 
 async function req(
   app: Fresh["app"],
@@ -1083,7 +1092,7 @@ describe("persistence", () => {
     expect(data.columns.map((c) => c.id)).toEqual(["backlog", "todo", "doing", "done"]);
     expect(data.cards[0].column_id).toBe("doing");
     // board_filters did not exist either: empty filter, and saving one works.
-    expect((data as unknown as { filters: unknown }).filters).toEqual({ with: [], without: [] });
+    expect((data as unknown as { filters: unknown }).filters).toEqual({ with: [], without: [], created_by: null });
     const tag = await createTag(app, 1, { name: "t" });
     expect((await req(app, "PUT", "/api/boards/1/filters", { with: [tag.id] })).status).toBe(200);
     db.close();
@@ -1158,20 +1167,85 @@ describe("schema versions", () => {
     unlinkSync(file);
   });
 
-  test("a version-0 database already in today's shape is marked version 1, its data untouched", async () => {
+  test("a version-0 database in the shape versions began with is brought up to date, its data untouched", async () => {
     const file = tempFile();
-    const old = createDb(file);
-    const app1 = createApp(old, { seed: false });
-    const board = await createBoard(app1, "Kept");
-    await createCard(app1, board.id, { title: "card" });
+    const old = createDbAt(file, 1); // the shape of every database when versions began
+    old.exec("INSERT INTO boards (name) VALUES ('Kept')");
+    old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'card')");
+    const board = { id: 1 };
     old.exec("PRAGMA user_version = 0"); // as every database was before versions
     const before = old.query("SELECT * FROM cards").all();
     old.close();
     const db = createDb(file);
-    expect(userVersion(file)).toBe(1);
+    expect(userVersion(file)).toBe(SCHEMA_VERSION);
     expect(db.query("SELECT * FROM cards").all()).toEqual(before);
     const data = (await (await req(createApp(db, { seed: false }), "GET", `/api/boards/${board.id}`)).json()) as BoardData;
     expect(data.columns.map((c) => c.title)).toEqual(["Backlog", "To Do", "In Progress", "Done"]);
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 2 turns You and Agent into actors, keeping ids, counters and revertible changes", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 1);
+    old.exec("INSERT INTO boards (id, name) VALUES (1, 'Old')");
+    old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
+    old.exec("INSERT INTO cards (id, board_id, number, column_id, position, title) VALUES (1, 1, 1, 'backlog', 0, 'Card')");
+    old.exec(`INSERT INTO card_events (id, card_id, kind, text, author, on_behalf_of, edited_at, edited_by, edited_on_behalf_of)
+      VALUES (1, 1, 'created', 'Created in Backlog', 'You', NULL, NULL, NULL, NULL),
+             (2, 1, 'note', 'by an agent', 'Agent', 'You', '2026-12-01T00:00:00Z', 'You', NULL)`);
+    old.exec("UPDATE sqlite_sequence SET seq = 10 WHERE name = 'card_events'"); // later entries were deleted
+    old.exec(`INSERT INTO changesets (id, board_id, author, on_behalf_of, session, summary, subject)
+      VALUES (7, 1, 'Agent', 'You', 's1', 'Added a note to #1 "Card"', 'Added a note to #1 "Card"')`);
+    const row = old.query("SELECT json_object('id', id, 'card_id', card_id, 'kind', kind, 'text', text, 'author', author, " +
+      "'on_behalf_of', on_behalf_of, 'created_at', created_at, 'edited_at', edited_at, 'edited_by', edited_by, " +
+      "'edited_on_behalf_of', edited_on_behalf_of) AS j FROM card_events WHERE id = 2").get() as { j: string };
+    old.query("INSERT INTO changes (changeset_id, tbl, row_key, before, after) VALUES (7, 'card_events', '[2]', NULL, ?)").run(row.j);
+    old.close();
+
+    const db = createDb(file);
+    expect(userVersion(file)).toBe(SCHEMA_VERSION);
+    const app = createApp(db, { seed: false });
+    const log = await events(app, 1);
+    expect(log.map((e) => [e.id, ...authorOf(e), e.on_behalf_of, ...editorOf(e)])).toEqual([
+      [1, "human", "You", null, null, null],
+      [2, "agent", null, "You", "human", "You"],
+    ]);
+    const cs = db.query("SELECT author_kind, author, on_behalf_of, session FROM changesets WHERE id = 7").get();
+    expect(cs).toEqual({ author_kind: "agent", author: null, on_behalf_of: "You", session: "s1" });
+    expect((db.query("SELECT COUNT(*) AS n FROM changes").get() as { n: number }).n).toBe(1); // not cascaded away
+    // The agent's session can still undo its change from before the migration.
+    const undo = await agentReq(app, "POST", "/api/boards/1/undo", undefined, { "X-Evelane-Session": "s1" });
+    expect(undo.status).toBe(200);
+    // The note is gone; the undo's own entry gets id 11: ids are never reused.
+    expect((await events(app, 1)).map((e) => [e.id, e.kind])).toEqual([
+      [1, "created"],
+      [11, "undone"],
+    ]);
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 4 adds the saved filter's created by part, empty", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 3);
+    old.exec("INSERT INTO boards (id, name) VALUES (1, 'Old')");
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1?cards=0")).json()) as { filters: unknown };
+    expect(data.filters).toEqual({ with: [], without: [], created_by: null });
+    expect((await req(app, "PUT", "/api/boards/1/filters", { created_by: "agent-own" })).status).toBe(200);
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 3 adds the settings, with their defaults", async () => {
+    const file = tempFile();
+    createDbAt(file, 2).close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
     db.close();
     unlinkSync(file);
   });
@@ -1192,6 +1266,56 @@ describe("schema versions", () => {
     expect((err as Error).message).toContain(`schema version ${SCHEMA_VERSION + 1}`);
     expect((err as Error).message).toContain("needs a newer Evelane");
     expect(userVersion(file)).toBe(SCHEMA_VERSION + 1);
+    unlinkSync(file);
+  });
+
+  test("a migration that rebuilds tables is refused if it leaves rows without their parent", () => {
+    const db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
+    const steps: Migration[] = [
+      {
+        version: 1,
+        name: "parent and child",
+        up: (d) => {
+          d.exec("CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+          d.exec("CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) ON DELETE CASCADE)");
+          d.exec("INSERT INTO parent VALUES (1); INSERT INTO child VALUES (1)");
+        },
+      },
+      {
+        version: 2,
+        name: "a rebuild that loses the parent",
+        rebuildsTables: true,
+        up: (d) => {
+          d.exec("CREATE TABLE parent_new (id INTEGER PRIMARY KEY)"); // rows not copied
+          d.exec("DROP TABLE parent; ALTER TABLE parent_new RENAME TO parent");
+        },
+      },
+    ];
+    expect(() => migrate(db, steps)).toThrow("pointing at missing rows (in child)");
+    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(1);
+    expect(db.query("SELECT COUNT(*) AS n FROM parent").get()).toEqual({ n: 1 }); // rolled back
+    expect((db.query("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys).toBe(1); // back on
+    db.close();
+  });
+
+  test("migration 2 keeps the id counters of tables left empty", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 1);
+    old.exec("INSERT INTO boards (id, name) VALUES (1, 'Old')");
+    old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
+    old.exec("INSERT INTO cards (id, board_id, number, column_id, position, title) VALUES (1, 1, 1, 'backlog', 0, 'Card')");
+    // Both tables had rows once; all of them are gone now.
+    old.exec("INSERT INTO card_events (id, card_id, kind, text, author) VALUES (40, 1, 'note', 'x', 'You')");
+    old.exec("INSERT INTO changesets (id, author) VALUES (30, 'You')");
+    old.exec("DELETE FROM card_events; DELETE FROM changesets");
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const r = await webReq(app, "POST", "/api/cards/1/events", { text: "new" });
+    expect(((await r.json()) as CardEvent).id).toBe(41);
+    expect(Number(r.headers.get("X-Evelane-Changeset"))).toBe(31);
+    db.close();
     unlinkSync(file);
   });
 
@@ -1585,14 +1709,46 @@ describe("archive", () => {
 // ---------- Board filters ----------
 
 describe("board filters", () => {
-  type Filters = { with: number[]; without: number[] };
+  type Filters = { with: number[]; without: number[]; created_by: string | null };
   const getFilters = async (app: Fresh["app"], id: number) =>
     ((await (await req(app, "GET", `/api/boards/${id}`)).json()) as { filters: Filters }).filters;
+
+  test("saves who created the cards as part of the filter; a save without it clears it", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "a" });
+    const put = (body: unknown) => req(app, "PUT", `/api/boards/${board.id}/filters`, body);
+    const r = await put({ with: [tag.id], created_by: " agent-for:Ada " });
+    expect(await r.json()).toEqual({ with: [tag.id], without: [], created_by: "agent-for:Ada" });
+    expect(await getFilters(app, board.id)).toEqual({ with: [tag.id], without: [], created_by: "agent-for:Ada" });
+    for (const bad of ["robot", 5]) {
+      const refused = await put({ created_by: bad });
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toContain("created_by");
+    }
+    expect((await getFilters(app, board.id)).created_by).toBe("agent-for:Ada"); // unchanged
+    await put({ with: [tag.id] });
+    expect((await getFilters(app, board.id)).created_by).toBeNull();
+    await put({ created_by: "human" });
+    await put({ created_by: null });
+    expect((await getFilters(app, board.id)).created_by).toBeNull();
+  });
+
+  test("a deleted board comes back with its saved created-by filter on undo", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    await req(app, "PUT", `/api/boards/${board.id}/filters`, { created_by: "human" });
+    const del = await req(app, "DELETE", `/api/boards/${board.id}`);
+    expect(del.status).toBe(200);
+    const revert = await req(app, "POST", `/api/changesets/${del.headers.get("X-Evelane-Changeset")}/revert`);
+    expect(revert.status).toBe(200);
+    expect((await getFilters(app, board.id)).created_by).toBe("human");
+  });
 
   test("a new board has an empty filter", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
-    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [], created_by: null });
   });
 
   test("saves the filter and returns it with the board", async () => {
@@ -1602,8 +1758,8 @@ describe("board filters", () => {
     const b = await createTag(app, board.id, { name: "b" });
     const r = await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id], without: [b.id] });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ with: [a.id], without: [b.id] });
-    expect(await getFilters(app, board.id)).toEqual({ with: [a.id], without: [b.id] });
+    expect(await r.json()).toEqual({ with: [a.id], without: [b.id], created_by: null });
+    expect(await getFilters(app, board.id)).toEqual({ with: [a.id], without: [b.id], created_by: null });
   });
 
   test("a save replaces the previous filter; missing lists mean empty", async () => {
@@ -1612,9 +1768,9 @@ describe("board filters", () => {
     const a = await createTag(app, board.id, { name: "a" });
     await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id] });
     await req(app, "PUT", `/api/boards/${board.id}/filters`, { without: [a.id] });
-    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [a.id] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [a.id], created_by: null });
     await req(app, "PUT", `/api/boards/${board.id}/filters`, {});
-    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [], created_by: null });
   });
 
   test("filters are kept per board", async () => {
@@ -1623,7 +1779,7 @@ describe("board filters", () => {
     const b2 = await createBoard(app, "Two");
     const t1 = await createTag(app, b1.id, { name: "t" });
     await req(app, "PUT", `/api/boards/${b1.id}/filters`, { with: [t1.id] });
-    expect(await getFilters(app, b2.id)).toEqual({ with: [], without: [] });
+    expect(await getFilters(app, b2.id)).toEqual({ with: [], without: [], created_by: null });
   });
 
   test("rejects unknown tags, other boards' tags, overlaps and non-arrays", async () => {
@@ -1637,7 +1793,7 @@ describe("board filters", () => {
     expect((await put({ with: [foreign.id] })).status).toBe(400);
     expect((await put({ with: [a.id], without: [a.id] })).status).toBe(400);
     expect((await put({ with: "a" })).status).toBe(400);
-    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [], created_by: null });
   });
 
   test("returns 404 for an unknown board", async () => {
@@ -1652,7 +1808,7 @@ describe("board filters", () => {
     const b = await createTag(app, board.id, { name: "b" });
     await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [a.id], without: [b.id] });
     await req(app, "DELETE", `/api/tags/${a.id}`);
-    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [b.id] });
+    expect(await getFilters(app, board.id)).toEqual({ with: [], without: [b.id], created_by: null });
   });
 
   test("deleting a board removes its filter rows", async () => {
@@ -1673,13 +1829,21 @@ interface CardEvent {
   card_id: number;
   kind: string;
   text: string;
-  author: string;
+  author_kind: "human" | "agent";
+  author: string | null;
+  session: string | null;
+  on_behalf_of: string | null;
   created_at: string;
   edited_at: string | null;
+  edited_by_kind: "human" | "agent" | null;
   edited_by: string | null;
-  on_behalf_of: string | null;
+  edited_session: string | null;
   edited_on_behalf_of: string | null;
 }
+
+// [kind, name] of who wrote an entry, and of who last edited it.
+const authorOf = (e: CardEvent) => [e.author_kind, e.author];
+const editorOf = (e: CardEvent) => [e.edited_by_kind, e.edited_by];
 
 async function events(app: Fresh["app"], cardId: number, all = true): Promise<CardEvent[]> {
   const r = await req(app, "GET", `/api/cards/${cardId}/events${all ? "?all=1" : ""}`);
@@ -1701,17 +1865,41 @@ describe("card log", () => {
     const b = await createBoard(app);
     const card = await createCard(app, b.id, { title: "A", column_id: "todo" });
     const log = await events(app, card.id);
-    expect(log.map((e) => [e.kind, e.text, e.author])).toEqual([["created", "Created in To Do", "Agent"]]);
+    expect(log.map((e) => [e.kind, e.text, ...authorOf(e)])).toEqual([["created", "Created in To Do", "agent", null]]);
     expect(log[0].created_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   });
 
-  test("the web client is logged as You, any other client as Agent", async () => {
+  test("the web client is logged as the person, any other client as an agent named by its headers", async () => {
     const { app } = fresh();
     const b = await createBoard(app);
     const r = await webReq(app, "POST", `/api/boards/${b.id}/cards`, { title: "A" });
     const card = (await r.json()) as Card;
     await req(app, "PATCH", `/api/cards/${card.id}`, { title: "B" });
-    expect((await events(app, card.id)).map((e) => e.author)).toEqual(["You", "Agent"]);
+    await agentReq(app, "PATCH", `/api/cards/${card.id}`, { title: "C" }, { "X-Evelane-Agent": " tool/model ", "X-Evelane-Session": "s1" });
+    expect((await events(app, card.id)).map((e) => [e.author_kind, e.author, e.session])).toEqual([
+      ["human", "You", null],
+      ["agent", null, null], // an agent that didn't name itself
+      ["agent", "tool/model", "s1"],
+    ]);
+  });
+
+  test("the person's name comes from the person_name setting, as it was at the time", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    await webReq(app, "POST", `/api/cards/${card.id}/events`, { text: "one" });
+    expect((await req(app, "PATCH", "/api/settings", { person_name: " Adriano " })).status).toBe(200);
+    await webReq(app, "POST", `/api/cards/${card.id}/events`, { text: "two" });
+    await app.request(`/api/cards/${card.id}/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Evelane-On-Behalf": "user", "X-Evelane-Agent": "a/b" },
+      body: JSON.stringify({ text: "three" }),
+    });
+    expect((await events(app, card.id, false)).map((e) => [e.text, e.author, e.on_behalf_of])).toEqual([
+      ["one", "You", null],
+      ["two", "Adriano", null],
+      ["three", "a/b", "Adriano"],
+    ]);
   });
 
   test("ignores an author field on manual entries", async () => {
@@ -1719,7 +1907,7 @@ describe("card log", () => {
     const b = await createBoard(app);
     const card = await createCard(app, b.id, { title: "A" });
     const r = await req(app, "POST", `/api/cards/${card.id}/events`, { text: "hi", author: "You" });
-    expect(((await r.json()) as CardEvent).author).toBe("Agent");
+    expect(authorOf((await r.json()) as CardEvent)).toEqual(["agent", null]);
   });
 
   test("logs moves, edits and tag changes but not reorders or no-op saves", async () => {
@@ -1793,7 +1981,7 @@ describe("card log", () => {
     const r = await webReq(app, "POST", `/api/cards/${card.id}/events`, { text: "draft" });
     const note = (await r.json()) as CardEvent;
     expect(note.edited_at).toBeNull();
-    expect(note.edited_by).toBeNull();
+    expect(editorOf(note)).toEqual([null, null]);
 
     const same = await req(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: " draft " });
     expect(((await same.json()) as CardEvent).edited_at).toBeNull(); // unchanged text is not an edit
@@ -1803,9 +1991,9 @@ describe("card log", () => {
     expect(e.status).toBe(200);
     const edited = (await e.json()) as CardEvent;
     expect(edited.text).toBe("final");
-    expect(edited.author).toBe("You");
+    expect(authorOf(edited)).toEqual(["human", "You"]);
     expect(edited.created_at).toBe(note.created_at);
-    expect(edited.edited_by).toBe("Agent");
+    expect(editorOf(edited)).toEqual(["agent", null]);
     expect(edited.edited_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
     expect((await events(app, card.id, false))[0]).toEqual(edited);
 
@@ -1813,7 +2001,7 @@ describe("card log", () => {
       text: "fixed",
       edited_by: "Agent", // ignored: the server decides
     });
-    expect(((await again.json()) as CardEvent).edited_by).toBe("You");
+    expect(editorOf((await again.json()) as CardEvent)).toEqual(["human", "You"]);
   });
 
   test("rejects editing automatic events, empty text and unknown entries", async () => {
@@ -1867,7 +2055,7 @@ describe("card log", () => {
 
   test("adds edited_at to a log created before entries could be edited", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    const old = createDb(file);
+    const old = createDbAt(file, 1);
     old.exec("DROP TABLE card_events");
     old.exec(`CREATE TABLE card_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1888,18 +2076,18 @@ describe("card log", () => {
     const [entry] = await events(app, 1);
     expect(entry.text).toBe("old entry");
     expect(entry.edited_at).toBeNull();
-    expect(entry.edited_by).toBeNull();
+    expect(editorOf(entry)).toEqual([null, null]);
     const r = await req(app, "PATCH", `/api/cards/1/events/${entry.id}`, { text: "new" });
     const edited = (await r.json()) as CardEvent;
     expect(edited.edited_at).not.toBeNull();
-    expect(edited.edited_by).toBe("Agent");
+    expect(editorOf(edited)).toEqual(["agent", null]);
     db.close();
     unlinkSync(file);
   });
 
   test("adds edited_by to a log that already has edited_at", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    createDb(file).close();
+    createDbAt(file, 1).close();
     // A plain connection: createDb's journal triggers name every column.
     const old = new Database(file);
     old.exec("ALTER TABLE card_events DROP COLUMN edited_by");
@@ -1924,7 +2112,7 @@ describe("card log", () => {
 
   test("adds the log to a database created before it existed", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    const old = createDb(file);
+    const old = createDbAt(file, 1);
     old.exec("DROP TABLE card_events");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
@@ -1956,10 +2144,10 @@ describe("card log", () => {
     const r = await behalfReq(app, "POST", `/api/cards/${card.id}/events`, { text: "approved" });
     expect(r.status).toBe(201);
     const log = await events(app, card.id);
-    expect(log.map((e) => [e.kind, e.author, e.on_behalf_of])).toEqual([
-      ["created", "Agent", null],
-      ["moved", "Agent", "You"],
-      ["note", "Agent", "You"],
+    expect(log.map((e) => [e.kind, e.author_kind, e.on_behalf_of])).toEqual([
+      ["created", "agent", null],
+      ["moved", "agent", "You"],
+      ["note", "agent", "You"],
     ]);
   });
 
@@ -1985,7 +2173,7 @@ describe("card log", () => {
     const card = await createCard(app, b.id, { title: "A" });
     await behalfReq(app, "PATCH", `/api/cards/${card.id}`, { title: "B" }, "web");
     const last = (await events(app, card.id)).at(-1)!;
-    expect([last.author, last.on_behalf_of]).toEqual(["You", null]);
+    expect([...authorOf(last), last.on_behalf_of]).toEqual(["human", "You", null]);
   });
 
   test("rejects an unknown on-behalf value without changing anything", async () => {
@@ -2019,17 +2207,17 @@ describe("card log", () => {
     const note = (await (await webReq(app, "POST", `/api/cards/${card.id}/events`, { text: "x" })).json()) as CardEvent;
     const r = await behalfReq(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: "y" });
     const edited = (await r.json()) as CardEvent;
-    expect([edited.author, edited.on_behalf_of]).toEqual(["You", null]);
-    expect([edited.edited_by, edited.edited_on_behalf_of]).toEqual(["Agent", "You"]);
+    expect([...authorOf(edited), edited.on_behalf_of]).toEqual(["human", "You", null]);
+    expect([edited.edited_by_kind, edited.edited_on_behalf_of]).toEqual(["agent", "You"]);
     const again = (await (
       await req(app, "PATCH", `/api/cards/${card.id}/events/${note.id}`, { text: "z" })
     ).json()) as CardEvent;
-    expect([again.edited_by, again.edited_on_behalf_of]).toEqual(["Agent", null]);
+    expect([again.edited_by_kind, again.edited_on_behalf_of]).toEqual(["agent", null]);
   });
 
   test("adds the on-behalf columns to a log created before them", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    createDb(file).close();
+    createDbAt(file, 1).close();
     // A plain connection: createDb's journal triggers name every column.
     const old = new Database(file);
     old.exec("ALTER TABLE card_events DROP COLUMN on_behalf_of");
@@ -2397,7 +2585,7 @@ describe("request stats", () => {
 
   test("adds the stats table to a database created before it existed", async () => {
     const file = join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
-    const old = createDb(file);
+    const old = createDbAt(file, 1);
     old.exec("DROP TABLE api_requests");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("PRAGMA user_version = 0"); // from before schema versions
@@ -2427,7 +2615,9 @@ describe("change journal", () => {
   interface Changeset {
     id: number;
     board_id: number;
-    author: string;
+    author_kind: string;
+    author: string | null;
+    session: string | null;
     on_behalf_of: string | null;
     kind: string;
     summary: string;
@@ -2455,8 +2645,8 @@ describe("change journal", () => {
       'Created #1 "Fix login"',
       'Created board "Test Board"',
     ]);
-    expect(list[0]).toMatchObject({ id: changesetOf(moved), author: "You", on_behalf_of: null, kind: "change", reverts: null, reverted_by: null });
-    expect(list[2].author).toBe("Agent");
+    expect(list[0]).toMatchObject({ id: changesetOf(moved), author_kind: "human", author: "You", on_behalf_of: null, kind: "change", reverts: null, reverted_by: null });
+    expect([list[2].author_kind, list[2].author]).toEqual(["agent", null]);
   });
 
   test("saved filters, request stats and snapshots are not journaled", async () => {
@@ -2704,7 +2894,7 @@ describe("change journal", () => {
     const m = await web(app, "PATCH", `/api/cards/${c.id}`, { title: "B" });
     const u = await agent(app, "POST", `/api/changesets/${changesetOf(m)}/revert`);
     const undo = ((await u.json()) as { changeset: Changeset }).changeset;
-    expect(undo).toMatchObject({ kind: "undo", author: "Agent", reverts: changesetOf(m) });
+    expect(undo).toMatchObject({ kind: "undo", author_kind: "agent", author: null, reverts: changesetOf(m) });
     const again = await req(app, "POST", `/api/changesets/${changesetOf(m)}/revert`);
     expect(again.status).toBe(409);
     expect(await again.text()).toBe("Already undone");
@@ -2845,6 +3035,48 @@ describe("card search", () => {
     expect(r.status).toBe(200);
     return (await r.json()) as Row[];
   };
+
+  test("created_by: who created the card, from its log; as a parameter and in the filter", async () => {
+    const { app, db } = fresh();
+    const b = await createBoard(app);
+    const post = (title: string, headers: Record<string, string>) =>
+      app.request(`/api/boards/${b.id}/cards`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ title }),
+      });
+    await req(app, "PATCH", "/api/settings", { person_name: "Ada" });
+    await post("person", { "X-Evelane-Client": "web" });
+    await post("own", { "X-Evelane-Agent": "tool/one" });
+    await post("for Ada", { "X-Evelane-Agent": "tool/two", "X-Evelane-On-Behalf": "user" });
+    const epic = await createCard(app, b.id, { title: "unnamed epic" });
+    await app.request(`/api/cards/${epic.id}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Evelane-Client": "web" },
+      body: JSON.stringify({ tasks: ["split task"] }),
+    });
+    // A card from before the log: no creation event, matches no creator.
+    db.exec(`INSERT INTO cards (board_id, number, column_id, position, title) VALUES (${b.id}, 99, 'backlog', 99, 'old')`);
+    const titles = async (qs: string) => (await search(app, b.id, qs)).map((r) => r.title).sort();
+    const param = (v: string) => titles(`?created_by=${encodeURIComponent(v)}`);
+    const filter = (v: string) => titles(`?filter=${encodeURIComponent(v)}`);
+    expect(await param("human")).toEqual(["person", "split task"]);
+    expect(await param("human:ADA")).toEqual(["person", "split task"]);
+    expect(await param("agent")).toEqual(["for Ada", "own", "unnamed epic"]);
+    expect(await param("agent:tool/one")).toEqual(["own"]);
+    expect(await param("agent-for")).toEqual(["for Ada"]);
+    expect(await param("agent-for:Ada")).toEqual(["for Ada"]);
+    expect(await param("agent-own")).toEqual(["own", "unnamed epic"]);
+    expect(await filter("created_by:agent -created_by:agent-for")).toEqual(["own", "unnamed epic"]);
+    expect(await filter('created_by:"agent:tool/two" OR created_by:human')).toEqual(["for Ada", "person", "split task"]);
+    expect(await filter("-created_by:agent -created_by:human")).toEqual(["old"]);
+    expect(await titles("?created_by=agent&filter=own")).toEqual(["own"]); // combined with AND
+    for (const qs of ["?created_by=robot", "?created_by=human:", "?filter=created_by:nobody"]) {
+      const r = await req(app, "GET", `/api/boards/${b.id}/cards${qs}`);
+      expect(r.status).toBe(400);
+      expect(await r.text()).toContain("created_by");
+    }
+  });
 
   test("lists the board's cards in board order, compact and without notes", async () => {
     const { app } = fresh();
@@ -3059,16 +3291,17 @@ describe("snapshots", () => {
       snapshot_dir: null,
       backup_dir: null,
     });
-    const configured = createApp(createDb(":memory:"), {
+    const db = createDb(":memory:");
+    db.query("INSERT INTO settings (key, value) VALUES ('backup_dir', ?)").run(JSON.stringify("/mnt/nas/evelane"));
+    const configured = createApp(db, {
       seed: false,
       dataDir: "/data/evelane",
       snapshotDir: "/data/evelane/snapshots",
-      backupDir: "/mnt/nas/evelane",
     });
     expect(await (await configured.request("/api/info")).json()).toEqual({
       data_dir: "/data/evelane",
       snapshot_dir: "/data/evelane/snapshots",
-      backup_dir: "/mnt/nas/evelane",
+      backup_dir: "/mnt/nas/evelane", // the backup_dir setting
     });
   });
 
@@ -3138,13 +3371,13 @@ describe("snapshots", () => {
       const all = (await (await req(app, "GET", `/api/cards/${id}/events?all=1`)).json()) as {
         kind: string;
         text: string;
-        author: string;
+        author_kind: string;
         on_behalf_of: string | null;
       }[];
       const last = all[all.length - 1];
       expect(last.kind).toBe("snapshot_restored");
       expect(last.text).toMatch(/^Board restored to the snapshot of \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
-      expect([last.author, last.on_behalf_of]).toEqual(["Agent", "You"]);
+      expect([last.author_kind, last.on_behalf_of]).toEqual(["agent", "You"]);
     }
     expect((await req(app, "GET", `/api/cards/${added.id}`)).status).toBe(404);
     expect(await state(app, other.id)).toEqual(otherBefore);
@@ -3310,6 +3543,115 @@ describe("snapshots", () => {
     expect(kept.query("SELECT name FROM boards ORDER BY id").all()).toEqual([{ name: "First" }, { name: "Second" }]);
     kept.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("settings", () => {
+  test("reads the defaults and saves a change", async () => {
+    const { app } = fresh();
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+    const r = await req(app, "PATCH", "/api/settings", { person_name: "  Ada  " });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ person_name: "Ada", backup_dir: null });
+    expect(await (await req(app, "PATCH", "/api/settings", {})).json()).toEqual({ person_name: "Ada", backup_dir: null }); // left out: kept
+  });
+
+  test("refuses an invalid person_name without changing anything", async () => {
+    const { app } = fresh();
+    for (const person_name of ["  ", "x".repeat(101), 5, null]) {
+      const r = await req(app, "PATCH", "/api/settings", { person_name });
+      expect(r.status).toBe(400);
+      expect(await r.text()).toContain("person_name");
+    }
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+  });
+
+  test("backup_dir: an absolute, writable folder other than the snapshots, which gets the latest snapshot at once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-backup-"));
+    try {
+      const snaps = join(dir, "snapshots");
+      const app = createApp(createDb(":memory:"), { seed: false, snapshotDir: snaps });
+      const taken = (await (await req(app, "POST", "/api/snapshots")).json()) as { id: string };
+      const file = join(dir, "a-file");
+      writeFileSync(file, "");
+      for (const [backup_dir, message] of [
+        ["relative/folder", "absolute"],
+        [snaps, "snapshots folder"],
+        [join(snaps, "inside"), "snapshots folder"],
+        [join(file, "sub"), "can't be used"],
+        [5, "backup_dir must be a string"],
+      ] as const) {
+        const r = await req(app, "PATCH", "/api/settings", { backup_dir, person_name: "Ada" });
+        expect(r.status).toBe(400);
+        expect(await r.text()).toContain(message);
+      }
+      // Nothing saved by a refused request, the name included.
+      expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+
+      const backup = join(dir, "nas", "evelane");
+      const r = await req(app, "PATCH", "/api/settings", { backup_dir: `  ${backup} ` });
+      expect(r.status).toBe(200);
+      expect(await r.json()).toEqual({ person_name: "You", backup_dir: backup });
+      expect(readdirSync(backup)).toEqual([`${taken.id}.db`]); // created, and the latest snapshot copied
+      expect(((await (await req(app, "GET", "/api/info")).json()) as { backup_dir: string }).backup_dir).toBe(backup);
+
+      for (const off of [null, ""]) {
+        await req(app, "PATCH", "/api/settings", { backup_dir: backup });
+        const r2 = await req(app, "PATCH", "/api/settings", { backup_dir: off });
+        expect(((await r2.json()) as { backup_dir: string | null }).backup_dir).toBeNull();
+      }
+      const later = (await (await req(app, "POST", "/api/snapshots")).json()) as { id: string };
+      expect(readdirSync(backup)).not.toContain(`${later.id}.db`); // off: no more copies
+      expect(existsSync(join(snaps, "inside"))).toBe(false); // a refused folder is not left behind
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.if(process.platform !== "win32")("backup_dir: a link to the snapshots folder, or into it, is refused", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-backup-"));
+    try {
+      const snaps = join(dir, "snapshots");
+      const app = createApp(createDb(":memory:"), { seed: false, snapshotDir: snaps });
+      const first = (await (await req(app, "POST", "/api/snapshots")).json()) as { id: string };
+      mkdirSync(join(snaps, "sub"));
+      symlinkSync(snaps, join(dir, "link"));
+      symlinkSync(join(snaps, "sub"), join(dir, "sublink"));
+      for (const backup_dir of [join(dir, "link"), join(dir, "sublink"), join(dir, "link", "new")]) {
+        const r = await req(app, "PATCH", "/api/settings", { backup_dir });
+        expect(r.status).toBe(400);
+        expect(await r.text()).toContain("snapshots folder");
+      }
+      expect(existsSync(join(snaps, "new"))).toBe(false);
+      await req(app, "POST", "/api/snapshots");
+      expect(readdirSync(snaps)).toContain(`${first.id}.db`); // nothing pruned
+      // A folder that holds the snapshots folder deeper down is fine: pruning
+      // only looks at the files directly in it.
+      expect((await req(app, "PATCH", "/api/settings", { backup_dir: dir })).status).toBe(200);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a person's undo and redo cover changes made under an earlier name", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    await webReq(app, "PATCH", `/api/cards/${card.id}`, { title: "B" }); // as "You"
+    await req(app, "PATCH", "/api/settings", { person_name: "Ada" });
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    expect(((await (await req(app, "GET", `/api/cards/${card.id}`)).json()) as Card).title).toBe("A");
+    await req(app, "PATCH", "/api/settings", { person_name: "Bob" });
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/redo`)).status).toBe(200);
+    expect(((await (await req(app, "GET", `/api/cards/${card.id}`)).json()) as Card).title).toBe("B");
+  });
+
+  test("settings stay out of undo and History", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const r = await webReq(app, "PATCH", "/api/settings", { person_name: "Ada" });
+    expect(r.headers.get("X-Evelane-Changeset")).toBeNull();
+    expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(409); // nothing to undo
   });
 });
 

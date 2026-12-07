@@ -12,7 +12,7 @@ const MAIN = join(import.meta.dir, "main.ts");
 let nextPort = 4900 + Math.floor(Math.random() * 500);
 
 function env(dir: string, port: number) {
-  return { ...process.env, EVELANE_DATA_DIR: dir, PORT: String(port), EVELANE_NO_OPEN: "1", EVELANE_BACKUP_DIR: "" };
+  return { ...process.env, EVELANE_DATA_DIR: dir, PORT: String(port), EVELANE_NO_OPEN: "1" };
 }
 
 // Starts the server and waits until it answers; returns it with its port.

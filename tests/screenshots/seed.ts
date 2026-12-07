@@ -226,6 +226,7 @@ async function createBoard(api: APIRequestContext, spec: BoardSpec): Promise<voi
       const headers: Record<string, string> = {};
       if (entry.by === "user") headers["X-Evelane-Client"] = "web";
       if (entry.by === "agent-for-user") headers["X-Evelane-On-Behalf"] = "user";
+      if (entry.by !== "user") headers["X-Evelane-Agent"] = "opencode/some-model"; // a realistic name length
       await json(await api.post(`/api/cards/${card.id}/events`, { data: { text: entry.text }, headers }));
     }
     if (c.archived) await json(await api.patch(`/api/cards/${card.id}`, { data: { archived: true } }));
