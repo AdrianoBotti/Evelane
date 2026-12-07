@@ -946,9 +946,11 @@ test.describe("archive", () => {
 
     // Nothing in the cells is clipped: each fits inside its cell, wrapping onto more lines.
     const cells = [rows(page).locator("td.col-tags"), rows(page).locator("td.col-column")];
+    // Polled: measured once the table's layout has settled.
     for (const cell of [...cells, rows(page).locator("td.col-date")]) {
-      const fits = await cell.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight);
-      expect(fits).toBe(true);
+      await expect
+        .poll(() => cell.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+        .toBe(true);
     }
     const tagsCell = await box(cells[0]);
     const chips = rows(page).locator(".card-tag");

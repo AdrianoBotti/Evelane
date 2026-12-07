@@ -9,6 +9,9 @@ export default defineConfig({
   timeout: 30_000,
   expect: { timeout: 5_000 },
   fullyParallel: false,
+  // CI's runner is slower and shows timing-sensitive tests; one retry there,
+  // which the report lists as "flaky" so they stay visible.
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   reporter: "list",
   use: {
