@@ -22,6 +22,7 @@ const SNAPSHOT_REASONS: Record<string, string> = {
   restore: "Before a restore",
   "cli-restore": "Before a full restore",
   move: "Before moving to the data folder",
+  update: "Before updating Evelane",
 };
 
 // Like the archive: a panel in place of the columns. Recent changes first,

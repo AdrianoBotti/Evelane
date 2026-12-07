@@ -12,8 +12,15 @@ permissions:
 # The version is the tag's, without the "v" (v1.2.3 -> 1.2.3), built into the
 # binary with --define EVELANE_VERSION (src/version.ts). A manual run, with no
 # tag, builds "dev".
+#
+# Self-update (src/update.ts): each binary carries the public key from the
+# repository variable EVELANE_UPDATE_KEY (--define EVELANE_UPDATE_KEY), and the
+# release job signs the binaries with the private key in the secret
+# EVELANE_SIGNING_KEY, publishing <binary>.sha256 and <binary>.sig next to
+# each. scripts/update-keygen.ts makes the pair; see the README's "Updating".
 env:
   RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
+  EVELANE_UPDATE_KEY: ${{ vars.EVELANE_UPDATE_KEY }}
 
 jobs:
   # The same checks as every push (ci.yml); nothing is built if they fail.
@@ -30,7 +37,7 @@ jobs:
           bun-version: "1.4.4"
       - run: bun install --frozen-lockfile
       - shell: bash
-        run: bun run bundle --define "EVELANE_VERSION=\"${RELEASE_VERSION#v}\""
+        run: bun run bundle --define "EVELANE_VERSION=\"${RELEASE_VERSION#v}\"" --define "EVELANE_UPDATE_KEY=\"${EVELANE_UPDATE_KEY}\""
       - run: ./evelane --version
       - uses: actions/upload-artifact@v4
         with:
@@ -49,7 +56,7 @@ jobs:
       # The icon can only be set when building on Windows, so it is added
       # here rather than in the script (which also cross-compiles on Linux).
       - shell: bash
-        run: bun run bundle:win --windows-icon=public/favicon.ico --define "EVELANE_VERSION=\"${RELEASE_VERSION#v}\""
+        run: bun run bundle:win --windows-icon=public/favicon.ico --define "EVELANE_VERSION=\"${RELEASE_VERSION#v}\"" --define "EVELANE_UPDATE_KEY=\"${EVELANE_UPDATE_KEY}\""
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -60,6 +67,12 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      # No `bun install` in the job that holds the signing key: the script
+      # and src/update.ts use only node: modules (a test checks it).
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -69,6 +82,13 @@ jobs:
           mkdir release
           cp dist/linux-x64/evelane dist/windows-x64/evelane.exe release/
           cd release && sha256sum evelane evelane.exe > SHA256SUMS
+      # <binary>.sha256 and <binary>.sig for the self-update. Fails, and so
+      # publishes nothing, when the secret or the variable is missing or they
+      # are not one key pair.
+      - name: Sign the binaries
+        env:
+          EVELANE_SIGNING_KEY: ${{ secrets.EVELANE_SIGNING_KEY }}
+        run: bun scripts/sign-release.ts --tag "$GITHUB_REF_NAME" release/evelane release/evelane.exe
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
@@ -76,3 +96,7 @@ jobs:
             release/evelane
             release/evelane.exe
             release/SHA256SUMS
+            release/evelane.sha256
+            release/evelane.sig
+            release/evelane.exe.sha256
+            release/evelane.exe.sig

@@ -1312,6 +1312,10 @@ select {
   display: none;
 }
 
+.settings a {
+  color: var(--fg-accent);
+}
+
 .settings-field {
   display: flex;
   flex-direction: column;

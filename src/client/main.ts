@@ -242,6 +242,7 @@ window.addEventListener("unhandledrejection", (e) => {
 async function showAppVersion() {
   try {
     const { version } = await api<{ version: string }>("/api/version");
+    state.appVersion = version;
     $("#sidebar-version").textContent = `Evelane ${version}`;
   } catch {
     // the line is decoration: leave it empty

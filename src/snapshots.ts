@@ -33,6 +33,7 @@ export const SNAPSHOT_REASONS = [
   "restore", // before restoring a board
   "cli-restore", // before restoring the whole database from the command line
   "move", // before moving the database into the data folder (src/datadir.ts)
+  "update", // before installing a new version (src/update.ts)
 ] as const;
 export type SnapshotReason = (typeof SNAPSHOT_REASONS)[number];
 

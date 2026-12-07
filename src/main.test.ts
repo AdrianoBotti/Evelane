@@ -42,6 +42,22 @@ const tempDir = () => mkdtempSync(join(tmpdir(), "evelane-main-"));
 const posix = process.platform !== "win32";
 
 describe("server process", () => {
+  test("autostart refuses to run from source: it would start bun, not the binary", () => {
+    const dir = tempDir();
+    const p = Bun.spawnSync(["bun", MAIN, "autostart", "on"], { env: { ...process.env, EVELANE_DATA_DIR: dir } });
+    expect(p.exitCode).toBe(1);
+    expect(p.stderr.toString()).toContain("autostart needs the compiled evelane binary");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("rollback refuses to run from source", () => {
+    const dir = tempDir();
+    const p = Bun.spawnSync(["bun", MAIN, "rollback"], { env: { ...process.env, EVELANE_DATA_DIR: dir } });
+    expect(p.exitCode).toBe(1);
+    expect(p.stderr.toString()).toContain("rollback is for the compiled evelane binary");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test("--version prints the version", () => {
     const out = Bun.spawnSync(["bun", MAIN, "--version"]).stdout.toString().trim();
     expect(out).toBe("evelane dev");

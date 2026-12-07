@@ -5,6 +5,7 @@ import { closePopover, renderPopover } from "./popover";
 import { state } from "./state";
 import { showToast } from "./toast";
 import type { Settings } from "./types";
+import { updateSectionHtml, wireUpdateSection } from "./update";
 
 export function renderSettingsPopover(el: HTMLElement) {
   const drafts = new Map<string, string>();
@@ -29,8 +30,10 @@ export function renderSettingsPopover(el: HTMLElement) {
       <input id="settings-backup" class="popover-name" placeholder="None" autocomplete="off" spellcheck="false" aria-describedby="settings-backup-hint settings-error" />
     </label>
     <p id="settings-backup-hint" class="hint">Another disk, a NAS or a synced folder, as a full path: it gets a copy of the latest snapshot of each day, kept for 30 days. Empty for none.</p>
-    <p id="settings-error" class="settings-error" role="alert">${state.settingsError ? esc(state.settingsError) : ""}</p>`;
+    <p id="settings-error" class="settings-error" role="alert">${state.settingsError ? esc(state.settingsError) : ""}</p>
+    ${updateSectionHtml()}`;
   el.appendChild(box);
+  wireUpdateSection(box);
   const name = box.querySelector<HTMLInputElement>("#settings-name")!;
   const folder = box.querySelector<HTMLInputElement>("#settings-backup")!;
   name.value = drafts.get(name.id) ?? state.settings?.person_name ?? "";
@@ -61,6 +64,14 @@ export function renderSettingsPopover(el: HTMLElement) {
     });
   }
   if (focusedId) box.querySelector<HTMLElement>(`#${CSS.escape(focusedId)}`)?.focus();
+  // An update button replaced by the next step (Check → Install) or disabled
+  // while it runs: focus moves to the button there now, else to the popover,
+  // so it stays open (tabbing out closes it).
+  if (focusedId && !el.contains(document.activeElement)) {
+    const next = box.querySelector<HTMLButtonElement>('button[id^="settings-update-"]:not(:disabled)');
+    if (next) next.focus();
+    else el.focus();
+  }
 }
 
 export async function loadSettings() {

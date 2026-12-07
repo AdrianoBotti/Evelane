@@ -1,16 +1,14 @@
 import type { Database } from "bun:sqlite";
 import type { SnapshotAttempt, SnapshotInfo, SnapshotReason } from "../snapshots";
 import type { Logger } from "../log";
+import type { Updater } from "../update";
 
 // The open changeset of a journaled write, for routes that revert.
 export type AppEnv = { Variables: { changeset: number } };
 
-export interface StaticAssets {
-  html: string;
-  css: string;
-  js: string;
-  favicon: string;
-}
+// The client's files when embedded (the compiled binary, scripts/embed.ts), by
+// the path they are served at ("/index.html", "/icons/icon-192.png", ...).
+export type StaticAssets = Record<string, { type: string; body: string | Uint8Array }>;
 
 export interface AppOptions {
   seed?: boolean;
@@ -30,6 +28,10 @@ export interface AppOptions {
   // Aborted when the server stops (src/main.ts): open change feeds end, so
   // the requests in flight can drain.
   signal?: AbortSignal;
+  // Self-update (src/update.ts); without it the update routes refuse.
+  updater?: Updater;
+  // Called once an update is in place: stop and start the new binary (src/main.ts).
+  onUpdated?: (version: string) => void;
 }
 
 // What the route modules (src/http/routes/) share, built once by createApp.
@@ -42,6 +44,9 @@ export interface Ctx {
   getVersion: () => number;
   // Told after every write: the new version and the cards it touched (null: anything).
   watchers: Set<(v: number, cards: number[] | null) => void>;
+  // Runs fn in turn with the write requests (one at a time), for work that
+  // must not interleave with them outside a write request's own handling.
+  exclusive: <T>(fn: () => T | Promise<T>) => Promise<T>;
   // Snapshots (src/http/snapshot-service.ts).
   snapshot: (reason: SnapshotReason) => SnapshotInfo;
   snapshotBefore: (reason: SnapshotReason) => void;

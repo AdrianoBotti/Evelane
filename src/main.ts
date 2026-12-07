@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -8,14 +9,17 @@ import { acquireLock, lockHolder } from "./lock";
 import {
   newestSnapshotUpTo,
   restoreDatabase,
+  snapshotFile,
   takeSnapshot,
   unchangedSinceLatest,
   type SnapshotAttempt,
   type SnapshotReason,
 } from "./snapshots";
-import { NewerDatabaseError, pendingMigrations } from "./db/migrations";
+import { NewerDatabaseError, pendingMigrations, SCHEMA_VERSION } from "./db/migrations";
 import { VERSION } from "./version";
 import { runApi } from "./api-cli";
+import { autostart, RESTART_EXIT_CODE } from "./autostart";
+import { createUpdater, rollback, UPDATE_PUBLIC_KEY, type UpdaterIo } from "./update";
 import { isLoopbackHost } from "./http/guard";
 
 // Set to true at build time via `--define EVELANE_COMPILED=true` (see the
@@ -63,6 +67,35 @@ if (process.argv[2] === "api") {
   process.exit(r.code);
 }
 
+// `evelane autostart [on|off|status]`: start Evelane at login (src/autostart.ts).
+if (process.argv[2] === "autostart") {
+  if (!IS_COMPILED) {
+    console.error("autostart needs the compiled evelane binary (bun run bundle), not bun running the source");
+    process.exit(1);
+  }
+  const r = autostart(process.argv.slice(3), {
+    platform: process.platform,
+    env: process.env,
+    home: homedir(),
+    execPath: process.execPath,
+    exists: existsSync,
+    mkdir: (path) => mkdirSync(path, { recursive: true }),
+    writeFile: (path, content) => writeFileSync(path, content),
+    removeFile: (path) => unlinkSync(path),
+    run: (cmd) => {
+      try {
+        const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+        return { code: p.exitCode ?? 1, out: p.stdout.toString() + p.stderr.toString() };
+      } catch (err) {
+        return { code: 1, out: `${cmd[0]}: ${errorMessage(err)}` };
+      }
+    },
+  });
+  if (r.out) process.stdout.write(r.out);
+  if (r.err) process.stderr.write(r.err);
+  process.exit(r.code);
+}
+
 mkdirSync(DATA_DIR, { recursive: true });
 
 // The data folder's lock: one server per folder, and no restore under a
@@ -95,8 +128,70 @@ if (process.argv[2] === "restore") {
   }
 }
 
+// The self-update's view of the system (src/update.ts).
+const updaterIo: UpdaterIo = {
+  version: VERSION,
+  publicKey: UPDATE_PUBLIC_KEY,
+  platform: process.platform,
+  arch: process.arch,
+  execPath: process.execPath,
+  schemaVersion: SCHEMA_VERSION,
+  fetch: (url, init) => fetch(url, init),
+  // Pipes for its output: a Windows build made with --windows-hide-console
+  // still writes to handles it is given.
+  probeVersion: async (path, timeoutMs) => {
+    try {
+      const p = Bun.spawn([path, "--version"], {
+        stdout: "pipe",
+        stderr: "ignore",
+        stdin: "ignore",
+        env: { ...process.env, EVELANE_NO_OPEN: "1" },
+      });
+      const timer = setTimeout(() => p.kill(), timeoutMs);
+      const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      clearTimeout(timer);
+      return code === 0 && out.trim() ? out : null;
+    } catch {
+      return null;
+    }
+  },
+  exists: existsSync,
+  writeFile: (path, data, mode) => {
+    writeFileSync(path, data);
+    if (mode !== undefined) chmodSync(path, mode);
+  },
+  readFile: (path) => readFileSync(path, "utf8"),
+  rename: renameSync,
+  remove: unlinkSync,
+};
+
+// `evelane rollback`: back to the program the last update replaced. Refused
+// while a server runs, and when the database is newer than that program.
+if (process.argv[2] === "rollback") {
+  if (!IS_COMPILED) {
+    console.error("rollback is for the compiled evelane binary, not bun running the source");
+    process.exit(1);
+  }
+  const lock = lockOrExit("rollback refused");
+  let schema: number | null = null;
+  if (existsSync(DB_PATH) && statSync(DB_PATH).size > 0) {
+    const raw = new Database(DB_PATH, { readonly: true });
+    schema = (raw.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    raw.close();
+  }
+  // The snapshot from before the update, or, when retention has removed it,
+  // the newest one the older program can open.
+  const findSnapshot = (named: string | null, schemaVersion: number) =>
+    (named && snapshotFile(SNAPSHOT_DIR, named) ? named : null) ?? newestSnapshotUpTo(SNAPSHOT_DIR, schemaVersion)?.id ?? null;
+  const r = rollback(updaterIo, schema, "evelane restore", findSnapshot);
+  if (r.out) process.stdout.write(r.out);
+  if (r.err) process.stderr.write(r.err);
+  lock.release();
+  process.exit(r.code);
+}
+
 // Loaded only here: `api` and the other subcommands above need no client build.
-const { FAVICON_SVG, INDEX_HTML, INDEX_JS, STYLE_CSS } = await import("./assets");
+const { ASSETS } = await import("./assets");
 
 const lock = lockOrExit("not started", { writePid: true });
 // Let go of the lock and the pid file on the way out.
@@ -196,10 +291,28 @@ const app = createApp(db, {
   host: HOST,
   dataDir: DATA_DIR,
   startSnapshot,
-  assets: IS_COMPILED
-    ? { html: INDEX_HTML, css: STYLE_CSS, js: INDEX_JS, favicon: FAVICON_SVG }
-    : undefined,
+  assets: IS_COMPILED ? ASSETS : undefined,
+  updater: IS_COMPILED ? createUpdater(updaterIo) : undefined,
+  onUpdated: (version) => void stop(`update to ${version}`, startUpdated),
 });
+
+// After an update: the new binary is at process.execPath. Under the systemd
+// unit of `evelane autostart`, exiting with RESTART_EXIT_CODE has systemd
+// start it; otherwise it is started here, detached, once this server has let
+// go of the port and the data folder.
+function startUpdated(): number {
+  if (process.platform === "linux" && process.env.EVELANE_SYSTEMD === "1") return RESTART_EXIT_CODE;
+  try {
+    spawn(process.execPath, ["--no-open"], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, EVELANE_NO_OPEN: "1" },
+    }).unref();
+  } catch (err) {
+    log("error", `could not start the updated program, start it by hand: ${errorMessage(err)}`);
+  }
+  return 0;
+}
 
 // When packaged, open the browser automatically so the user sees something
 // happen (the executable runs without a console window on Windows).
@@ -215,8 +328,11 @@ function openBrowser(url: string) {
   }
 }
 
-if (IS_COMPILED && process.env.EVELANE_NO_OPEN !== "1") {
-  setTimeout(() => openBrowser(`http://127.0.0.1:${PORT}`), 800);
+// Always localhost, the address the README and the skill give: an installed
+// app (the web app manifest) belongs to one origin, so opening another name
+// for the same server would show a page that isn't the installed app's.
+if (IS_COMPILED && process.env.EVELANE_NO_OPEN !== "1" && !process.argv.includes("--no-open")) {
+  setTimeout(() => openBrowser(`http://localhost:${PORT}`), 800);
 }
 
 let server: ReturnType<typeof Bun.serve>;
@@ -239,7 +355,8 @@ if (!isLoopbackHost(HOST)) {
 // behind them) finish, the WAL is merged into the database, and the lock and
 // pid file go. Requests still running after DRAIN_MS are cut off.
 const DRAIN_MS = 3000;
-async function stop(signal: string) {
+// `then` runs once everything is closed and gives the exit code.
+async function stop(signal: string, then: () => number = () => 0) {
   if (stopping.signal.aborted) return;
   log("info", `stopping (${signal})`);
   stopping.abort(); // ends the open change feeds
@@ -259,7 +376,7 @@ async function stop(signal: string) {
   }
   lock.release();
   log("info", "stopped");
-  process.exit(0);
+  process.exit(then());
 }
 for (const signal of STOP_SIGNALS) {
   process.off(signal, exitNow);

@@ -19,6 +19,7 @@ import { historyRoutes } from "./routes/history";
 import { snapshotRoutes } from "./routes/snapshots";
 import { systemRoutes } from "./routes/system";
 import { tagRoutes } from "./routes/tags";
+import { updateRoutes } from "./routes/update";
 import { createSnapshotService } from "./snapshot-service";
 import { recordRequests, statsRoutes } from "./stats";
 
@@ -41,7 +42,8 @@ export function createApp(
   });
 
   // On every response, refusals included; see src/http/security.ts.
-  app.use(securityHeaders(assets?.html));
+  const embeddedHtml = assets?.["/index.html"]?.body;
+  app.use(securityHeaders(typeof embeddedHtml === "string" ? embeddedHtml : undefined));
 
   // Before everything else: requests from other websites never reach a route.
   app.use(requestGuard(options.host));
@@ -67,7 +69,7 @@ export function createApp(
     await next();
     // Taking a snapshot changes no board.
     const path = c.req.path;
-    if (c.req.method === "GET" || c.res.status >= 400 || isStatsPath(path) || path === "/api/snapshots") return;
+    if (c.req.method === "GET" || c.res.status >= 400 || isStatsPath(path) || path === "/api/snapshots" || path === "/api/update") return;
     version++;
     // The journal middleware below has closed the write's changeset by now.
     const changeset = c.res.headers.get(CHANGESET_HEADER);
@@ -84,14 +86,25 @@ export function createApp(
   // changeset that is open while a handler awaits is its own; each journaled
   // write that changed something becomes one changeset.
   let writeQueue: Promise<void> = Promise.resolve();
-  app.use("/api/*", async (c, next) => {
-    const method = c.req.method;
-    if (method === "GET" || method === "HEAD") return next();
+  // Runs fn once the writes queued before it are done, holding the others.
+  const exclusive = async <T>(fn: () => T | Promise<T>): Promise<T> => {
     const previous = writeQueue;
     let release!: () => void;
     writeQueue = new Promise<void>((resolve) => (release = resolve));
     await previous;
     try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method;
+    if (method === "GET" || method === "HEAD") return next();
+    // An update's download can take a while and changes no board: it doesn't
+    // hold up the writes; its snapshot and swap take their turn (ctx.exclusive).
+    if (c.req.path === "/api/update") return next();
+    return exclusive(async () => {
       if (!isJournaled(method, c.req.path)) return await next();
       const id = beginChangeset(db, actorOf(db, c));
       c.set("changeset", id);
@@ -106,9 +119,7 @@ export function createApp(
           log("error", `changeset ${id} not closed: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-    } finally {
-      release();
-    }
+    });
   });
 
   const snapshots = createSnapshotService(db, log, options, () => version);
@@ -119,12 +130,14 @@ export function createApp(
     snapshotDir: options.snapshotDir,
     getVersion: () => version,
     watchers,
+    exclusive,
     ...snapshots,
   };
 
   historyRoutes(app, ctx);
   snapshotRoutes(app, ctx);
   systemRoutes(app, ctx);
+  updateRoutes(app, ctx);
   feedRoutes(app, ctx);
   boardRoutes(app, ctx);
   columnRoutes(app, ctx);
@@ -135,16 +148,13 @@ export function createApp(
   statsRoutes(app, ctx);
 
   if (assets) {
-    app.get("/", (c) => c.html(assets.html));
-    app.get("/style.css", (c) =>
-      c.body(assets.css, 200, { "Content-Type": "text/css; charset=utf-8" }),
-    );
-    app.get("/index.js", (c) =>
-      c.body(assets.js, 200, { "Content-Type": "application/javascript; charset=utf-8" }),
-    );
-    app.get("/favicon.svg", (c) =>
-      c.body(assets.favicon, 200, { "Content-Type": "image/svg+xml; charset=utf-8" }),
-    );
+    // "/" is the page; every other file at its own path.
+    app.get("*", (c, next) => {
+      const file = assets[c.req.path === "/" ? "/index.html" : c.req.path];
+      if (!file) return next();
+      const headers = { "Content-Type": file.type };
+      return typeof file.body === "string" ? c.body(file.body, 200, headers) : c.body(file.body as Uint8Array<ArrayBuffer>, 200, headers);
+    });
   } else {
     app.use("*", serveStatic({ root: "./public" }));
     app.get("*", serveStatic({ path: "./public/index.html" }));

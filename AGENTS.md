@@ -54,6 +54,7 @@ Tags classify cards, for searching and filtering. They never record status or de
 - `bun run e2e` — Playwright UI suite (`tests/e2e/*.e2e.ts`, headless Chromium); runs 4 parallel workers, each with its own throwaway server (ports 4850 and up, in-memory database), never the real one; `E2E_WORKERS` changes the count. First time on a machine: `bunx playwright install chromium`
 - `bun run screenshots` — capture every screen and state of the UI at HD, 2K and phone size for design review (`tests/screenshots/`, same throwaway server as e2e, port 4849). Output in `screenshots/<set>/<size>-<theme>/` (gitignored) with a `manifest.json` describing each shot; `SHOTS_SET` names the set (default `current`)
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
+- `bun run icons` — render `public/icons/*.png` from `public/favicon.svg` (only after changing the SVG)
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
 - `bun run api GET /api/...` — the `evelane api` subcommand from source, for the board (see the skill); the compiled binary has `evelane api` (`src/api-cli.ts`)
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
@@ -71,7 +72,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 - `src/server.ts` — only re-exports the entry points (`createApp`, `createDb`, `seed`, `createLogger`, header names); the code is in the modules below
 - `src/http/app.ts` — `createApp`: the middleware (request log, guard, stats, on-behalf check, change feed, journal/write queue) and the registration of the route modules; `context.ts` (`Ctx`, options, `AppEnv`) is what the modules share
-- `src/http/routes/` — the routes, one module per group: `boards`, `columns`, `cards` (search, create, patch, split, delete), `archive` (bulk), `tags`, `events` (card log), `history` (changesets, undo/redo), `snapshots`, `system` (version, info, settings), `feed` (`/api/changes`); find a route with `grep -rn '"/api/...' src/http/routes`
+- `src/http/routes/` — the routes, one module per group: `boards`, `columns`, `cards` (search, create, patch, split, delete), `archive` (bulk), `tags`, `events` (card log), `history` (changesets, undo/redo), `snapshots`, `system` (version, info, settings), `update` (self-update), `feed` (`/api/changes`); find a route with `grep -rn '"/api/...' src/http/routes`
 - `src/http/stats.ts` (request stats: recording, routes, pruning), `actor.ts` (headers, who is acting), `helpers.ts` (shared queries), `snapshot-service.ts` (taking, backing up and hourly snapshots)
 - `src/db/` — `schema.ts`, `migrations.ts`, `create.ts` (`createDb`), `seed.ts`, `rows.ts` (row types), `queries.ts`, `restore-board.ts` (per-board restore); `src/log.ts` — the file logger
 - `src/db/schema.ts` — the schema as migration 1 creates it; `src/db/migrations.ts` — numbered migrations on `PRAGMA user_version`, refusing a database from a newer Evelane
@@ -79,11 +80,11 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/main.test.ts` — the server process: `--version`, snapshots at start, refusing a newer database, graceful stop
 - `tests/e2e/` — Playwright UI tests and their throwaway server; config in `playwright.config.ts`
 - `src/client/` — the frontend, vanilla TypeScript, bundled from `main.ts` to `public/index.js`. `state.ts` holds all mutable state in one `state` object and `types.ts` the shared types; `api.ts` (requests), `dom.ts` (helpers), `prefs.ts`, `theme.ts`, `toast.ts`, `dialog.ts`, `popover.ts` and `settings.ts` are the leaf pieces; `board.ts`, `filters.ts`, `columns.ts`, `tags.ts`, `archive.ts`, `history.ts` and `sidebar.ts` the screens; `drawer/` the card drawer (`drawer.ts`, `log.ts`, `tags.ts`, `split.ts`); `dnd.ts` dragging, `keyboard.ts` undo/redo and key moves, `live.ts` live refresh; `main.ts` wires events and starts
-- `public/` — `index.html`, `style.css` (design tokens at the top), icons
+- `public/` — `index.html`, `style.css` (design tokens at the top), `manifest.webmanifest` (the installable app), icons (`icons/*.png` rendered from `favicon.svg` by `scripts/icons.ts`, `bun run icons`; committed)
 - `src/palette.ts` — default column and tag colors, shared by server and client
 - `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
-- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start (before a migration, or when something changed), graceful stop on SIGTERM/SIGINT, `evelane restore`, `evelane data-dir`, `evelane --version`
+- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start (before a migration, or when something changed), graceful stop on SIGTERM/SIGINT, `evelane restore`, `evelane rollback`, `evelane autostart`, `evelane data-dir`, `evelane --version`; opens `http://localhost:PORT` (one origin for the installed app)
 - `src/version.ts` — the version: `dev`, or the release tag's set by `--define EVELANE_VERSION` in `release.yml`
 - `src/datadir.ts` — the per-user data folder, and moving an older database from next to the program into it
 - `src/lock.ts` — one server per data folder: an exclusive SQLite lock on `evelane.lock`, the pid in `evelane.pid`
@@ -93,7 +94,9 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/filter.ts` — card search filter expressions (`tag:`, `column:`, `created_by:`…)
 - `src/journal.ts` — the change journal behind undo, redo and History's Revert: TEMP triggers record each write request's row changes as a changeset; reverting refuses when a changed field was changed again since
 - `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/db/restore-board.ts`
-- `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
+- `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary: every file in `public/` by its served path, binary files as base64
+- `src/autostart.ts` — `evelane autostart on|off`: a systemd user unit on Linux, a Startup-folder shortcut on Windows; all system access injected (tests in `src/autostart.test.ts`)
+- `src/update.ts` — the self-update (on demand, GitHub Releases, Ed25519 signatures with the public key from `--define EVELANE_UPDATE_KEY`) and `evelane rollback`; network and file access injected, fakes in `src/update-fakes.ts`. `scripts/update-keygen.ts` makes the key pair, `scripts/sign-release.ts` signs release binaries (`release.yml`)
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them
 - `agents/implementer.md` — the batch implementer: builds agreed cards from a short handoff, without committing or reviewing

@@ -14,7 +14,8 @@ A self-hosted Kanban board. One board per project, customizable columns, drag-an
 - Snapshots of the whole database (at start, hourly, before deletes): restore one board from any of them
 - Light and dark themes, following the system or your choice; a phone layout
 - An HTTP API and an agent skill, so AI agents can work on the board alongside you
-- Data stays local — nothing leaves your machine
+- Data stays local — nothing leaves your machine (checking for updates asks GitHub, and only when you press the button)
+- Installs as an app in its own window, starts at login if you want, and updates itself on request
 
 ## Tech stack
 
@@ -54,6 +55,7 @@ Open http://localhost:4747.
 | `bun run install-agent-assets` | Install the agent skill and subagents into local agent tools |
 | `bun run bundle` | Build a single Linux executable (`./evelane`) |
 | `bun run bundle:win` | Cross-compile a single Windows executable (`./evelane.exe`) |
+| `bun run icons` | Render the app icons in `public/icons/` from `public/favicon.svg` (after changing the SVG) |
 
 ## Using Evelane from AI agents
 
@@ -75,7 +77,7 @@ Environment variables:
 | `PORT` | `4747` | HTTP port |
 | `HOST` | `127.0.0.1` | Bind address. Anything but a loopback address (`127.0.0.1`, `localhost`, `::1`) exposes the board on the network **without a login**: anyone who can reach the port can read, change and delete every board. Over plain HTTP from another machine, browsers don't send the header that marks the web UI, so changes made there are logged as an agent's, not yours. The server prints a warning at start when it is set so |
 | `EVELANE_DATA_DIR` | see [Data](#data) | Folder for the database, its snapshots and the log |
-| `EVELANE_NO_OPEN` | unset | Set `1` to disable auto-opening the browser (packaged builds only) |
+| `EVELANE_NO_OPEN` | unset | Set `1` to disable auto-opening the browser (packaged builds only); the `--no-open` argument does the same |
 
 The server only answers requests addressed to `localhost`, `127.0.0.1`, `[::1]` or its `HOST`, and refuses writes sent from other websites' pages, so a page open in the same browser can't change or read your boards. With `HOST=0.0.0.0` the server answers to any name, so the name check (which stops DNS rebinding) is off, and there is no login: anyone who can reach the port can use every board. The server also sends a Content-Security-Policy (only its own scripts run, no framing by other sites), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
@@ -93,6 +95,32 @@ The binary embeds the frontend, so it's a single file. On first run it creates i
 `evelane --version` prints the version, which is also served at `GET /api/version`, written to the log at start, and shown at the bottom of History. Released binaries take it from their git tag (`v0.3.0` → `0.3.0`); anything built locally says `dev`. The `version` in `package.json` is not used. Each release also publishes `SHA256SUMS`: check a download with `sha256sum --check --ignore-missing SHA256SUMS`.
 
 > **Note:** `--windows-icon` only works when compiling on Windows. The release workflow builds Windows on a `windows-latest` runner so the `.exe` gets its icon; a local cross-compile from Linux produces an icon-less `.exe`.
+
+### Signing releases (maintainers)
+
+The self-update only installs binaries signed with the project's Ed25519 key. Set it up once:
+
+1. Run `bun scripts/update-keygen.ts`. It prints a public key and a private key and writes nothing to disk.
+2. On GitHub, *Settings → Secrets and variables → Actions*: add the private key (the whole PEM block) as the **secret** `EVELANE_SIGNING_KEY`, and the public key (one base64 line) as the **variable** `EVELANE_UPDATE_KEY`.
+3. Keep a backup of the private key somewhere safe, such as a password manager, and never commit it. If it is lost, releases must be signed with a new key, and every installed copy needs one manual download of a build carrying the new public key.
+
+The release workflow builds the public key into each binary and runs `scripts/sign-release.ts --tag <tag>`, which signs, for each binary, the text `evelane-update-v1`, the tag, the file name and its SHA-256 (one per line; not published, the updater rebuilds it) and publishes `evelane.sha256`, `evelane.sig`, `evelane.exe.sha256` and `evelane.exe.sig` next to the binaries. It checks each signature against the public key, so a release whose secret and variable don't belong together, or with either missing, fails instead of publishing updates nobody can install.
+
+## Installing the app
+
+Evelane can run in its own window, with its own icon in the taskbar, instead of a browser tab: it is an installable web app. In Brave, Chrome or Edge, open http://localhost:4747 and choose **Install Evelane** (the install icon at the right of the address bar, or the menu's *Cast, save and share → Install page as app* in Chrome, *Apps → Install this site as an app* in Edge, *Install Evelane* in Brave). The app opens from the Start menu, the application launcher or the desktop like any other program. Firefox doesn't install web apps; keep using a tab there.
+
+The window is still a page served by Evelane, so the server has to be running. To have it start when you log in, without opening a tab:
+
+```sh
+evelane autostart on      # Linux: a systemd user unit; Windows: a shortcut in the Startup folder
+evelane autostart off     # remove it (a server already running keeps running)
+evelane autostart         # say whether it is on
+```
+
+On Linux it writes `~/.config/systemd/user/evelane.service` (with the `PORT`, `HOST` and `EVELANE_DATA_DIR` set where you run it) and enables it; it starts at the next login, or now with `systemctl --user start evelane` once any other running Evelane is stopped. On Windows it puts `Evelane.lnk` in the Startup folder (`shell:startup`); set `PORT` and the others as user environment variables if you change them. Run it from the program you keep: the unit and the shortcut point at that file. A server started this way doesn't open a browser tab (`--no-open`, like `EVELANE_NO_OPEN=1`).
+
+Use the same address every time, `http://localhost:4747`: an installed app belongs to one address, and `http://127.0.0.1:4747` counts as a different one. The program opens `localhost` when it starts.
 
 ## Logging
 
@@ -117,6 +145,23 @@ An older Evelane kept `evelane.db` next to the program. The first start of a new
 UI layout preferences (open board, sidebar, theme) stay in the browser. Delete the database to reset. On first run a board named *Example Board* is seeded with a few sample cards. Request stats (what agents asked the API) are kept for 90 days.
 
 ## Upgrading
+
+### From Settings
+
+In the web UI's Settings, **Check for updates** asks GitHub for the latest release; nothing is checked until you press it. **Install and restart** then:
+
+1. downloads the new program for your system with its `.sha256` and `.sig`, and checks both: the signature, made with the project's Ed25519 key, covers the release's tag, the file's name and its SHA-256, and must match the public key built into the program you are running, so an unsigned download, an older release served as the newest, or another system's build is refused. It then runs the download once with `--version` and installs it only if it answers with the expected version;
+2. takes a snapshot of the database (`…_update.db` in `snapshots/`);
+3. renames the running program to `evelane.old` (`evelane.old.exe` on Windows) and puts the new one in its place;
+4. stops the server cleanly and starts the new one, without opening a browser tab; the page reloads when it answers.
+
+If the new version doesn't come back, the page says so after a while. To go back by hand when the new program won't run at all (so `evelane rollback` can't run either): stop any Evelane still running, then in the program's folder rename `evelane.old` back to `evelane` (on Windows, delete or rename `evelane.exe`, then rename `evelane.old.exe` to `evelane.exe`) and start it. The database is as the update snapshot left it unless the new version upgraded it; then restore that snapshot too, as below.
+
+To go back, stop the server and run `evelane rollback`: it puts the previous program back (the newer one becomes `evelane.old`, so running it again goes forward). If the new version upgraded the database, the old one can't open it: rollback refuses and names the snapshot taken before the update (or, if that one has aged out, the newest snapshot the old version can open). Restore it first with `evelane restore <snapshot id>` (changes made since the update are lost), then roll back.
+
+Builds made from source (`bun run bundle`, version `dev`) never update themselves: Settings says so and the API refuses. Under `evelane autostart on` on Linux, systemd starts the new version.
+
+### By hand
 
 Replace the program with the new one and start it; your data stays in the data folder. If the new version changes the database's layout, it takes a snapshot (`…_migrate.db` in `snapshots/`) and then upgrades the database at start. If that snapshot can't be taken (a full disk, a snapshots folder it can't write to), the server refuses to start rather than upgrade without a way back: free some space or fix the folder, then start it again. Stop the server first (Ctrl-C, closing it, or `bun run server stop`): it finishes the requests in flight and closes the database cleanly.
 

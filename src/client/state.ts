@@ -1,4 +1,4 @@
-import type { ArchiveSortKey, Board, BoardData, Card, CardEvent, Changeset, DrawerState, PopoverTarget, Settings, Snapshot, SnapshotAttempt } from "./types";
+import type { ArchiveSortKey, Board, BoardData, Card, CardEvent, Changeset, DrawerState, PopoverTarget, Settings, Snapshot, SnapshotAttempt, UpdateState } from "./types";
 
 export const state = {
   settings: null as Settings | null,
@@ -61,6 +61,10 @@ export const state = {
   settingsError: null as string | null,
   // Set after a save: the next render shows the saved values, not what was typed.
   settingsSaved: false,
+  // The running version (GET /api/version, read at start) and the self-update
+  // in Settings (update.ts): nothing is checked until the person asks.
+  appVersion: null as string | null,
+  update: { phase: "idle" } as UpdateState,
   // Keyboard moves run one after another, each from the board as the previous
   // one left it, so quick presses all count. A held key can't run far ahead.
   keyMoves: Promise.resolve() as Promise<void>,

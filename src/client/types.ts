@@ -51,6 +51,21 @@ export interface CardEvent {
 
 export type ActorKind = "human" | "agent";
 
+// GET /api/update: the latest release on GitHub.
+export interface UpdateCheck {
+  current: string;
+  latest: string;
+  available: boolean;
+  notes_url: string | null;
+}
+export type UpdateState =
+  | { phase: "idle" }
+  | { phase: "checking" }
+  | { phase: "checked"; check: UpdateCheck }
+  | { phase: "installing"; version: string }
+  | { phase: "restarting"; version: string }
+  | { phase: "failed"; message: string };
+
 // App-wide settings (GET /api/settings), read at start.
 export interface Settings {
   person_name: string;

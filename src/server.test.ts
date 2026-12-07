@@ -17,6 +17,8 @@ import { MIGRATIONS, NewerDatabaseError, SCHEMA_VERSION, migrate, type Migration
 import { journaledColumns } from "./journal";
 import { isLoopbackHost } from "./http/guard";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
+import { createUpdater } from "./update";
+import { fakeGithub, fakeInstall, keyPair } from "./update-fakes";
 
 // ---------- Helpers ----------
 
@@ -3607,6 +3609,176 @@ describe("snapshots", () => {
   });
 });
 
+// ---------- Self-update (src/update.ts, src/http/routes/update.ts) ----------
+
+describe("self-update", () => {
+  const NEW_BIN = new TextEncoder().encode("evelane 1.3.0 binary");
+
+  // A server whose updater talks to a fake GitHub and replaces a fake binary
+  // in a temporary folder; snapshots go to that folder too.
+  function updatable(
+    over: Parameters<typeof fakeInstall>[1] = {},
+    gh: Parameters<typeof fakeGithub>[2] = {},
+    snapshots = true,
+    limits: Parameters<typeof createUpdater>[1] = {},
+  ) {
+    const k = keyPair();
+    const github = fakeGithub(NEW_BIN, k.sign, gh);
+    const install = fakeInstall(github.fetch, { publicKey: k.pub, ...over });
+    const restarted: string[] = [];
+    const db = createDb(":memory:");
+    const app = createApp(db, {
+      seed: false,
+      snapshotDir: snapshots ? join(install.dir, "snapshots") : undefined,
+      updater: createUpdater(install.io, limits),
+      onUpdated: (v) => restarted.push(v),
+    });
+    return { app, db, github, restarted, ...install };
+  }
+
+  test("GET /api/update checks the latest release, only when asked", async () => {
+    const u = updatable();
+    expect(u.github.calls).toEqual([]); // nothing at start
+    const r = await req(u.app, "GET", "/api/update");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({
+      current: "1.2.0",
+      latest: "1.3.0",
+      available: true,
+      notes_url: "https://github.com/AdrianoBotti/Evelane/releases/tag/v1.3.0",
+    });
+    expect(u.github.calls).toEqual(["https://api.github.com/repos/AdrianoBotti/Evelane/releases/latest"]);
+    u.cleanup();
+  });
+
+  test("refuses for dev builds, builds without a key, and servers without an updater, with no request to GitHub", async () => {
+    for (const [over, text] of [
+      [{ version: "dev" }, "Updates are off for development builds"],
+      [{ publicKey: null }, "no update key"],
+    ] as const) {
+      const u = updatable(over);
+      for (const method of ["GET", "POST"]) {
+        const r = await req(u.app, method, "/api/update");
+        expect(r.status).toBe(409);
+        expect(await r.text()).toContain(text);
+      }
+      expect(u.github.calls).toEqual([]);
+      expect(u.restarted).toEqual([]);
+      u.cleanup();
+    }
+    const { app } = fresh();
+    expect((await req(app, "GET", "/api/update")).status).toBe(409);
+    expect(await (await req(app, "POST", "/api/update")).text()).toBe("Updates are not available on this server");
+  });
+
+  test("GET says when GitHub can't be reached, as a 502", async () => {
+    const u = updatable({}, { tamper: "offline" });
+    const r = await req(u.app, "GET", "/api/update");
+    expect(r.status).toBe(502);
+    expect(await r.text()).toContain("could not reach GitHub");
+    u.cleanup();
+  });
+
+  test("POST /api/update installs: verified download, an update snapshot, the swap, then the restart", async () => {
+    const u = updatable();
+    const r = await req(u.app, "POST", "/api/update");
+    expect(r.status).toBe(202);
+    const body = (await r.json()) as { version: string; snapshot: string; restarting: boolean };
+    expect(body.version).toBe("1.3.0");
+    expect(body.restarting).toBe(true);
+    expect(body.snapshot).toMatch(/_update$/);
+    expect(existsSync(join(u.dir, "snapshots", `${body.snapshot}.db`))).toBe(true);
+    expect(readFileSync(u.io.execPath, "utf8")).toBe("evelane 1.3.0 binary");
+    expect(readFileSync(join(u.dir, "evelane.old"), "utf8")).toBe("running 1.2.0");
+    expect(JSON.parse(readFileSync(join(u.dir, "evelane.old.json"), "utf8")).snapshot).toBe(body.snapshot);
+    // The snapshot is listed with its reason.
+    const list = (await (await req(u.app, "GET", "/api/snapshots")).json()) as { snapshots: { id: string; reason: string }[] };
+    expect(list.snapshots.find((s) => s.id === body.snapshot)?.reason).toBe("update");
+    // The restart comes after the response.
+    expect(u.restarted).toEqual([]);
+    await Bun.sleep(150);
+    expect(u.restarted).toEqual(["1.3.0"]);
+    u.cleanup();
+  });
+
+  test("once an update is in place, another install is refused until the restart, keeping the .old rollback needs", async () => {
+    const u = updatable();
+    expect((await req(u.app, "POST", "/api/update")).status).toBe(202);
+    const again = await req(u.app, "POST", "/api/update");
+    expect(again.status).toBe(409);
+    expect(await again.text()).toBe("Evelane is restarting to finish updating to 1.3.0");
+    expect(readFileSync(join(u.dir, "evelane.old"), "utf8")).toBe("running 1.2.0");
+    await Bun.sleep(150);
+    expect(u.restarted).toEqual(["1.3.0"]);
+    u.cleanup();
+  });
+
+  test("a GitHub that doesn't answer times out as a 502, and the next install can run", async () => {
+    const u = updatable({}, { hang: "api" }, true, { apiTimeoutMs: 50 });
+    const r = await req(u.app, "POST", "/api/update");
+    expect(r.status).toBe(502);
+    expect(await r.text()).toContain("could not reach GitHub");
+    const next = await req(u.app, "POST", "/api/update");
+    expect(await next.text()).not.toContain("already being installed");
+    u.cleanup();
+  });
+
+  test("the download doesn't hold up writes; the snapshot is taken in turn with them, after the ones before it", async () => {
+    const k = keyPair();
+    const github = fakeGithub(NEW_BIN, k.sign);
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    const install = fakeInstall(async (url, init) => {
+      if (url.endsWith("/evelane")) await gate; // the binary download waits
+      return github.fetch(url, init);
+    }, { publicKey: k.pub });
+    const app = createApp(createDb(":memory:"), {
+      seed: false,
+      snapshotDir: join(install.dir, "snapshots"),
+      updater: createUpdater(install.io),
+      onUpdated: () => {},
+    });
+    const update = req(app, "POST", "/api/update");
+    await Bun.sleep(20);
+    // A write while the download is under way goes through at once.
+    const board = await createBoard(app, "Written during the download");
+    open();
+    const r = await update;
+    expect(r.status).toBe(202);
+    const { snapshot } = (await r.json()) as { snapshot: string };
+    const snap = new Database(join(install.dir, "snapshots", `${snapshot}.db`), { readonly: true });
+    expect(snap.query("SELECT name FROM boards WHERE id = ?").get(board.id)).toEqual({ name: "Written during the download" });
+    snap.close();
+    install.cleanup();
+  });
+
+  test("POST refuses a bad signature, an up-to-date server, and a server without snapshots; the program stays", async () => {
+    for (const [gh, snapshots, status, text] of [
+      [{ tamper: "sig" as const }, true, 502, "signature doesn't match"],
+      [{ tag: "v1.2.0" }, true, 409, "already the latest version"],
+      [{}, false, 409, "Snapshots are not enabled"],
+    ] as const) {
+      const u = updatable({}, gh, snapshots);
+      const r = await req(u.app, "POST", "/api/update");
+      expect(r.status).toBe(status);
+      expect(await r.text()).toContain(text);
+      expect(readFileSync(u.io.execPath, "utf8")).toBe("running 1.2.0");
+      expect(existsSync(join(u.dir, "evelane.new"))).toBe(false);
+      expect(existsSync(join(u.dir, "evelane.old"))).toBe(false);
+      await Bun.sleep(150);
+      expect(u.restarted).toEqual([]);
+      u.cleanup();
+    }
+  });
+
+  test("an update request is not journaled", async () => {
+    const u = updatable({}, { tag: "v1.2.0" });
+    await req(u.app, "POST", "/api/update");
+    expect((u.db.query("SELECT COUNT(*) AS n FROM changesets").get() as { n: number }).n).toBe(0);
+    u.cleanup();
+  });
+});
+
 describe("settings", () => {
   test("reads the defaults and saves a change", async () => {
     const { app } = fresh();
@@ -3867,12 +4039,43 @@ describe("security headers", () => {
   });
 
   test("the embedded page (the compiled binary) gets the hash of its own inline script", async () => {
-    const assets = { html: "<!doctype html><script>var a = 1;</script><script src=\"/index.js\"></script>", css: "", js: "", favicon: "" };
+    const html = "<!doctype html><script>var a = 1;</script><script src=\"/index.js\"></script>";
+    const assets = {
+      "/index.html": { type: "text/html; charset=utf-8", body: html },
+      "/index.js": { type: "application/javascript; charset=utf-8", body: "" },
+    };
     const app = createApp(createDb(":memory:"), { assets });
     const r = await app.request("/");
-    expect(await r.text()).toBe(assets.html);
+    expect(await r.text()).toBe(html);
     expect(expectHardened(r).get("script-src")).toEqual(["'self'", sha256("var a = 1;")]);
+    expect(expectHardened(r).get("manifest-src")).toEqual(["'self'"]);
     expectHardened(await app.request("/index.js"));
+  });
+
+  test("the embedded files are served at their paths with their types, binary ones byte for byte", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 255]);
+    const assets = {
+      "/index.html": { type: "text/html; charset=utf-8", body: "<!doctype html>" },
+      "/manifest.webmanifest": { type: "application/manifest+json; charset=utf-8", body: '{"name":"Evelane"}' },
+      "/icons/icon-192.png": { type: "image/png", body: png },
+    };
+    const app = createApp(createDb(":memory:"), { assets });
+    const icon = await app.request("/icons/icon-192.png");
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("Content-Type")).toBe("image/png");
+    expect(new Uint8Array(await icon.arrayBuffer())).toEqual(png);
+    const manifest = await app.request("/manifest.webmanifest");
+    expect(manifest.headers.get("Content-Type")).toBe("application/manifest+json; charset=utf-8");
+    expect(await manifest.json()).toEqual({ name: "Evelane" });
+    expect(await (await app.request("/index.html")).text()).toBe("<!doctype html>");
+    expect((await app.request("/icons/nothing.png")).status).toBe(404);
+  });
+
+  test("scripts/embed.ts embeds every file of public/, the manifest and icons included", () => {
+    const generated = readFileSync(join(import.meta.dir, "assets.ts"), "utf8");
+    for (const path of ["/index.html", "/index.js", "/style.css", "/favicon.svg", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-512.png"]) {
+      expect(generated).toContain(`${JSON.stringify(path)}: {`);
+    }
   });
 
   test("API responses and refusals carry the headers too", async () => {

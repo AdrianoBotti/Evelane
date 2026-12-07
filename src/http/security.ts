@@ -31,6 +31,8 @@ export function contentSecurityPolicy(html: string): string {
     "style-src-attr 'unsafe-inline'",
     "img-src 'self'",
     "connect-src 'self'",
+    // The web app manifest (public/manifest.webmanifest), for installing the app.
+    "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
