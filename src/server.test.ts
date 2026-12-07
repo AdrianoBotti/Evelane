@@ -2905,6 +2905,100 @@ describe("card search", () => {
     expect((await req(app, "GET", "/api/boards/999/cards")).status).toBe(404);
   });
 
+  test("filter expressions: and, or, not, grouping, with the other parameters", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const ux = await createTag(app, b.id, { name: "ux" });
+    const mobile = await createTag(app, b.id, { name: "mobile" });
+    const bug = await createTag(app, b.id, { name: "Phase 1 — Core" });
+    const a = await createCard(app, b.id, { title: "A", tag_ids: [ux.id] });
+    const m = await createCard(app, b.id, { title: "M", notes: "Élan", tag_ids: [ux.id, mobile.id], column_id: "todo" });
+    const p = await createCard(app, b.id, { title: "P", tag_ids: [bug.id] });
+    const ids = async (qs: string) => (await search(app, b.id, qs)).map((r) => r.id);
+    const f = (expr: string) => `?filter=${encodeURIComponent(expr)}`;
+    expect(await ids(f("tag:ux -tag:mobile"))).toEqual([a.id]);
+    expect(await ids(f("tag:mobile OR tag:\"Phase 1 — Core\""))).toEqual([p.id, m.id]);
+    expect(await ids(f("(tag:ux OR tag:mobile) column:\"To Do\""))).toEqual([m.id]);
+    expect(await ids(f("-tag:ux -tag:mobile"))).toEqual([p.id]);
+    expect(await ids(f("elan"))).toEqual([m.id]);
+    expect(await ids(`${f("tag:ux")}&column=todo`)).toEqual([m.id]);
+    expect(await ids("?q=elan")).toEqual([m.id]); // q ignores accents and case too
+    expect(await ids("?q=%C3%89LAN")).toEqual([m.id]);
+    await req(app, "PATCH", `/api/cards/${p.id}`, { archived: true });
+    expect(await ids(f("number:" + p.number))).toEqual([]);
+    expect(await ids(f("archived:1"))).toEqual([p.id]);
+    expect(await ids(f("archived:all tag:\"Phase 1 — Core\""))).toEqual([p.id]);
+    expect((await req(app, "GET", `/api/boards/${b.id}/cards${f("archived:all")}&archived=0`)).status).toBe(400);
+    expect(await ids(`${f("tag:ux")}&archived=0`)).toEqual([a.id, m.id]);
+    expect(await ids(`${f("tag:ux")}&number=${m.number}`)).toEqual([m.id]);
+    for (const bad of ["tag:nope", "column:nope", "(tag:ux", "tag:ux)", "foo:bar", "number:x"]) {
+      const r = await req(app, "GET", `/api/boards/${b.id}/cards${f(bad)}`);
+      expect(r.status).toBe(400);
+    }
+  });
+
+  test("plain parameters give the same results with and without a filter, and tag names beat ids", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await createTag(app, b.id, { name: "t" });
+    const a = await createCard(app, b.id, { title: "Café", notes: "x", tag_ids: [t.id] });
+    const n = await createCard(app, b.id, { title: "Other", column_id: "todo" });
+    const ids = async (qs: string) => (await search(app, b.id, qs)).map((r) => r.id);
+    expect(await ids(`?number=${n.number}`)).toEqual([n.id]);
+    expect(await ids(`?column=todo`)).toEqual([n.id]);
+    expect(await ids(`?tag=${t.id}&q=CAFE`)).toEqual([a.id]);
+    expect(await ids(`?tag=${t.id}&filter=cafe`)).toEqual([a.id]);
+    expect(await ids(`?filter=`)).toEqual([a.id, n.id]);
+    const numeric = await createTag(app, b.id, { name: String(t.id + 1000) });
+    const withNumeric = await createCard(app, b.id, { title: "N", tag_ids: [numeric.id] });
+    expect(await ids(`?filter=tag:${t.id + 1000}`)).toEqual([withNumeric.id]);
+    expect(await ids(`?filter=tag:${t.id}`)).toEqual([a.id]);
+  });
+
+  test("filter length and nesting are capped", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const get = (expr: string) => req(app, "GET", `/api/boards/${b.id}/cards?filter=${encodeURIComponent(expr)}`);
+    expect((await get("(".repeat(20000))).status).toBe(400);
+    expect((await get("-".repeat(100000) + "a")).status).toBe(400);
+    expect((await get("a ".repeat(1500))).status).toBe(400);
+    expect((await get("(".repeat(60) + "a" + ")".repeat(60))).status).toBe(400);
+    expect((await get("(".repeat(40) + "a" + ")".repeat(40))).status).toBe(200);
+  });
+
+  test("lean reads: board without cards, compact card writes, last log entries", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const tag = await createTag(app, b.id, { name: "t" });
+    const card = await createCard(app, b.id, { title: "one", notes: "n", tag_ids: [tag.id] });
+    const full = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as any;
+    expect(full.cards.length).toBe(1);
+    const lean = (await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as any;
+    expect(lean.cards).toBeUndefined();
+    expect(lean.columns).toEqual(full.columns);
+    expect(lean.tags).toEqual(full.tags);
+    expect(lean.tags[0].count).toBe(1);
+    expect(lean.filters).toEqual(full.filters);
+    expect(lean.archived_count).toBe(0);
+    const patched = (await (await req(app, "PATCH", `/api/cards/${card.id}?compact=1`, { title: "two" })).json()) as any;
+    expect(patched.title).toBe("two");
+    expect("notes" in patched).toBe(false);
+    expect(patched.tag_ids).toEqual([tag.id]);
+    const patchedFull = (await (await req(app, "PATCH", `/api/cards/${card.id}`, { title: "three" })).json()) as any;
+    expect(patchedFull.notes).toBe("n");
+    const made = await req(app, "POST", `/api/boards/${b.id}/cards?compact=1`, { title: "new", notes: "x" });
+    expect(made.status).toBe(201);
+    expect("notes" in ((await made.json()) as any)).toBe(false);
+    for (const t of ["a", "b", "c"]) await req(app, "POST", `/api/cards/${card.id}/events`, { text: t });
+    const last = (await (await req(app, "GET", `/api/cards/${card.id}/events?last=2`)).json()) as any[];
+    expect(last.map((e) => e.text)).toEqual(["b", "c"]);
+    expect((await req(app, "GET", `/api/cards/${card.id}/events?last=0`)).status).toBe(400);
+    expect((await req(app, "GET", `/api/cards/${card.id}/events?last=x`)).status).toBe(400);
+    const huge = await req(app, "GET", `/api/cards/${card.id}/events?last=${"9".repeat(400)}`);
+    expect(huge.status).toBe(200);
+    expect(((await huge.json()) as any[]).length).toBe(3);
+  });
+
   test("reads one full card, archived or not", async () => {
     const { app } = fresh();
     const b = await createBoard(app);

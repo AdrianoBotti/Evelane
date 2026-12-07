@@ -1,4 +1,5 @@
 import { MAX_CHANGESETS_PER_BOARD, MAX_TAGS_PER_CARD } from "../limits";
+import { foldText } from "../text";
 import { COLUMN_PALETTE, PALETTE, TAG_PALETTE } from "../palette";
 
 interface Board {
@@ -509,13 +510,13 @@ function resetFilters() {
 // Every term must match: the card's title, notes or tag names (case ignored),
 // or its number: "12" matches card #12 as well as text, "#12" only the number.
 function searchTerms(): string[] {
-  return search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return foldText(search.trim()).split(/\s+/).filter(Boolean);
 }
 
 function matchesSearch(card: Card, terms: string[]): boolean {
   if (terms.length === 0) return true;
   const tagNames = card.tag_ids.map((id) => current?.tags.find((t) => t.id === id)?.name ?? "");
-  const text = [card.title, card.notes, ...tagNames].join("\n").toLowerCase();
+  const text = foldText([card.title, card.notes, ...tagNames].join("\n"));
   return terms.every((term) => {
     const num = /^(#?)(\d+)$/.exec(term);
     if (num && card.number === Number(num[2])) return true;

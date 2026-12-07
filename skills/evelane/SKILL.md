@@ -40,16 +40,17 @@ Do **not** assume column names or ids. Every board defines its own columns, and 
 
 Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`. Each has an `id` (opaque string — use it in `column_id` fields), a `title` and a `color`. Pick a column by the role the project describes ("the in-progress column", "the review column"), matching on `title`. If the right column is unclear, ask.
 
-`GET /api/boards/:id` returns `{board, columns, cards, tags, filters, archived_count}`: every card on the board with its notes, ordered by column then position, each with `number` and `tag_ids`; the board's tags with a `count` of cards on the board and `archived` (true when the tag has cards and all of them are archived; it comes back on its own when one of them is restored or a card on the board gets it); archived cards are left out. It is the largest response: read it once for the columns and tags, then use card search below instead of reading it again.
+`GET /api/boards/:id` returns `{board, columns, cards, tags, filters, archived_count}`: every card on the board with its notes, ordered by column then position, each with `number` and `tag_ids`; the board's tags with a `count` of cards on the board and `archived` (true when the tag has cards and all of them are archived; it comes back on its own when one of them is restored or a card on the board gets it); archived cards are left out. It is the largest response and grows with every card: for the columns and tags add `?cards=0`, which leaves `cards` out and keeps the rest; then use card search below instead of reading the cards.
 
 ## Cards
 
 Each card has two identifiers. `id` is global and is what every `/api/cards/:id` route takes. `number` is the card's number on its own board (1, 2, 3...; never reused after a delete): the UI shows it as `#number`, and that is what the user means by "#12". Map a number to an `id` with card search (`?number=12`); never send a number where an `id` is expected.
 
-- `GET /api/boards/:id/cards` — card search: compact rows `{id, number, column_id, title, archived_at, tag_ids}`, without notes, in board order. Filters, all optional and combined with AND: `q` (text in title or notes, case-insensitive), `number` (`12` or `#12`), `column` (column id), `tag` (tag id; repeat it to require several), `archived` (`0` on the board, the default; `1` archived only; `all` both). Use it to find a card instead of reading the whole board or archive
+- `GET /api/boards/:id/cards` — card search: compact rows `{id, number, column_id, title, archived_at, tag_ids}`, without notes, in board order. Filters, all optional and combined with AND: `filter` (an expression, below), `q` (text in title or notes, case and accents ignored), `number` (`12` or `#12`), `column` (column id), `tag` (tag id; repeat it to require several), `archived` (`0` on the board, the default; `1` archived only; `all` both). Use it to find a card instead of reading the whole board or archive.
+  `filter` takes terms ANDed together, `OR`, parentheses, `-` to negate: `tag:` (name or id), `column:` (id or title), `number:`, `archived:0|1|all` (when present it replaces the default `archived=0`), and plain words searched in title and notes. Only uppercase `OR`/`AND` are operators; quote values with spaces, parentheses or colons (a tag name wins over an id); `archived:` in the filter and the `archived` parameter together are a 400; at most 2000 characters and 50 levels of nesting. Example: `(tag:bug OR tag:enhancement) column:"To Do" "log in"`. An unknown tag or column or a bad expression is a 400 naming it
 - `GET /api/cards/:id` — one card in full: `{id, board_id, number, column_id, position, title, notes, archived_at, tag_ids}`
-- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without `column_id` the card goes to the board's first column, and an unknown one is refused (400); appended at the end
-- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `position` is the 0-based index among the other cards of the target column (an integer, clamped); an unknown `column_id` is refused (400); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list; `archived` is in reference.md
+- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without `column_id` the card goes to the board's first column, and an unknown one is refused (400); appended at the end; `?compact=1` returns the card without `notes`
+- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `position` is the 0-based index among the other cards of the target column (an integer, clamped); an unknown `column_id` is refused (400); sending `column_id` alone moves the card to the end of that column; `?compact=1` returns the card without `notes`; `tag_ids` replaces the whole tag list; `archived` is in reference.md
 - `DELETE /api/cards/:id` — deletes the card and its log; prefer archiving (reference.md)
 
 Tags are per board, at most 10 per card. Their ids and names are in the board response.
@@ -61,7 +62,7 @@ Tags are per board, at most 10 per card. Their ids and names are in the board re
 
 Each card has a log, oldest first, not included in the board response. The server writes automatic events itself (created, moved to another column, title, notes or tags changed, split, archived, restored); you add notes.
 
-- `GET /api/cards/:id/events` — the card's notes; `?all=1` also returns the automatic events. Each entry is `{id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of}`; `kind` is `note` for notes, otherwise the event's kind; times are UTC ISO 8601; `author` is set by the server: `You` for the web UI, `Agent` for any other client (including you)
+- `GET /api/cards/:id/events` — the card's notes; `?all=1` also returns the automatic events; `?last=N` only the newest N. Each entry is `{id, card_id, kind, text, author, on_behalf_of, created_at, edited_at, edited_by, edited_on_behalf_of}`; `kind` is `note` for notes, otherwise the event's kind; times are UTC ISO 8601; `author` is set by the server: `You` for the web UI, `Agent` for any other client (including you)
 - `POST /api/cards/:id/events` — add a note `{text}` (plain text) → the entry, 201
 
 Editing and deleting notes: reference.md.
@@ -81,9 +82,10 @@ One command, starting with the `EV` line; each later line is an independent exam
 ```sh
 EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
 curl -s "${EV[@]}" 'http://localhost:4747/api/boards?name=MyProject'                      # find the board
-curl -s "${EV[@]}" http://localhost:4747/api/boards/<board-id>                            # columns and tags, once
+curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>?cards=0'                 # columns and tags, once
 curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?number=12'          # card #12
 curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?q=login&archived=all'
+curl -s "${EV[@]}" -G http://localhost:4747/api/boards/<board-id>/cards --data-urlencode 'filter=tag:ux -tag:mobile -tag:desktop'   # ux cards without a platform
 curl -s "${EV[@]}" -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<column-id>","position":0}'   # move to the top of a column
 curl -s "${EV[@]}" -H 'X-Evelane-On-Behalf: user' -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<done-column-id>"}'   # the user approved
 curl -s "${EV[@]}" -X POST http://localhost:4747/api/boards/<board-id>/cards -d '{"title":"Task","column_id":"<column-id>","tag_ids":[<tag-id>]}'

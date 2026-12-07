@@ -6,6 +6,8 @@ import { Database } from "bun:sqlite";
 import { appendFileSync, copyFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_TAGS_PER_CARD } from "./limits";
+import { FilterError, compileFilter, textMatches } from "./filter";
+import { foldText } from "./text";
 import { BadRequest, jsonBody, optBool, optIdList, optInt, optString, optStringList } from "./http/body";
 import { requestGuard } from "./http/guard";
 import { TAG_PALETTE } from "./palette";
@@ -269,6 +271,14 @@ function tagNames(db: Database, ids: number[]): string[] {
     const row = db.query("SELECT name FROM tags WHERE id = ?").get(id) as { name: string } | undefined;
     return row?.name ?? `#${id}`;
   });
+}
+
+// ?compact=1 on a card write leaves the notes out of the response (the caller
+// just sent them, or does not need them back).
+function compactCard<T extends { notes: string }>(c: Context, card: T): Omit<T, "notes"> | T {
+  if (!["1", "true"].includes(c.req.query("compact") ?? "")) return card;
+  const { notes: _notes, ...rest } = card;
+  return rest;
 }
 
 function boardColumns(db: Database, boardId: number): ColumnRow[] {
@@ -1092,16 +1102,22 @@ export function createApp(
       | BoardRow
       | undefined;
     if (!board) return c.text("Board not found", 404);
-    const cards = db
-      .query(
-        "SELECT id, board_id, number, column_id, position, title, notes FROM cards WHERE board_id = ? AND archived_at IS NULL",
-      )
-      .all(id) as CardRow[];
-    const links = db
-      .query(
-        "SELECT ct.card_id, ct.tag_id FROM card_tags ct JOIN cards c ON c.id = ct.card_id WHERE c.board_id = ? AND c.archived_at IS NULL ORDER BY ct.card_id, ct.tag_id",
-      )
-      .all(id) as { card_id: number; tag_id: number }[];
+    // ?cards=0: columns, tags and filters only, for agents that just need those.
+    const withCards = !["0", "false"].includes(c.req.query("cards") ?? "");
+    const cards = withCards
+      ? (db
+          .query(
+            "SELECT id, board_id, number, column_id, position, title, notes FROM cards WHERE board_id = ? AND archived_at IS NULL",
+          )
+          .all(id) as CardRow[])
+      : [];
+    const links = withCards
+      ? (db
+          .query(
+            "SELECT ct.card_id, ct.tag_id FROM card_tags ct JOIN cards c ON c.id = ct.card_id WHERE c.board_id = ? AND c.archived_at IS NULL ORDER BY ct.card_id, ct.tag_id",
+          )
+          .all(id) as { card_id: number; tag_id: number }[])
+      : [];
     const tagMap = new Map<number, number[]>();
     for (const l of links) {
       const arr = tagMap.get(l.card_id) ?? [];
@@ -1139,7 +1155,7 @@ export function createApp(
     return c.json({
       board,
       columns: columns.map(({ id: cid, title, position, color }) => ({ id: cid, title, position, color })),
-      cards: cardsOut,
+      ...(withCards ? { cards: cardsOut } : {}),
       tags,
       filters: boardFilters(db, id),
       archived_count: archived,
@@ -1160,46 +1176,102 @@ export function createApp(
   });
 
   // Card search: compact rows (no notes) so agents can find a card without
-  // reading the whole board or the whole archive.
+  // reading the whole board or the whole archive. `filter` is an expression
+  // (src/filter.ts); the other parameters AND with it.
   app.get("/api/boards/:id/cards", (c) => {
     const id = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(id);
     if (!board) return c.text("Board not found", 404);
+    const filterText = c.req.query("filter") ?? "";
+    const tags = db.query("SELECT id, name FROM tags WHERE board_id = ?").all(id) as {
+      id: number;
+      name: string;
+    }[];
+    const columns = boardColumns(db, id);
+    let compiled;
+    try {
+      compiled = compileFilter(filterText, { tags, columns });
+    } catch (err) {
+      if (err instanceof FilterError) return c.text(err.message, 400);
+      throw err;
+    }
+    // archived: in the filter and the archived parameter would fight: refuse both.
+    const archivedParam = c.req.query("archived");
+    if (archivedParam !== undefined && compiled.mentionsArchived) {
+      return c.text("Give archived either as a parameter or as archived: in filter, not both", 400);
+    }
+    const archived = archivedParam ?? (compiled.mentionsArchived ? "all" : "0");
+    if (!["0", "1", "all"].includes(archived)) return c.text("archived must be 0, 1 or all", 400);
+    const q = c.req.query("q")?.trim();
+    const number = c.req.query("number");
+    if (number !== undefined && !/^#?\d+$/.test(number)) return c.text("number must be a card number", 400);
+    const column = c.req.query("column");
+    const tagParams = c.req.queries("tag") ?? [];
+    for (const tag of tagParams) if (!/^\d+$/.test(tag)) return c.text("tag must be a tag id", 400);
+
+    // The plain parameters narrow in SQL; the filter and q run on what is left.
     const where = ["c.board_id = ?"];
     const args: (string | number)[] = [id];
-    const archived = c.req.query("archived") ?? "0";
     if (archived === "0") where.push("c.archived_at IS NULL");
     else if (archived === "1") where.push("c.archived_at IS NOT NULL");
-    else if (archived !== "all") return c.text("archived must be 0, 1 or all", 400);
-    const q = c.req.query("q");
-    if (q !== undefined && q.trim() !== "") {
-      where.push("(instr(lower(c.title), lower(?)) > 0 OR instr(lower(c.notes), lower(?)) > 0)");
-      args.push(q.trim(), q.trim());
-    }
-    const number = c.req.query("number");
     if (number !== undefined) {
-      if (!/^#?\d+$/.test(number)) return c.text("number must be a card number", 400);
       where.push("c.number = ?");
       args.push(Number(number.replace("#", "")));
     }
-    const column = c.req.query("column");
     if (column !== undefined) {
       where.push("c.column_id = ?");
       args.push(column);
     }
-    for (const tag of c.req.queries("tag") ?? []) {
-      if (!/^\d+$/.test(tag)) return c.text("tag must be a tag id", 400);
+    for (const tag of tagParams) {
       where.push("EXISTS (SELECT 1 FROM card_tags ct WHERE ct.card_id = c.id AND ct.tag_id = ?)");
       args.push(Number(tag));
     }
+    const needText = Boolean(q) || compiled.usesText;
+    type Row = Pick<CardRow, "id" | "number" | "column_id" | "title" | "archived_at"> & { notes: string };
     const rows = db
       .query(
-        `SELECT c.id, c.number, c.column_id, c.title, c.archived_at FROM cards c
+        `SELECT c.id, c.number, c.column_id, c.title, ${needText ? "c.notes" : "'' AS notes"}, c.archived_at
+         FROM cards c
          LEFT JOIN columns col ON col.id = c.column_id AND col.board_id = c.board_id
          WHERE ${where.join(" AND ")} ORDER BY col.position, c.position, c.id`,
       )
-      .all(...args) as Pick<CardRow, "id" | "number" | "column_id" | "title" | "archived_at">[];
-    return c.json(rows.map((r) => ({ ...r, tag_ids: cardTagIds(db, r.id) })));
+      .all(...args) as Row[];
+    const tagsOf = (list: { id: number }[]) => {
+      const map = new Map<number, number[]>();
+      if (list.length === 0) return map;
+      const links = db
+        .query(
+          "SELECT card_id, tag_id FROM card_tags WHERE card_id IN (SELECT value FROM json_each(?)) ORDER BY card_id, tag_id",
+        )
+        .all(JSON.stringify(list.map((r) => r.id))) as { card_id: number; tag_id: number }[];
+      for (const l of links) {
+        const arr = map.get(l.card_id) ?? [];
+        arr.push(l.tag_id);
+        map.set(l.card_id, arr);
+      }
+      return map;
+    };
+    // one object per card, so its folded text is computed at most once
+    const cardsIn = rows.map((r) => ({ ...r, archived: r.archived_at !== null, tag_ids: [] as number[] }));
+    const foldedQ = q ? foldText(q) : "";
+    let kept = foldedQ ? cardsIn.filter((r) => textMatches(r, foldedQ)) : cardsIn;
+    let tagMap: Map<number, number[]> | undefined;
+    if (compiled.usesTags) {
+      tagMap = tagsOf(kept);
+      for (const r of kept) r.tag_ids = tagMap.get(r.id) ?? [];
+    }
+    kept = kept.filter((r) => compiled.test(r));
+    tagMap = tagsOf(kept);
+    return c.json(
+      kept.map((r) => ({
+        id: r.id,
+        number: r.number,
+        column_id: r.column_id,
+        title: r.title,
+        archived_at: r.archived_at,
+        tag_ids: tagMap!.get(r.id) ?? [],
+      })),
+    );
   });
 
   // Bulk archive: every card on the board with the tag and/or in the column.
@@ -1374,7 +1446,7 @@ export function createApp(
       return { id, number };
     })();
     return c.json(
-      {
+      compactCard(c, {
         id,
         board_id: boardId,
         number,
@@ -1384,7 +1456,7 @@ export function createApp(
         notes,
         archived_at: null,
         tag_ids: tagIds,
-      },
+      }),
       201,
     );
   });
@@ -1501,7 +1573,7 @@ export function createApp(
       .query("SELECT tag_id FROM card_tags WHERE card_id = ? ORDER BY tag_id")
       .all(id) as { tag_id: number }[];
     const updated = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow;
-    return c.json({ ...updated, tag_ids: tagRows.map((r) => r.tag_id) });
+    return c.json(compactCard(c, { ...updated, tag_ids: tagRows.map((r) => r.tag_id) }));
   });
 
   app.post("/api/cards/:id/split", async (c) => {
@@ -1582,12 +1654,20 @@ export function createApp(
     const card = db.query("SELECT id FROM cards WHERE id = ?").get(id);
     if (!card) return c.text("Card not found", 404);
     const all = ["1", "true"].includes(c.req.query("all") ?? "");
-    const events = db
-      .query(
-        `SELECT ${EVENT_COLUMNS} FROM card_events
-         WHERE card_id = ? ${all ? "" : "AND kind = 'note'"} ORDER BY id`,
-      )
-      .all(id) as EventRow[];
+    const last = c.req.query("last");
+    if (last !== undefined && (!/^\d+$/.test(last) || Number(last) < 1)) {
+      return c.text("last must be a positive integer", 400);
+    }
+    // ?last=N: only the newest N entries (still oldest first).
+    const events = (
+      db
+        .query(
+          `SELECT ${EVENT_COLUMNS} FROM card_events
+           WHERE card_id = ? ${all ? "" : "AND kind = 'note'"} ORDER BY id ${last ? "DESC LIMIT ?" : ""}`,
+        )
+        .all(...(last ? [id, Math.min(Number(last), 1e9)] : [id])) as EventRow[]
+    );
+    if (last) events.reverse();
     return c.json(events);
   });
 

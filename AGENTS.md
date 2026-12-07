@@ -98,13 +98,13 @@ Tags classify cards, for searching and filtering. They never record status or de
 
 | Dimension | Tags | Rule |
 |---|---|---|
-| kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them |
+| kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them; card search `filter=-tag:enhancement -tag:bug` finds them |
 | source | `AI Suggestion` | added by the agent when it creates its own proposal (see Dogfooding), never removed. A card without it is the user's |
 | epic | `Phase N — …`, or a split epic's tag | the tag is the membership: a card is in the phase or epic exactly when it has the tag |
 | area | `ux` | on every card that changes how the UI looks or behaves |
-| platform | `mobile`, `desktop` | on every `ux` card, at least one: `mobile` for the phone layout (below 720px), `desktop` for wider screens, both when it affects both. The filter "with ux, without mobile, without desktop" lists the misses |
+| platform | `mobile`, `desktop` | on every `ux` card, at least one: `mobile` for the phone layout (below 720px), `desktop` for wider screens, both when it affects both. The filter "with ux, without mobile, without desktop" lists the misses; card search `filter=tag:ux -tag:mobile -tag:desktop` finds them |
 
-- Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
+- Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (read it lean with `GET /api/boards/:id?cards=0`; the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
 - Mind the limit of 10 tags per card.
 - A tag missing from this table has no agreed meaning: ask the user before relying on it, and add it here once agreed.
 

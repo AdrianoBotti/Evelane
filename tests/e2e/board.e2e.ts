@@ -1313,6 +1313,18 @@ test.describe("search", () => {
     await expect(titles(page)).toHaveCount(4);
   });
 
+  test("search ignores case and accents", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "Élan perché", column: "todo" },
+      { title: "Other", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    await search(page).fill("elan PERCHE");
+    await expect(titles(page)).toHaveText(["Élan perché"]);
+    await search(page).fill("ÉLAN");
+    await expect(titles(page)).toHaveText(["Élan perché"]);
+  });
+
   test("narrows cards by title, notes, tag name and number, and the tag chips by name", async ({ page, request }) => {
     const f = await searchBoard(request);
     await open(page, f.boardId);
