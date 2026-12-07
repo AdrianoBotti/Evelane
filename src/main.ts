@@ -5,7 +5,17 @@ import { Database } from "bun:sqlite";
 import { createApp, createDb, createLogger } from "./server";
 import { DB_FILE, LOG_FILE, SNAPSHOT_FOLDER, dataDir, moveLegacyData } from "./datadir";
 import { acquireLock, lockHolder } from "./lock";
-import { backupSnapshot, restoreDatabase, takeSnapshot } from "./snapshots";
+import {
+  backupSnapshot,
+  newestSnapshotUpTo,
+  restoreDatabase,
+  takeSnapshot,
+  unchangedSinceLatest,
+  type SnapshotAttempt,
+  type SnapshotReason,
+} from "./snapshots";
+import { NewerDatabaseError, pendingMigrations } from "./db/migrations";
+import { VERSION } from "./version";
 import { FAVICON_SVG, INDEX_HTML, INDEX_JS, STYLE_CSS } from "./assets";
 
 // Set to true at build time via `--define EVELANE_COMPILED=true` (see the
@@ -27,6 +37,12 @@ const DB_PATH = join(DATA_DIR, DB_FILE);
 const SNAPSHOT_DIR = join(DATA_DIR, SNAPSHOT_FOLDER);
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// `evelane --version`: prints the version ("dev" for anything but a release).
+if (process.argv[2] === "--version" || process.argv[2] === "version") {
+  console.log(`evelane ${VERSION}`);
+  process.exit(0);
+}
 
 // `evelane data-dir`: prints the data folder, for scripts.
 if (process.argv[2] === "data-dir") {
@@ -69,9 +85,17 @@ if (process.argv[2] === "restore") {
 const lock = lockOrExit("not started", { writePid: true });
 // Let go of the lock and the pid file on the way out.
 process.on("exit", () => lock.release());
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
+// The signals that stop the server: Ctrl-C and `kill` everywhere; on Windows
+// also closing the console window and Ctrl-Break.
+const STOP_SIGNALS: NodeJS.Signals[] =
+  process.platform === "win32" ? ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
+// Until the server is up, stopping just exits: SQLite rolls back whatever was
+// half done, and the lock goes with the process.
+const exitNow = () => process.exit(0);
+for (const signal of STOP_SIGNALS) process.on(signal, exitNow);
 
 const log = createLogger(join(DATA_DIR, LOG_FILE));
+log("info", `Evelane ${VERSION} starting`);
 log("info", `data folder ${DATA_DIR}`);
 if (BACKUP_DIR) log("info", `backup folder ${BACKUP_DIR}`);
 
@@ -96,28 +120,75 @@ try {
   process.exit(1);
 }
 
-// A snapshot at every start, before migrations change anything.
+// Before opening the database: refuse one from a newer Evelane, and take a
+// snapshot, always before a migration and otherwise when something changed
+// since the latest snapshot (request stats aside).
+let startSnapshot: SnapshotAttempt | null = null;
 if (existsSync(DB_PATH) && statSync(DB_PATH).size > 0) {
+  let raw: Database | null = null;
+  let reason: SnapshotReason | null = null;
   try {
-    const raw = new Database(DB_PATH);
-    try {
-      const taken = takeSnapshot(raw, SNAPSHOT_DIR, "start");
-      if (BACKUP_DIR) backupSnapshot(SNAPSHOT_DIR, taken.id, BACKUP_DIR);
-    } finally {
-      raw.close();
+    raw = new Database(DB_PATH);
+    reason = pendingMigrations(raw) > 0 ? "migrate" : unchangedSinceLatest(raw, SNAPSHOT_DIR) ? null : "start";
+    if (reason) {
+      const taken = takeSnapshot(raw, SNAPSHOT_DIR, reason);
+      startSnapshot = { at: taken.created_at, reason, id: taken.id, error: null };
+      log("info", `snapshot ${taken.id}`);
+      if (BACKUP_DIR) {
+        try {
+          backupSnapshot(SNAPSHOT_DIR, taken.id, BACKUP_DIR);
+        } catch (err) {
+          log("error", `backup of snapshot ${taken.id} failed: ${errorMessage(err)}`);
+        }
+      }
+    } else {
+      log("info", "no snapshot at start: nothing changed since the latest one");
     }
   } catch (err) {
+    if (err instanceof NewerDatabaseError) refuseNewer(err);
     log("error", `snapshot at start failed: ${errorMessage(err)}`);
+    if (reason) startSnapshot = { at: new Date().toISOString(), reason, id: null, error: errorMessage(err) };
+    // Never migrate without a snapshot to go back to.
+    if (reason === "migrate") {
+      const msg = `not started: the database needs upgrading, and the snapshot before the upgrade failed (${errorMessage(err)}). Free some disk space or check ${SNAPSHOT_DIR}, then start again.`;
+      log("error", msg);
+      console.error(msg);
+      process.exit(1);
+    }
+  } finally {
+    raw?.close();
   }
 }
 
-const db = createDb(DB_PATH);
+// A database from a newer Evelane: say so, and which snapshot to go back to.
+function refuseNewer(err: NewerDatabaseError): never {
+  const snap = newestSnapshotUpTo(SNAPSHOT_DIR, err.known);
+  const msg =
+    `not started: ${err.message}. ` +
+    (snap
+      ? `To keep using this one instead, restore the snapshot from before the upgrade (changes made since are lost): ${IS_COMPILED ? "evelane restore" : "bun run server restore"} ${snap.id}`
+      : "There is no snapshot from before the upgrade to go back to.");
+  log("error", msg);
+  console.error(msg);
+  process.exit(1);
+}
+
+let db: Database;
+try {
+  db = createDb(DB_PATH);
+} catch (err) {
+  if (err instanceof NewerDatabaseError) refuseNewer(err);
+  throw err;
+}
+const stopping = new AbortController();
 const app = createApp(db, {
+  signal: stopping.signal,
   snapshotDir: SNAPSHOT_DIR,
   logFile: join(DATA_DIR, LOG_FILE),
   host: HOST,
   dataDir: DATA_DIR,
   backupDir: BACKUP_DIR,
+  startSnapshot,
   assets: IS_COMPILED
     ? { html: INDEX_HTML, css: STYLE_CSS, js: INDEX_JS, favicon: FAVICON_SVG }
     : undefined,
@@ -141,8 +212,44 @@ if (IS_COMPILED && process.env.EVELANE_NO_OPEN !== "1") {
   setTimeout(() => openBrowser(`http://127.0.0.1:${PORT}`), 800);
 }
 
-export default {
-  hostname: HOST,
-  port: PORT,
-  fetch: app.fetch,
-};
+let server: ReturnType<typeof Bun.serve>;
+try {
+  server = Bun.serve({ hostname: HOST, port: PORT, fetch: app.fetch });
+} catch (err) {
+  const msg = `not started: could not listen on ${HOST}:${PORT} (${errorMessage(err)})`;
+  log("error", msg);
+  console.error(msg);
+  process.exit(1);
+}
+log("info", `listening on http://${HOST}:${PORT}`);
+
+// Graceful stop: no new requests, the ones in flight (and the writes queued
+// behind them) finish, the WAL is merged into the database, and the lock and
+// pid file go. Requests still running after DRAIN_MS are cut off.
+const DRAIN_MS = 3000;
+async function stop(signal: string) {
+  if (stopping.signal.aborted) return;
+  log("info", `stopping (${signal})`);
+  stopping.abort(); // ends the open change feeds
+  const drained = await Promise.race([
+    server.stop(false).then(() => true),
+    Bun.sleep(DRAIN_MS).then(() => false),
+  ]);
+  if (!drained) {
+    log("warn", `requests still running after ${DRAIN_MS} ms: cut off`);
+    await server.stop(true);
+  }
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.close();
+  } catch (err) {
+    log("error", `closing the database failed: ${errorMessage(err)}`);
+  }
+  lock.release();
+  log("info", "stopped");
+  process.exit(0);
+}
+for (const signal of STOP_SIGNALS) {
+  process.off(signal, exitNow);
+  process.on(signal, () => void stop(signal));
+}

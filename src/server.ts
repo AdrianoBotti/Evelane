@@ -3,12 +3,15 @@ import { serveStatic } from "hono/bun";
 import { streamSSE } from "hono/streaming";
 import { matchedRoutes } from "hono/route";
 import { Database } from "bun:sqlite";
-import { appendFileSync, copyFileSync, unlinkSync } from "node:fs";
+import { appendFileSync, copyFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_TAGS_PER_CARD } from "./limits";
 import { BadRequest, jsonBody, optBool, optIdList, optInt, optString, optStringList } from "./http/body";
 import { requestGuard } from "./http/guard";
-import { PALETTE, TAG_PALETTE } from "./palette";
+import { TAG_PALETTE } from "./palette";
+import { DEFAULT_COLUMNS } from "./db/schema";
+import { NewerDatabaseError, SCHEMA_VERSION, migrate } from "./db/migrations";
+import { VERSION } from "./version";
 import {
   SNAPSHOT_INTERVAL_MS,
   backupSnapshot,
@@ -16,13 +19,13 @@ import {
   snapshotFile,
   snapshotInfo,
   takeSnapshot,
+  type SnapshotAttempt,
   type SnapshotInfo,
   type SnapshotReason,
 } from "./snapshots";
 import {
   JournalConflict,
   beginChangeset,
-  createJournalTables,
   endChangeset,
   getChangeset,
   installJournalTriggers,
@@ -32,13 +35,6 @@ import {
   undoTarget,
   type JournalActor,
 } from "./journal";
-
-const DEFAULT_COLUMNS = [
-  { id: "backlog", title: "Backlog", color: PALETTE.neutral },
-  { id: "todo", title: "To Do", color: PALETTE.blue },
-  { id: "doing", title: "In Progress", color: PALETTE.amber },
-  { id: "done", title: "Done", color: PALETTE.green },
-] as const;
 
 interface BoardRow {
   id: number;
@@ -390,157 +386,19 @@ function takeCardNumber(db: Database, boardId: number): number {
   return n;
 }
 
+// Opens the database and brings its schema up to date (src/db/migrations.ts).
+// Throws NewerDatabaseError, without changing anything, for a database written
+// by a newer Evelane.
 export function createDb(path: string): Database {
   const db = new Database(path, { create: true });
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS boards (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      -- Number for the board's next card; only grows, so numbers are never reused.
-      next_card_number INTEGER NOT NULL DEFAULT 1
-    );
-    CREATE TABLE IF NOT EXISTS tags (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      color TEXT NOT NULL,
-      UNIQUE(board_id, name)
-    );
-    CREATE TABLE IF NOT EXISTS columns (
-      id TEXT NOT NULL,
-      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      title TEXT NOT NULL,
-      position INTEGER NOT NULL DEFAULT 0,
-      color TEXT NOT NULL,
-      PRIMARY KEY (board_id, id)
-    );
-    CREATE TABLE IF NOT EXISTS cards (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      number INTEGER NOT NULL,
-      column_id TEXT NOT NULL,
-      position REAL NOT NULL DEFAULT 0,
-      title TEXT NOT NULL,
-      notes TEXT NOT NULL DEFAULT '',
-      -- Set while the card is archived: hidden from the board, kept with its
-      -- column, tags, number and log until it is restored.
-      archived_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE TABLE IF NOT EXISTS card_tags (
-      card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-      PRIMARY KEY (card_id, tag_id)
-    );
-    -- The board's saved tag filter: show cards "with" any of these tags,
-    -- hide cards "without" them. Deleting a tag or board drops its rows.
-    CREATE TABLE IF NOT EXISTS board_filters (
-      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-      mode TEXT NOT NULL CHECK (mode IN ('with', 'without')),
-      PRIMARY KEY (board_id, tag_id)
-    );
-    -- Per-card log. kind "note" is a manual entry (deletable); every other
-    -- kind is an automatic event (permanent). Deleting a card drops its log.
-    CREATE TABLE IF NOT EXISTS card_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-      kind TEXT NOT NULL,
-      text TEXT NOT NULL,
-      author TEXT NOT NULL CHECK (author IN ('You', 'Agent')),
-      on_behalf_of TEXT CHECK (on_behalf_of IN ('You')),
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-      edited_at TEXT,
-      edited_by TEXT CHECK (edited_by IN ('You', 'Agent')),
-      edited_on_behalf_of TEXT CHECK (edited_on_behalf_of IN ('You'))
-    );
-    CREATE INDEX IF NOT EXISTS card_events_card ON card_events(card_id, id);
-    -- Request stats: one row per agent request to the API (the web UI and the
-    -- stats routes themselves are not recorded), to measure how agents use it.
-    -- Not tied to boards or cards by foreign key: rows outlive what they name.
-    CREATE TABLE IF NOT EXISTS api_requests (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      at TEXT NOT NULL,
-      session TEXT,
-      agent TEXT,
-      user_agent TEXT,
-      method TEXT NOT NULL,
-      route TEXT NOT NULL,
-      path TEXT NOT NULL,
-      query TEXT NOT NULL DEFAULT '',
-      board_id INTEGER,
-      card_id INTEGER,
-      on_behalf INTEGER NOT NULL DEFAULT 0,
-      status INTEGER NOT NULL,
-      req_bytes INTEGER NOT NULL,
-      res_bytes INTEGER NOT NULL,
-      duration_ms INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS api_requests_at ON api_requests(at);
-    CREATE INDEX IF NOT EXISTS api_requests_session ON api_requests(session, id);
-  `);
-  const cardCols = db.query("PRAGMA table_info(cards)").all() as { name: string }[];
-  if (cardCols.some((c) => c.name === "tag_id")) {
-    db.exec(
-      "INSERT OR IGNORE INTO card_tags (card_id, tag_id) SELECT id, tag_id FROM cards WHERE tag_id IS NOT NULL",
-    );
-    db.exec("ALTER TABLE cards DROP COLUMN tag_id");
-  }
-  // Per-board card numbers: existing cards are numbered in creation order.
-  const boardCols = db.query("PRAGMA table_info(boards)").all() as { name: string }[];
-  if (!boardCols.some((c) => c.name === "next_card_number")) {
-    db.exec("ALTER TABLE boards ADD COLUMN next_card_number INTEGER NOT NULL DEFAULT 1");
-  }
-  if (!cardCols.some((c) => c.name === "number")) {
-    db.transaction(() => {
-      db.exec("ALTER TABLE cards ADD COLUMN number INTEGER NOT NULL DEFAULT 0");
-      db.exec(
-        "UPDATE cards SET number = (SELECT COUNT(*) FROM cards c2 WHERE c2.board_id = cards.board_id AND c2.id <= cards.id)",
-      );
-      db.exec(
-        "UPDATE boards SET next_card_number = 1 + (SELECT COUNT(*) FROM cards WHERE cards.board_id = boards.id)",
-      );
-    })();
-  }
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cards_board_number ON cards(board_id, number)");
-  if (!cardCols.some((c) => c.name === "archived_at")) {
-    db.exec("ALTER TABLE cards ADD COLUMN archived_at TEXT");
-  }
-  const eventCols = db.query("PRAGMA table_info(card_events)").all() as { name: string }[];
-  if (!eventCols.some((c) => c.name === "edited_at")) {
-    db.exec("ALTER TABLE card_events ADD COLUMN edited_at TEXT");
-  }
-  if (!eventCols.some((c) => c.name === "edited_by")) {
-    db.exec("ALTER TABLE card_events ADD COLUMN edited_by TEXT CHECK (edited_by IN ('You', 'Agent'))");
-  }
-  if (!eventCols.some((c) => c.name === "on_behalf_of")) {
-    db.exec("ALTER TABLE card_events ADD COLUMN on_behalf_of TEXT CHECK (on_behalf_of IN ('You'))");
-  }
-  if (!eventCols.some((c) => c.name === "edited_on_behalf_of")) {
-    db.exec(
-      "ALTER TABLE card_events ADD COLUMN edited_on_behalf_of TEXT CHECK (edited_on_behalf_of IN ('You'))",
-    );
-  }
-
-  createJournalTables(db);
-  installJournalTriggers(db);
-
-  // Backfill the default columns for boards created before columns existed.
-  const insertColumn = db.query(
-    "INSERT INTO columns (id, board_id, title, position, color) VALUES (?, ?, ?, ?, ?)",
-  );
-  const boardIds = db.query("SELECT id FROM boards").all() as { id: number }[];
-  for (const b of boardIds) {
-    const { n } = db
-      .query("SELECT COUNT(*) AS n FROM columns WHERE board_id = ?")
-      .get(b.id) as { n: number };
-    if (n === 0) {
-      DEFAULT_COLUMNS.forEach((col, i) => insertColumn.run(col.id, b.id, col.title, i, col.color));
-    }
+  try {
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    installJournalTriggers(db);
+  } catch (err) {
+    db.close();
+    throw err;
   }
   return db;
 }
@@ -589,7 +447,14 @@ function restoreBoardFrom(
 ): BoardRow | { error: string; status: 409 } {
   let attached = false;
   try {
-    createDb(copy).close();
+    try {
+      createDb(copy).close();
+    } catch (err) {
+      if (err instanceof NewerDatabaseError) {
+        return { error: "The snapshot was taken by a newer Evelane than this one", status: 409 };
+      }
+      throw err;
+    }
     db.query("ATTACH DATABASE ? AS snap").run(copy);
     attached = true;
     // Ids are never reused, so the board's rows can only collide with another
@@ -669,18 +534,62 @@ function restoreBoardFrom(
 
 // Writes timestamped lines to the console and the log file; without a file it
 // is silent (tests).
-export function createLogger(logFile: string | null): (level: string, msg: string) => void {
+// The log file is rotated by size: when a line would take it past
+// LOG_MAX_BYTES it becomes evelane.log.1 (the previous .1 becomes .2, and so
+// on), keeping LOG_KEEP old files.
+export const LOG_MAX_BYTES = 5 * 1024 * 1024;
+export const LOG_KEEP = 2;
+
+function rotateLog(logFile: string, keep: number) {
+  try {
+    unlinkSync(`${logFile}.${keep}`);
+  } catch {
+    // none yet
+  }
+  for (let i = keep - 1; i >= 1; i--) {
+    try {
+      renameSync(`${logFile}.${i}`, `${logFile}.${i + 1}`);
+    } catch {
+      // none yet
+    }
+  }
+  renameSync(logFile, `${logFile}.1`);
+}
+
+export function createLogger(
+  logFile: string | null,
+  opts: { maxBytes?: number; keep?: number } = {},
+): (level: string, msg: string) => void {
+  const { maxBytes = LOG_MAX_BYTES, keep = LOG_KEEP } = opts;
   return (level, msg) => {
     if (!logFile) return;
-    const line = `${new Date().toISOString()} [${level}] ${msg}`;
-    console.log(line);
+    const line = `${new Date().toISOString()} [${level}] ${msg}\n`;
+    console.log(line.trimEnd());
     try {
-      appendFileSync(logFile, line + "\n");
+      // Sized on every line: the server and main.ts each have a logger on the file.
+      let size = 0;
+      try {
+        size = statSync(logFile).size;
+      } catch {
+        // no file yet
+      }
+      if (size > 0 && size + Buffer.byteLength(line) > maxBytes) rotateLog(logFile, keep);
+      appendFileSync(logFile, line);
     } catch {
       // ignore logging failures
     }
   };
 }
+
+// Request stats are kept this long; older rows are deleted at start and hourly.
+export const STATS_RETENTION_DAYS = 90;
+
+export function pruneRequestStats(db: Database, now = new Date()): number {
+  const cutoff = new Date(now.getTime() - STATS_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  return db.query("DELETE FROM api_requests WHERE at < ?").run(cutoff).changes;
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function createApp(
   db: Database,
@@ -699,6 +608,11 @@ export function createApp(
     dataDir?: string;
     // Where each day's latest snapshot is also copied (EVELANE_BACKUP_DIR).
     backupDir?: string;
+    // The snapshot main.ts took (or failed to take) at start, if any.
+    startSnapshot?: SnapshotAttempt | null;
+    // Aborted when the server stops (src/main.ts): open change feeds end, so
+    // the requests in flight can drain.
+    signal?: AbortSignal;
   } = {},
 ): Hono<AppEnv> {
   if (options.seed !== false) seed(db);
@@ -775,6 +689,10 @@ export function createApp(
   // streams, so a UI (or an agent) sees changes made by anyone else.
   let version = 0;
   const watchers = new Set<(v: number) => void>();
+  // Stopping: wake every feed, which then sees the signal and ends.
+  options.signal?.addEventListener("abort", () => {
+    for (const notify of watchers) notify(version);
+  });
   app.use("/api/*", async (c, next) => {
     await next();
     // Taking a snapshot changes no board.
@@ -868,15 +786,24 @@ export function createApp(
   // ---------- Snapshots (see src/snapshots.ts) ----------
 
   let snapshotVersion = version; // the version the last snapshot holds
+  // The latest attempt, failed or not, starting with main.ts's at start.
+  let lastAttempt: SnapshotAttempt | null = options.startSnapshot ?? null;
   const snapshot = (reason: SnapshotReason): SnapshotInfo => {
-    const taken = takeSnapshot(db, snapshotDir!, reason);
+    let taken: SnapshotInfo;
+    try {
+      taken = takeSnapshot(db, snapshotDir!, reason);
+    } catch (err) {
+      lastAttempt = { at: new Date().toISOString(), reason, id: null, error: errorText(err) };
+      throw err;
+    }
+    lastAttempt = { at: taken.created_at, reason, id: taken.id, error: null };
     snapshotVersion = version;
     log("info", `snapshot ${taken.id}`);
     if (backupDir) {
       try {
         backupSnapshot(snapshotDir!, taken.id, backupDir);
       } catch (err) {
-        log("error", `backup of snapshot ${taken.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+        log("error", `backup of snapshot ${taken.id} failed: ${errorText(err)}`);
       }
     }
     return taken;
@@ -888,17 +815,29 @@ export function createApp(
     try {
       snapshot(reason);
     } catch (err) {
-      log("error", `snapshot before ${reason} failed: ${err instanceof Error ? err.message : String(err)}`);
+      log("error", `snapshot before ${reason} failed: ${errorText(err)}`);
     }
   };
-  if (snapshotDir) {
-    const timer = setInterval(() => {
-      if (version !== snapshotVersion) snapshotBefore("hourly");
-    }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
-    timer.unref?.();
-  }
+  // Hourly: a snapshot when something changed, and old request stats go.
+  const hourly = () => {
+    if (snapshotDir && version !== snapshotVersion) snapshotBefore("hourly");
+    try {
+      pruneRequestStats(db);
+    } catch (err) {
+      log("error", `pruning request stats failed: ${errorText(err)}`);
+    }
+  };
+  hourly();
+  const timer = setInterval(hourly, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
+  timer.unref?.();
 
-  app.get("/api/snapshots", (c) => c.json(snapshotDir ? listSnapshots(snapshotDir) : []));
+  app.get("/api/snapshots", (c) =>
+    c.json({ snapshots: snapshotDir ? listSnapshots(snapshotDir) : [], last_attempt: lastAttempt }),
+  );
+
+  // The running Evelane's version ("dev" unless built from a release tag) and
+  // its database's schema version.
+  app.get("/api/version", (c) => c.json({ version: VERSION, schema_version: SCHEMA_VERSION }));
 
   // Where this server keeps its data; null for what it doesn't have.
   app.get("/api/info", (c) =>
@@ -963,7 +902,7 @@ export function createApp(
       });
       let sent = -1;
       try {
-        while (!stream.aborted) {
+        while (!stream.aborted && !options.signal?.aborted) {
           if (latest !== sent) {
             sent = latest;
             await stream.writeSSE({ event: "change", data: JSON.stringify({ version: sent }) });
@@ -972,7 +911,7 @@ export function createApp(
             await stream.write(": ping\n\n");
           }
           // A change during the write above: send it now, not after the ping wait.
-          if (latest !== sent || stream.aborted) continue;
+          if (latest !== sent || stream.aborted || options.signal?.aborted) continue;
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, CHANGES_PING_MS);
             wake = () => {

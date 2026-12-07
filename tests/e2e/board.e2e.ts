@@ -2599,6 +2599,38 @@ test.describe("history", () => {
     await expect(page.locator(".changes-table .history-row").first().locator(".col-what")).toHaveText('Renamed #1 to "105"');
   });
 
+  test("shows the running version, and no snapshot warning while snapshots work", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await request.post("/api/snapshots");
+    await open(page, f.boardId);
+    await page.click("#history-toggle");
+    await expect(page.locator(".snapshots-table .history-row").first()).toBeVisible();
+    await expect(page.locator(".app-version")).toHaveText("Evelane dev");
+    await expect(page.locator(".snapshot-failure")).toHaveCount(0);
+  });
+
+  test("warns when the latest snapshot failed, with the reason", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    // The server can't be made to fail a snapshot from here: answer for it.
+    await page.route("**/api/snapshots", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const real = await (await route.fetch()).json();
+      await route.fulfill({
+        json: {
+          ...real,
+          last_attempt: { at: new Date().toISOString(), reason: "hourly", id: null, error: "database or disk is full" },
+        },
+      });
+    });
+    await open(page, f.boardId);
+    await page.click("#history-toggle");
+    const warning = page.locator(".snapshots-section .snapshot-failure");
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveAttribute("role", "alert");
+    await expect(warning).toContainText("The latest snapshot (hourly,");
+    await expect(warning).toContainText("failed: database or disk is full");
+  });
+
   test("Archive opens from History, and only snapshots holding the board are listed", async ({ page, request }) => {
     await setup(request, [{ title: "A", column: "todo" }]);
     await request.post("/api/snapshots");

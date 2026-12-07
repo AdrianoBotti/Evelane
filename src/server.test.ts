@@ -1,10 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
-import { createApp, createDb } from "./server";
-import { pruneSnapshots, restoreDatabase, type SnapshotInfo } from "./snapshots";
+import { LOG_KEEP, LOG_MAX_BYTES, STATS_RETENTION_DAYS, createApp, createDb, createLogger, pruneRequestStats } from "./server";
+import {
+  fileSchemaVersion,
+  newestSnapshotUpTo,
+  pruneSnapshots,
+  restoreDatabase,
+  takeSnapshot,
+  unchangedSinceLatest,
+  type SnapshotInfo,
+} from "./snapshots";
+import { MIGRATIONS, NewerDatabaseError, SCHEMA_VERSION, migrate, type Migration } from "./db/migrations";
 import { journaledColumns } from "./journal";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
 
@@ -1128,6 +1137,129 @@ describe("persistence", () => {
   });
 });
 
+// ---------- Schema versions (src/db/migrations.ts) ----------
+
+describe("schema versions", () => {
+  const tempFile = () => join(tmpdir(), `evelane-test-${crypto.randomUUID()}.db`);
+  const userVersion = (file: string) => {
+    const d = new Database(file, { readonly: true });
+    try {
+      return (d.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    } finally {
+      d.close();
+    }
+  };
+
+  test("a new database starts at the newest version", () => {
+    const file = tempFile();
+    createDb(file).close();
+    expect(SCHEMA_VERSION).toBe(MIGRATIONS.length);
+    expect(userVersion(file)).toBe(SCHEMA_VERSION);
+    unlinkSync(file);
+  });
+
+  test("a version-0 database already in today's shape is marked version 1, its data untouched", async () => {
+    const file = tempFile();
+    const old = createDb(file);
+    const app1 = createApp(old, { seed: false });
+    const board = await createBoard(app1, "Kept");
+    await createCard(app1, board.id, { title: "card" });
+    old.exec("PRAGMA user_version = 0"); // as every database was before versions
+    const before = old.query("SELECT * FROM cards").all();
+    old.close();
+    const db = createDb(file);
+    expect(userVersion(file)).toBe(1);
+    expect(db.query("SELECT * FROM cards").all()).toEqual(before);
+    const data = (await (await req(createApp(db, { seed: false }), "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.columns.map((c) => c.title)).toEqual(["Backlog", "To Do", "In Progress", "Done"]);
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("a database from a newer Evelane is refused and left as it is", () => {
+    const file = tempFile();
+    const db = createDb(file);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    db.exec("CREATE TABLE from_the_future (x)");
+    db.close();
+    let err: unknown;
+    try {
+      createDb(file);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(NewerDatabaseError);
+    expect((err as Error).message).toContain(`schema version ${SCHEMA_VERSION + 1}`);
+    expect((err as Error).message).toContain("needs a newer Evelane");
+    expect(userVersion(file)).toBe(SCHEMA_VERSION + 1);
+    unlinkSync(file);
+  });
+
+  test("each migration runs in a transaction: a failing one changes nothing", () => {
+    const db = new Database(":memory:");
+    const steps: Migration[] = [
+      { version: 1, name: "one", up: (d) => d.exec("CREATE TABLE one (x)") },
+      {
+        version: 2,
+        name: "two",
+        up: (d) => {
+          d.exec("CREATE TABLE two (x)");
+          throw new Error("broken migration");
+        },
+      },
+    ];
+    expect(() => migrate(db, steps)).toThrow("broken migration");
+    const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
+      (t) => t.name,
+    );
+    expect(tables).toEqual(["one"]); // migration 1 kept, migration 2 rolled back
+    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(1);
+    expect(migrate(db, steps.slice(0, 1))).toEqual([]); // nothing left to apply
+    db.close();
+  });
+
+  test("snapshots keep the schema version; the newest one an older Evelane can open is found", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const db = createDb(":memory:");
+    const older = takeSnapshot(db, dir, "start", new Date());
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    const newer = takeSnapshot(db, dir, "hourly", new Date(Date.now() + 1000));
+    expect(fileSchemaVersion(join(dir, `${older.id}.db`))).toBe(SCHEMA_VERSION);
+    expect(fileSchemaVersion(join(dir, `${newer.id}.db`))).toBe(SCHEMA_VERSION + 1);
+    expect(newestSnapshotUpTo(dir, SCHEMA_VERSION)?.id).toBe(older.id);
+    expect(newestSnapshotUpTo(dir, SCHEMA_VERSION + 1)?.id).toBe(newer.id);
+    expect(newestSnapshotUpTo(dir, 0)).toBeNull();
+    // A whole-database restore from the newer snapshot is refused.
+    const target = join(dir, "target.db");
+    createDb(target).close();
+    expect(() => restoreDatabase(target, dir, newer.id)).toThrow("newer Evelane");
+    expect(restoreDatabase(target, dir, older.id).from).toContain(older.id);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("restoring a board from a snapshot of a newer Evelane is refused", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const app = createApp(createDb(":memory:"), { seed: false, snapshotDir: dir });
+    const board = await createBoard(app, "B");
+    const snap = (await (await req(app, "POST", "/api/snapshots")).json()) as SnapshotInfo;
+    const f = new Database(join(dir, `${snap.id}.db`));
+    f.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    f.close();
+    const r = await req(app, "POST", `/api/snapshots/${snap.id}/restore`, { board_id: board.id });
+    expect(r.status).toBe(409);
+    expect(await r.text()).toContain("newer Evelane");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("GET /api/version gives the version and the schema version", async () => {
+    const { app } = fresh();
+    const r = await req(app, "GET", "/api/version");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ version: "dev", schema_version: SCHEMA_VERSION });
+  });
+});
+
 // ---------- Card numbers ----------
 
 describe("card numbers", () => {
@@ -1748,6 +1880,7 @@ describe("card log", () => {
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Card')");
     old.exec("INSERT INTO card_events (card_id, kind, text, author) VALUES (1, 'note', 'old entry', 'Agent')");
+    old.exec("PRAGMA user_version = 0"); // from before schema versions
     old.close();
 
     const db = createDb(file);
@@ -1775,6 +1908,7 @@ describe("card log", () => {
     old.exec(
       "INSERT INTO card_events (card_id, kind, text, author, edited_at) VALUES (1, 'note', 'was edited', 'You', '2026-12-04T20:00:00Z')",
     );
+    old.exec("PRAGMA user_version = 0"); // from before schema versions
     old.close();
 
     const db = createDb(file);
@@ -1795,6 +1929,7 @@ describe("card log", () => {
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("INSERT INTO columns (id, board_id, title, position, color) VALUES ('backlog', 1, 'Backlog', 0, '#8b93a7')");
     old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Old card')");
+    old.exec("PRAGMA user_version = 0"); // from before schema versions
     old.close();
 
     const db = createDb(file);
@@ -1902,6 +2037,7 @@ describe("card log", () => {
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
     old.exec("INSERT INTO cards (board_id, number, column_id, position, title) VALUES (1, 1, 'backlog', 0, 'Card')");
     old.exec("INSERT INTO card_events (card_id, kind, text, author) VALUES (1, 'note', 'old', 'Agent')");
+    old.exec("PRAGMA user_version = 0"); // from before schema versions
     old.close();
 
     const db = createDb(file);
@@ -2264,6 +2400,7 @@ describe("request stats", () => {
     const old = createDb(file);
     old.exec("DROP TABLE api_requests");
     old.exec("INSERT INTO boards (name) VALUES ('Old')");
+    old.exec("PRAGMA user_version = 0"); // from before schema versions
     old.close();
     const db = createDb(file);
     const app = createApp(db, { seed: false });
@@ -2796,7 +2933,7 @@ describe("snapshots", () => {
   async function list(app: Fresh["app"]): Promise<SnapshotInfo[]> {
     const r = await req(app, "GET", "/api/snapshots");
     expect(r.status).toBe(200);
-    return r.json();
+    return ((await r.json()) as { snapshots: SnapshotInfo[] }).snapshots;
   }
   async function take(app: Fresh["app"]): Promise<SnapshotInfo> {
     const r = await req(app, "POST", "/api/snapshots");
@@ -2843,7 +2980,7 @@ describe("snapshots", () => {
 
   test("are off without a folder: none listed, none taken or restored", async () => {
     const { app } = fresh();
-    expect(await (await req(app, "GET", "/api/snapshots")).json()).toEqual([]);
+    expect(await (await req(app, "GET", "/api/snapshots")).json()).toEqual({ snapshots: [], last_attempt: null });
     expect((await req(app, "POST", "/api/snapshots")).status).toBe(409);
     expect((await req(app, "POST", "/api/snapshots/x/restore", { board_id: 1 })).status).toBe(409);
   });
@@ -3095,6 +3232,103 @@ describe("evelane skill", () => {
     expect(routes.length).toBeGreaterThan(0);
     const missing = [...new Set(routes)].filter((r) => !skill.includes(`\`${r}`));
     expect(missing).toEqual([]);
+  });
+});
+
+// ---------- Snapshot status, start snapshots, stats retention, log rotation ----------
+
+describe("snapshot and log hygiene", () => {
+  type Listed = { snapshots: SnapshotInfo[]; last_attempt: { at: string; reason: string; id: string | null; error: string | null } | null };
+  const listed = async (app: Fresh["app"]) => (await (await req(app, "GET", "/api/snapshots")).json()) as Listed;
+
+  test("GET /api/snapshots reports the latest attempt, and a failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const app = createApp(createDb(":memory:"), { seed: false, snapshotDir: dir });
+    expect((await listed(app)).last_attempt).toBeNull();
+    const taken = (await (await req(app, "POST", "/api/snapshots")).json()) as SnapshotInfo;
+    expect((await listed(app)).last_attempt).toEqual({ at: taken.created_at, reason: "manual", id: taken.id, error: null });
+    // The folder becomes a file: the next snapshot can't be written.
+    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(dir, "not a folder");
+    const board = await createBoard(app);
+    expect((await req(app, "DELETE", `/api/boards/${board.id}`)).status).toBe(200); // still runs
+    const { last_attempt } = await listed(app);
+    expect(last_attempt?.reason).toBe("delete-board");
+    expect(last_attempt?.id).toBeNull();
+    expect(last_attempt?.error).toBeTruthy();
+    unlinkSync(dir);
+  });
+
+  test("the attempt at start is reported until the next one", async () => {
+    const failed = { at: "2026-12-07T10:00:00.000Z", reason: "start" as const, id: null, error: "disk full" };
+    const app = createApp(createDb(":memory:"), { seed: false, snapshotDir: "/nonexistent", startSnapshot: failed });
+    expect((await listed(app)).last_attempt).toEqual(failed);
+  });
+
+  test("a start snapshot is only needed when something other than request stats changed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-snapshots-"));
+    const db = createDb(":memory:");
+    expect(unchangedSinceLatest(db, dir)).toBe(false); // no snapshot yet
+    db.exec("INSERT INTO boards (name) VALUES ('B')");
+    takeSnapshot(db, dir, "start");
+    expect(unchangedSinceLatest(db, dir)).toBe(true);
+    db.exec(
+      "INSERT INTO api_requests (at, method, route, path, status, req_bytes, res_bytes, duration_ms) VALUES ('2026-12-07T00:00:00Z', 'GET', '/api/boards', '/api/boards', 200, 0, 2, 1)",
+    );
+    expect(unchangedSinceLatest(db, dir)).toBe(true); // stats don't count
+    db.exec("UPDATE boards SET name = 'Renamed'");
+    expect(unchangedSinceLatest(db, dir)).toBe(false);
+    takeSnapshot(db, dir, "start", new Date(Date.now() + 1000));
+    expect(unchangedSinceLatest(db, dir)).toBe(true);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    expect(unchangedSinceLatest(db, dir)).toBe(false); // another schema
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("request stats older than 90 days are deleted", () => {
+    const db = createDb(":memory:");
+    const insert = db.query(
+      "INSERT INTO api_requests (at, method, route, path, status, req_bytes, res_bytes, duration_ms) VALUES (?, 'GET', '/api/boards', '/api/boards', 200, 0, 2, 1)",
+    );
+    const now = new Date("2026-12-07T12:00:00.000Z");
+    insert.run("2026-09-07T11:59:59.000Z"); // 91 days old
+    insert.run("2026-09-08T12:00:01.000Z"); // under 90 days
+    expect(STATS_RETENTION_DAYS).toBe(90);
+    expect(pruneRequestStats(db, now)).toBe(1);
+    expect((db.query("SELECT at FROM api_requests").all() as { at: string }[]).map((r) => r.at)).toEqual([
+      "2026-09-08T12:00:01.000Z",
+    ]);
+    db.close();
+  });
+
+  test("the server deletes old request stats when it starts", () => {
+    const db = createDb(":memory:");
+    db.exec(
+      "INSERT INTO api_requests (at, method, route, path, status, req_bytes, res_bytes, duration_ms) VALUES ('2020-01-01T00:00:00.000Z', 'GET', '/api/boards', '/api/boards', 200, 0, 2, 1)",
+    );
+    createApp(db, { seed: false });
+    expect((db.query("SELECT COUNT(*) AS n FROM api_requests").get() as { n: number }).n).toBe(0);
+    db.close();
+  });
+
+  test("the log file is rotated by size, keeping two old files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evelane-log-"));
+    const file = join(dir, "evelane.log");
+    const log = createLogger(file, { maxBytes: 200 });
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      for (let i = 0; i < 20; i++) log("info", `line ${i} ${"x".repeat(40)}`);
+    } finally {
+      console.log = origLog;
+    }
+    expect(readdirSync(dir).sort()).toEqual(["evelane.log", "evelane.log.1", "evelane.log.2"]);
+    for (const f of readdirSync(dir)) expect(statSync(join(dir, f)).size).toBeLessThanOrEqual(200);
+    expect(readFileSync(file, "utf8")).toContain("line 19 ");
+    expect(LOG_MAX_BYTES).toBe(5 * 1024 * 1024);
+    expect(LOG_KEEP).toBe(2);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

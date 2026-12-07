@@ -24,15 +24,18 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 ## Map
 
-- `src/server.ts` — schema, migrations (`createDb`), seed data, all HTTP routes (`createApp`)
+- `src/server.ts` — opening the database (`createDb`), seed data, all HTTP routes (`createApp`)
+- `src/db/schema.ts` — the schema as migration 1 creates it; `src/db/migrations.ts` — numbered migrations on `PRAGMA user_version`, refusing a database from a newer Evelane
 - `src/server.test.ts` — API tests, including migrations and the skill drift test
+- `src/main.test.ts` — the server process: `--version`, snapshots at start, refusing a newer database, graceful stop
 - `tests/e2e/` — Playwright UI tests and their throwaway server; config in `playwright.config.ts`
 - `src/client/index.ts` — the whole frontend; bundled to `public/index.js`
 - `public/` — `index.html`, `style.css` (design tokens at the top), icons
 - `src/palette.ts` — default column and tag colors, shared by server and client
 - `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
-- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start, `evelane restore`, `evelane data-dir`
+- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start (before a migration, or when something changed), graceful stop on SIGTERM/SIGINT, `evelane restore`, `evelane data-dir`, `evelane --version`
+- `src/version.ts` — the version: `dev`, or the release tag's set by `--define EVELANE_VERSION` in `release.yml`
 - `src/datadir.ts` — the per-user data folder, and moving an older database from next to the program into it
 - `src/lock.ts` — one server per data folder: an exclusive SQLite lock on `evelane.lock`, the pid in `evelane.pid`
 - `src/http/guard.ts` — keeps other websites out: Host and Origin checks, JSON-only writes
@@ -49,7 +52,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 
 - Every API route has tests in `src/server.test.ts`.
 - A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
-- A schema change needs a migration in `createDb` that upgrades existing databases, plus a test that opens a database in the old shape.
+- A schema change is a new numbered migration appended to `src/db/migrations.ts` (never edit one that has shipped), plus a test that opens a database in the old shape.
 - An API change updates the skill (`skills/evelane/`: `SKILL.md` for everyday routes, `reference.md` for the rest) in the same commit. A test fails if a route is not documented in one of its `.md` files.
 - Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow the design rules in `agents/ui-reviewer.md` for the rest.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.

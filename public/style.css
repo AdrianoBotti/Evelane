@@ -2112,6 +2112,15 @@ button.danger {
 }
 
 /* A long folder path wraps anywhere rather than being cut. */
+.history-warning {
+  margin: 0 0 var(--space-12);
+  color: var(--fg-danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .history-hint .path {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;

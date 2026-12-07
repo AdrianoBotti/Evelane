@@ -4,12 +4,16 @@ A self-hosted Kanban board. One board per project, customizable columns, drag-an
 
 ## Features
 
-- Customizable columns per board: add, rename, recolor, and delete (new boards start with Backlog, To Do, In Progress, Done)
+- Customizable columns per board: add, rename, recolor, reorder, and delete (new boards start with Backlog, To Do, In Progress, Done)
 - Drag-and-drop cards between columns and reorder them within a column
-- Cards with up to ten tags; filter by "with" / "without"
-- Boards, cards, and tags: create, rename, and delete
+- Cards with notes, a per-board number (#12), up to ten tags, and a log of every change and note
+- Search, and a tag filter ("with" / "without") saved per board
 - Split a card into subtasks
-- Dark UI, runs entirely in the browser
+- Archive cards instead of deleting them, and restore them later
+- Undo and redo (Ctrl+Z, Ctrl+Shift+Z), and a History of recent changes to revert one by one
+- Snapshots of the whole database (at start, hourly, before deletes): restore one board from any of them
+- Light and dark themes, following the system or your choice; a phone layout
+- An HTTP API and an agent skill, so AI agents can work on the board alongside you
 - Data stays local — nothing leaves your machine
 
 ## Tech stack
@@ -43,7 +47,10 @@ Open http://localhost:4747.
 | `bun run build:client` | Build the frontend |
 | `bun test` | Run the server/API tests |
 | `bun run e2e` | Run the Playwright UI tests (headless Chromium) |
-| `bun run check` | Typecheck and run the tests |
+| `bun run check` | Build the client, typecheck, and run the tests |
+| `bun run screenshots` | Capture every screen of the UI at HD, 2K and phone size, for design review |
+| `bun run server start\|stop\|restart\|status` | Control a local server running the compiled `./evelane` (`restart` rebuilds it first) |
+| `bun run server restore <snapshot>` | Stop the server, replace the whole database with a snapshot, start again |
 | `bun run install-agent-assets` | Install the agent skill and subagents into local agent tools |
 | `bun run bundle` | Build a single Linux executable (`./evelane`) |
 | `bun run bundle:win` | Cross-compile a single Windows executable (`./evelane.exe`) |
@@ -84,11 +91,13 @@ bun run bundle:win  # -> ./evelane.exe    (Windows x64)
 
 The binary embeds the frontend, so it's a single file. On first run it creates its data folder (see [Data](#data)). Releases are built automatically by a GitHub Action when a `v*` tag is pushed, once the same checks as every push pass (typecheck, API and e2e tests on Linux, tests on Windows).
 
+`evelane --version` prints the version, which is also served at `GET /api/version`, written to the log at start, and shown at the bottom of History. Released binaries take it from their git tag (`v0.3.0` → `0.3.0`); anything built locally says `dev`. The `version` in `package.json` is not used. Each release also publishes `SHA256SUMS`: check a download with `sha256sum --check --ignore-missing SHA256SUMS`.
+
 > **Note:** `--windows-icon` only works when compiling on Windows. The release workflow builds Windows on a `windows-latest` runner so the `.exe` gets its icon; a local cross-compile from Linux produces an icon-less `.exe`.
 
 ## Logging
 
-Requests and errors are written to `evelane.log` (in the data folder) and to stdout — one line each: timestamp, level, method, path, status, duration. If something breaks, the log file is what to send back for debugging.
+Requests and errors are written to `evelane.log` (in the data folder) and to stdout — one line each: timestamp, level, method, path, status, duration. At 5 MB the log moves to `evelane.log.1` (and the previous one to `evelane.log.2`), so it never takes more than about 15 MB. If something breaks, the log file is what to send back for debugging.
 
 ## Data
 
@@ -104,7 +113,13 @@ Boards, columns, cards, tags, and each board's tag filter live in `evelane.db`, 
 
 An older Evelane kept `evelane.db` next to the program. The first start of a newer one moves it into the data folder: it takes a snapshot, copies the database and its snapshots, checks the copy, and renames the old file to `evelane.db.moved` (delete it once you're happy).
 
-UI layout preferences (open board, sidebar) stay in the browser. Databases from earlier versions are migrated on startup: existing boards get the four default columns. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
+UI layout preferences (open board, sidebar, theme) stay in the browser. Delete the database to reset. On first run a board named *Example Board* is seeded with a few sample cards. Request stats (what agents asked the API) are kept for 90 days.
+
+## Upgrading
+
+Replace the program with the new one and start it; your data stays in the data folder. If the new version changes the database's layout, it takes a snapshot (`…_migrate.db` in `snapshots/`) and then upgrades the database at start. If that snapshot can't be taken (a full disk, a snapshots folder it can't write to), the server refuses to start rather than upgrade without a way back: free some space or fix the folder, then start it again. Stop the server first (Ctrl-C, closing it, or `bun run server stop`): it finishes the requests in flight and closes the database cleanly.
+
+Going back to an older version after such an upgrade: the older one refuses to start on the upgraded database and names the snapshot from before the upgrade. Restore it with `evelane restore <snapshot id>`, or `bun run server restore <snapshot id>` when running from source (changes made since the upgrade are lost), or keep using the newer version.
 
 ## License
 

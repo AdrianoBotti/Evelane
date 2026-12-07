@@ -9,9 +9,11 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { SCHEMA_VERSION } from "./db/migrations";
 
 export const SNAPSHOT_REASONS = [
-  "start", // server start, before migrations
+  "start", // server start, when something changed since the latest snapshot
+  "migrate", // server start, before migrating the database to a newer schema
   "hourly", // once an hour, when something changed
   "manual", // asked for from the UI or the API
   "delete-board",
@@ -29,6 +31,15 @@ export interface SnapshotBoard {
   name: string;
   cards: number; // on the board, archived cards left out
 }
+// The outcome of the server's latest attempt to take a snapshot, of any
+// reason: a failure is reported by GET /api/snapshots and shown in History.
+export interface SnapshotAttempt {
+  at: string; // UTC ISO 8601
+  reason: SnapshotReason;
+  id: string | null; // the snapshot taken; null when it failed
+  error: string | null; // why it failed; null when it worked
+}
+
 export interface SnapshotInfo {
   id: string;
   created_at: string; // UTC ISO 8601, milliseconds included
@@ -187,6 +198,89 @@ export function pruneSnapshots(dir: string, now = new Date()): string[] {
   return deleted;
 }
 
+// The schema version (src/db/migrations.ts) of a database file.
+export function fileSchemaVersion(file: string): number {
+  const db = new Database(file, { readonly: true });
+  try {
+    return (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+  } finally {
+    db.close();
+  }
+}
+
+// The newest snapshot a database at schema version `known` or older can be
+// restored from: what to go back to when the database is newer than this
+// Evelane. Null if there is none.
+export function newestSnapshotUpTo(dir: string, known: number): SnapshotInfo | null {
+  for (const id of ids(dir)) {
+    try {
+      if (fileSchemaVersion(join(dir, `${id}.db`)) > known) continue;
+    } catch {
+      continue; // unreadable
+    }
+    const info = snapshotInfo(dir, id);
+    if (info) return info;
+  }
+  return null;
+}
+
+// Tables whose changes don't count as a change to the boards: request stats
+// are written by every agent request, reads included.
+const UNTRACKED_TABLES = new Set(["api_requests"]);
+
+// Whether the database holds the same data as the newest snapshot, request
+// stats aside: then a start snapshot would only repeat it. False when there
+// is no snapshot or it can't be compared (another schema, unreadable).
+export function unchangedSinceLatest(db: Database, dir: string): boolean {
+  const latest = ids(dir)[0];
+  if (!latest) return false;
+  let snap: Database;
+  try {
+    snap = new Database(join(dir, `${latest}.db`), { readonly: true });
+  } catch {
+    return false;
+  }
+  try {
+    const version = (d: Database) => (d.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    if (version(db) !== version(snap)) return false;
+    const schema = (d: Database) =>
+      d
+        .query("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
+        .all() as { type: string; name: string; sql: string | null }[];
+    const ours = schema(db);
+    if (JSON.stringify(ours) !== JSON.stringify(schema(snap))) return false;
+    for (const { type, name } of ours) {
+      if (type !== "table" || UNTRACKED_TABLES.has(name)) continue;
+      const sql = `SELECT * FROM "${name.replace(/"/g, '""')}" ORDER BY rowid`;
+      // Prepared, not cached, and finalized: a statement left mid-way would
+      // block the VACUUM INTO of the snapshot taken next.
+      const sa = db.prepare(sql);
+      const sb = snap.prepare(sql);
+      try {
+        const a = sa.iterate() as IterableIterator<unknown>;
+        const b = sb.iterate() as IterableIterator<unknown>;
+        for (;;) {
+          const x = a.next();
+          const y = b.next();
+          if (x.done || y.done) {
+            if (x.done !== y.done) return false;
+            break;
+          }
+          if (JSON.stringify(x.value) !== JSON.stringify(y.value)) return false;
+        }
+      } finally {
+        sa.finalize();
+        sb.finalize();
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    snap.close();
+  }
+}
+
 // Replaces the whole database with a snapshot (an id in the folder) or any
 // database file, for when the server will not start; the caller holds the
 // data folder's lock (src/lock.ts), so no server is running. The database it replaces is kept as a snapshot first: a VACUUM INTO
@@ -197,14 +291,19 @@ export function restoreDatabase(dbPath: string, dir: string, source: string): { 
   const from = snapshotFile(dir, source) ?? source;
   if (!existsSync(from)) throw new Error(`no snapshot or file named ${source}`);
   if (resolve(from) === resolve(dbPath)) throw new Error("that is the database itself");
-  // Refuse anything that isn't an Evelane database.
+  // Refuse anything that isn't an Evelane database, or that this one is too old to open.
   const check = new Database(from, { readonly: true });
+  let version: number;
   try {
     check.query("SELECT id, name FROM boards LIMIT 1").all();
+    version = (check.query("PRAGMA user_version").get() as { user_version: number }).user_version;
   } catch {
     throw new Error(`${from} is not an Evelane database`);
   } finally {
     check.close();
+  }
+  if (version > SCHEMA_VERSION) {
+    throw new Error(`${from} is from a newer Evelane (schema version ${version}; this one knows up to ${SCHEMA_VERSION})`);
   }
   let saved: string | null = null;
   if (existsSync(dbPath)) {

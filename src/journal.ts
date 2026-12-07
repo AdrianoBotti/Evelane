@@ -91,43 +91,9 @@ export function journaledColumns(): Record<string, string[]> {
   return Object.fromEntries(TABLES.map((t) => [t.name, [...t.columns]]));
 }
 
-const NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 const CHANGESET_COLUMNS = "id, board_id, at, author, on_behalf_of, kind, summary, reverts, reverted_by";
 
-// The journal's own tables. CREATE IF NOT EXISTS upgrades older databases.
-export function createJournalTables(db: Database) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS changesets (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      -- Not a foreign key: a deleted board keeps its changesets, so its
-      -- deletion can be undone.
-      board_id INTEGER,
-      at TEXT NOT NULL DEFAULT (${NOW_ISO}),
-      author TEXT NOT NULL CHECK (author IN ('You', 'Agent')),
-      on_behalf_of TEXT CHECK (on_behalf_of IN ('You')),
-      session TEXT,
-      kind TEXT NOT NULL DEFAULT 'change' CHECK (kind IN ('change', 'undo', 'redo')),
-      -- What the original change did, e.g. "Moved #12 \"Fix login\" to Done";
-      -- summary is the same with "Undo: " or "Redo: " in front for a revert.
-      subject TEXT NOT NULL DEFAULT '',
-      summary TEXT NOT NULL DEFAULT '',
-      reverts INTEGER,
-      reverted_by INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS changesets_board ON changesets(board_id, id);
-    CREATE INDEX IF NOT EXISTS changesets_at ON changesets(at);
-    CREATE TABLE IF NOT EXISTS changes (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      changeset_id INTEGER NOT NULL REFERENCES changesets(id) ON DELETE CASCADE,
-      tbl TEXT NOT NULL,
-      row_key TEXT NOT NULL,
-      before TEXT,
-      after TEXT
-    );
-    CREATE INDEX IF NOT EXISTS changes_changeset ON changes(changeset_id, id);
-    CREATE INDEX IF NOT EXISTS changes_row ON changes(tbl, row_key, changeset_id);
-  `);
-}
+// The journal's own tables (changesets, changes) are in the schema, src/db/schema.ts.
 
 // The per-connection part: the open changeset and the triggers.
 export function installJournalTriggers(db: Database) {

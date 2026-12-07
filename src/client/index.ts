@@ -54,6 +54,13 @@ interface Snapshot {
   size: number;
   boards: { id: number; name: string; cards: number }[];
 }
+// The server's latest attempt to take a snapshot (GET /api/snapshots).
+interface SnapshotAttempt {
+  at: string;
+  reason: string;
+  id: string | null;
+  error: string | null;
+}
 // One journaled write (see src/journal.ts), as the History panel lists it.
 interface Changeset {
   id: number;
@@ -87,9 +94,11 @@ let search = "";
 let view: "board" | "archive" | "history" = "board";
 let archivedCards: Card[] = [];
 let snapshots: Snapshot[] = []; // those holding the open board, newest first
+let snapshotFailure: SnapshotAttempt | null = null; // the latest attempt, when it failed
 let changesets: Changeset[] = []; // the open board's recent changes, newest first
-// Where the server keeps its data (GET /api/info), read once when History opens.
-let serverInfo: { data_dir: string | null; backup_dir: string | null } | null = null;
+// Where the server keeps its data (GET /api/info) and its version (GET
+// /api/version), read once when History opens.
+let serverInfo: { data_dir: string | null; backup_dir: string | null; version: string } | null = null;
 // Archive table sort: a header click sorts by it, a second click reverses.
 type ArchiveSortKey = "number" | "title" | "column" | "archived";
 let archiveSort: { key: ArchiveSortKey; dir: 1 | -1 } = { key: "archived", dir: -1 };
@@ -770,6 +779,7 @@ async function toggleArchiveView() {
 
 const SNAPSHOT_REASONS: Record<string, string> = {
   start: "Server start",
+  migrate: "Before upgrading the database",
   hourly: "Hourly",
   manual: "Taken by hand",
   "delete-board": "Before deleting a board",
@@ -838,7 +848,14 @@ function renderHistory() {
         <span class="spacer"></span>
         <button type="button" data-snapshot-take>Take snapshot</button>
       </div>
-      <p class="history-hint">Copies of the whole database, taken at start, hourly and before deletes. Restore puts back this board only, as it was then; other boards stay as they are.</p>
+      <p class="history-hint">Copies of the whole database, taken at start when something changed, hourly and before deletes. Restore puts back this board only, as it was then; other boards stay as they are.</p>
+      ${
+        snapshotFailure
+          ? `<p class="history-warning snapshot-failure" role="alert">The latest snapshot (${esc(
+              (SNAPSHOT_REASONS[snapshotFailure.reason] ?? snapshotFailure.reason).toLowerCase(),
+            )}, ${esc(formatTime(snapshotFailure.at))}) failed: ${esc(snapshotFailure.error ?? "")}. Check the free space in the data folder, then take one by hand.</p>`
+          : ""
+      }
       ${
         serverInfo?.data_dir
           ? `<p class="history-hint data-dir">Data folder: <span class="path">${esc(serverInfo.data_dir)}</span>${
@@ -846,6 +863,7 @@ function renderHistory() {
             }</p>`
           : ""
       }
+      ${serverInfo ? `<p class="history-hint app-version">Evelane ${esc(serverInfo.version)}</p>` : ""}
       ${
         snapshots.length === 0
           ? `<div class="empty">No snapshots of this board yet.</div>`
@@ -1159,19 +1177,25 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   const seq = opts.ifChanged ? loadSeq : ++loadSeq;
   const data = await api<BoardData>(`/api/boards/${id}`);
   const archived = view === "archive" ? await api<Card[]>(`/api/boards/${id}/archived`) : [];
-  const history =
+  const listed =
     view === "history"
-      ? (await api<Snapshot[]>("/api/snapshots")).filter((s) => s.boards.some((b) => b.id === id))
-      : [];
+      ? await api<{ snapshots: Snapshot[]; last_attempt: SnapshotAttempt | null }>("/api/snapshots")
+      : { snapshots: [], last_attempt: null };
+  const history = listed.snapshots.filter((s) => s.boards.some((b) => b.id === id));
+  const failure = listed.last_attempt?.error ? listed.last_attempt : null;
   if (view === "history" && serverInfo === null) {
-    serverInfo = await api<{ data_dir: string | null; backup_dir: string | null }>("/api/info");
+    const [info, { version }] = await Promise.all([
+      api<{ data_dir: string | null; backup_dir: string | null }>("/api/info"),
+      api<{ version: string }>("/api/version"),
+    ]);
+    serverInfo = { ...info, version };
   }
   const changes =
     view === "history"
       ? (await api<{ changesets: Changeset[] }>(`/api/boards/${id}/changesets?limit=${MAX_CHANGESETS_PER_BOARD}`)).changesets
       : [];
   if (seq !== loadSeq) return false;
-  const snapshot = JSON.stringify([view, data, archived, history, changes]);
+  const snapshot = JSON.stringify([view, data, archived, history, failure, changes]);
   if (opts.ifChanged) {
     // A refresh for a change made elsewhere: skip it if this board didn't change,
     // and wait if the user started dragging or renaming in the meantime.
@@ -1184,6 +1208,7 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
   lastSnapshot = snapshot;
   archivedCards = archived;
   snapshots = history;
+  snapshotFailure = failure;
   changesets = changes;
   current = data;
   applyFilters(data);
