@@ -15,6 +15,7 @@
     "check": "bun run build:client && tsc --noEmit && bun test",
     "install-skill": "bun scripts/install-agent-assets.ts",
     "server": "bash scripts/server.sh",
+    "api": "bun run src/main.ts api",
     "install-agent-assets": "bun scripts/install-agent-assets.ts",
     "e2e": "playwright test",
     "screenshots": "playwright test -c playwright.screenshots.config.ts"

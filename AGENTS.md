@@ -2,7 +2,51 @@
 
 Self-hosted Kanban board: one board per project, per-board columns, cards with tags, single binary. Bun + Hono + SQLite backend, vanilla TypeScript frontend. Evelane tracks its own development on its board named **Evelane** (currently id 6).
 
-## Commands
+## Board workflow (generic)
+
+How any project using the `evelane` skill tracks its work on its board. Nothing here is specific to Evelane's own code; `skills/evelane/SKILL.md` carries a minimal copy of it as the default for projects without their own rules.
+
+### Board tracking
+
+Track work on the project's board using the `evelane` skill (`skills/evelane/SKILL.md`). This project's board is **Evelane**: find it with `GET /api/boards?name=Evelane`.
+
+Each fact lives where it cannot go missing: where a card stands, decisions included, is its column (every card is in exactly one); who decided is the log (the server writes it); classification is tags, under the rules in **Tags**. The conversation happens in chat; the board is the durable record.
+
+| Column | Means |
+|---|---|
+| **Backlog** | proposed, not agreed |
+| **To Do** | agreed, not started |
+| **In Progress** | being worked on, or finished and waiting for the user's approval |
+| **Done** | approved by the user |
+| archived from any column but **Done** | rejected or dropped; the reason is in a log note |
+
+- Create cards only in **Backlog**, including the card for a task the user asks for right now.
+- Pick work only from **To Do**, or from **Backlog** when the user explicitly names the card.
+- Every decision the user makes about a card, in any words, lands on the board in the same turn, sent with the `X-Evelane-On-Behalf: user` header (see the skill) so the log shows it was theirs: agreed → **To Do**; "work on #N" → **In Progress**; approved → **Done**; rejected or dropped → archived, with a log note on why. Never make one of these moves on your own judgment, and don't ask again once the user has decided.
+- Never delete a card. To drop one (a duplicate or a mistake included), archive it with a log note on why. (An agent rule only: the UI keeps its delete.)
+- Starting a task: move its card to **In Progress** and leave it there until the user approves.
+- Feedback rounds reuse the existing card. Genuinely new tasks get a new card.
+- After a split, the epic card's own task is the plan: it waits in **In Progress** for the user's approval like any task, and the epic's tag carries the membership from then on.
+- No gate cards and no "awaiting approval" text in notes: a card in **In Progress** is already waiting for the user.
+- Update the board before reporting work as done, and end the report with one line listing the cards waiting in **In Progress** (`#number title`, the card's per-board number), so the user can approve several at once.
+
+### Tags
+
+Tags classify cards, for searching and filtering. They never record status or decisions: that is the column's and the log's job. Every dimension has a rule an agent can apply when tagging; where a missing tag can be detected (a card with no kind, a ux card with no platform), check it.
+
+| Dimension | Tags | Rule |
+|---|---|---|
+| kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them; card search `filter=-tag:enhancement -tag:bug` finds them |
+| source | `AI Suggestion` | added by the agent when it creates its own proposal (this repo: see Dogfooding), never removed. A card without it is the user's |
+| epic | `Phase N — …`, or a split epic's tag | the tag is the membership: a card is in the phase or epic exactly when it has the tag |
+
+- Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (read it lean with `GET /api/boards/:id?cards=0`; the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
+- Mind the limit of 10 tags per card.
+- A tag missing from these tables has no agreed meaning: ask the user before relying on it, and add it here once agreed.
+
+## Evelane-specific
+
+### Commands
 
 - `bun run dev` — build the client and run the server with hot reload (http://localhost:4747)
 - `bun run check` — build the client (which generates `src/assets.ts`), typecheck and tests; must pass before reporting work as done
@@ -11,10 +55,11 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 - `bun run screenshots` — capture every screen and state of the UI at HD, 2K and phone size for design review (`tests/screenshots/`, same throwaway server as e2e, port 4849). Output in `screenshots/<set>/<size>-<theme>/` (gitignored) with a `manifest.json` describing each shot; `SHOTS_SET` names the set (default `current`)
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
+- `bun run api GET /api/...` — the `evelane api` subcommand from source, for the board (see the skill); the compiled binary has `evelane api` (`src/api-cli.ts`)
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
 - `bun run server restore <snapshot id or file>` — replace the whole database with a snapshot, for when the server won't start (keeps the replaced one as a snapshot; refused while a server runs on the data folder). To undo a mistake on one board, restore just that board from the UI's History or the API instead
 
-## Running server
+### Running server
 
 The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with its data (`evelane.db`, `snapshots/`, `evelane.log`, `evelane.pid`) in the per-user data folder, `~/.local/share/evelane` (`./evelane data-dir` prints it). Manage it yourself; don't ask the user to start or restart it.
 
@@ -22,7 +67,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - After changing server or client code, once `bun run check` passes: `bun run server restart`. It rebuilds the binary from source and restarts it; the data is kept.
 - `bun run dev` serves the same data folder on the same port, so stop the binary first if you need the dev server (it refuses to start while the binary holds the folder), and start it again when done.
 
-## Map
+### Map
 
 - `src/server.ts` — opening the database (`createDb`), seed data, all HTTP routes (`createApp`). About 1,750 lines (~30k tokens): never read it whole; search it (grep for the route or function) and read only the lines you need
 - `src/db/schema.ts` — the schema as migration 1 creates it; `src/db/migrations.ts` — numbered migrations on `PRAGMA user_version`, refusing a database from a newer Evelane
@@ -49,7 +94,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `agents/ui-reviewer.md` — the visual reviewer; it also holds the design rules the checks can't enforce
 - `.github/workflows/ci.yml` — CI on every push and pull request: `bun run check` and `bun run e2e` on Linux, `bun test` on Windows; `release.yml` runs it before building a release
 
-## Invariants
+### Invariants
 
 - Every API route has tests in `src/server.test.ts`.
 - A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
@@ -59,55 +104,25 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.
 - Never edit `evelane.db` by hand; use the API.
 
-## Provider neutrality
+### Provider neutrality
 
 This repo works with any agent tool and model. Instructions live in this file, not in tool-specific files (no `CLAUDE.md`, `.cursorrules`, etc.). Shared agent assets live in `skills/` (plain `SKILL.md` folders) and `agents/` (neutral subagent definitions) and must not depend on one tool. Tool-specific formats are generated at install time, outside the repo.
 
-## Review
+### Review
 
 Call the `reviewer` subagent **only when the user asks for a review**, never on your own initiative. When asked: make sure `bun run check` passes, then hand off the intent of the change, the files touched, known risks, and the round number ("round 1 of 2"). Fix findings or reject them with a reason. After round 2, report anything unresolved to the user.
 
 The same goes for the `ui-reviewer` subagent and a **visual review**: only when the user asks. Run `bun run screenshots` (use `SHOTS_SET` to keep an earlier set), then hand off the set's folder and what changed. Relay its numbered findings to the user without fixing them; each finding the user picks becomes a Backlog card.
 
-## Board tracking
+### Evelane board tags
 
-Track work on the **Evelane** board using the `evelane` skill (`skills/evelane/SKILL.md`). Find it with `GET /api/boards?name=Evelane`.
-
-Each fact lives where it cannot go missing: where a card stands, decisions included, is its column (every card is in exactly one); who decided is the log (the server writes it); classification is tags, under the rules in **Tags**. The conversation happens in chat; the board is the durable record.
-
-| Column | Means |
-|---|---|
-| **Backlog** | proposed, not agreed |
-| **To Do** | agreed, not started |
-| **In Progress** | being worked on, or finished and waiting for the user's approval |
-| **Done** | approved by the user |
-| archived from any column but **Done** | rejected or dropped; the reason is in a log note |
-
-- Create cards only in **Backlog**, including the card for a task the user asks for right now.
-- Pick work only from **To Do**, or from **Backlog** when the user explicitly names the card.
-- Every decision the user makes about a card, in any words, lands on the board in the same turn, sent with the `X-Evelane-On-Behalf: user` header (see the skill) so the log shows it was theirs: agreed → **To Do**; "work on #N" → **In Progress**; approved → **Done**; rejected or dropped → archived, with a log note on why. Never make one of these moves on your own judgment, and don't ask again once the user has decided.
-- Starting a task: move its card to **In Progress** and leave it there until the user approves.
-- Feedback rounds reuse the existing card. Genuinely new tasks get a new card.
-- After a split, the epic card's own task is the plan: it waits in **In Progress** for the user's approval like any task, and the epic's tag carries the membership from then on.
-- No gate cards and no "awaiting approval" text in notes: a card in **In Progress** is already waiting for the user.
-- Update the board before reporting work as done, and end the report with one line listing the cards waiting in **In Progress** (`#number title`, the card's per-board number), so the user can approve several at once.
-
-## Tags
-
-Tags classify cards, for searching and filtering. They never record status or decisions: that is the column's and the log's job. A tag dimension is kept only if a missing tag is impossible or easy to spot.
+On top of the generic tags, this board uses:
 
 | Dimension | Tags | Rule |
 |---|---|---|
-| kind | `enhancement`, `bug` | exactly one on every card. A card with neither is a mistake: the board filter "without enhancement, without bug" lists them; card search `filter=-tag:enhancement -tag:bug` finds them |
-| source | `AI Suggestion` | added by the agent when it creates its own proposal (see Dogfooding), never removed. A card without it is the user's |
-| epic | `Phase N — …`, or a split epic's tag | the tag is the membership: a card is in the phase or epic exactly when it has the tag |
 | area | `ux` | on every card that changes how the UI looks or behaves |
 | platform | `mobile`, `desktop` | on every `ux` card, at least one: `mobile` for the phone layout (below 720px), `desktop` for wider screens, both when it affects both. The filter "with ux, without mobile, without desktop" lists the misses; card search `filter=tag:ux -tag:mobile -tag:desktop` finds them |
 
-- Tag the kind on every card you create, and give a kind to any card missing one whenever you read the board (read it lean with `GET /api/boards/:id?cards=0`; the user may create cards in the UI without tags). Classifying is yours; it is not a decision.
-- Mind the limit of 10 tags per card.
-- A tag missing from this table has no agreed meaning: ask the user before relying on it, and add it here once agreed.
-
-## Dogfooding
+### Dogfooding
 
 You use Evelane while developing it. When an idea comes up for improving the board from a user's point of view (friction, a missing feature, a confusing behavior), add a card to the **Backlog** column of the Evelane board tagged **AI Suggestion** and its kind, with a short note on what you hit and why it matters. Don't implement it unless asked.

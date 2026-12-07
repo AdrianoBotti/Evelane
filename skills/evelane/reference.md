@@ -1,6 +1,6 @@
 # Evelane board — reference
 
-The less common parts of the API. The everyday parts, and the identity headers every request must carry (`"${EV[@]}"` below), are in [SKILL.md](SKILL.md).
+The less common parts of the API. The everyday parts, and the identity headers every request must carry (`evelane api` sends them), are in [SKILL.md](SKILL.md).
 
 ## Boards
 
@@ -77,13 +77,11 @@ Both reads take the same filters: `since`, `until` (ISO 8601 date or time, e.g. 
 
 ```sh
 # Which routes cost agents the most this week, and which sessions
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" 'http://localhost:4747/api/stats/summary?since=2026-12-01'
-curl -s "${EV[@]}" 'http://localhost:4747/api/stats/summary?group_by=session,agent&board=<board-id>'
+evelane api GET '/api/stats/summary?since=2026-12-01'
+evelane api GET '/api/stats/summary?group_by=session,agent&board=<board-id>'
 
 # Split an epic into tasks
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" -X POST http://localhost:4747/api/cards/<card-id>/split -d '{"tasks":["A","B"]}'
+evelane api POST /api/cards/<card-id>/split '{"tasks":["A","B"]}'
 ```
 
 ## Refused requests

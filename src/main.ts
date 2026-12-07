@@ -16,7 +16,7 @@ import {
 } from "./snapshots";
 import { NewerDatabaseError, pendingMigrations } from "./db/migrations";
 import { VERSION } from "./version";
-import { FAVICON_SVG, INDEX_HTML, INDEX_JS, STYLE_CSS } from "./assets";
+import { runApi } from "./api-cli";
 
 // Set to true at build time via `--define EVELANE_COMPILED=true` (see the
 // `bundle` / `bundle:win` scripts). When packaged, the client is served from
@@ -50,6 +50,20 @@ if (process.argv[2] === "data-dir") {
   process.exit(0);
 }
 
+// `evelane api [--on-behalf] METHOD path [json]`: one call to the running
+// server's API with the identification headers (src/api-cli.ts).
+if (process.argv[2] === "api") {
+  const r = await runApi(process.argv.slice(3), {
+    env: process.env,
+    fetch: (url, init) => fetch(url, init),
+    readFile: (path) => Bun.file(path).text(),
+    readStdin: () => Bun.stdin.text(),
+  });
+  if (r.out) process.stdout.write(r.out);
+  if (r.err) process.stderr.write(r.err);
+  process.exit(r.code);
+}
+
 mkdirSync(DATA_DIR, { recursive: true });
 
 // The data folder's lock: one server per folder, and no restore under a
@@ -81,6 +95,9 @@ if (process.argv[2] === "restore") {
     process.exit(1);
   }
 }
+
+// Loaded only here: `api` and the other subcommands above need no client build.
+const { FAVICON_SVG, INDEX_HTML, INDEX_JS, STYLE_CSS } = await import("./assets");
 
 const lock = lockOrExit("not started", { writePid: true });
 // Let go of the lock and the pid file on the way out.

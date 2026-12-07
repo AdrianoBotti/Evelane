@@ -9,20 +9,25 @@ Evelane is a local, self-hosted Kanban board. Each project usually has its own b
 
 - Server: `http://localhost:4747` by default (`PORT` / `HOST` env vars). If it doesn't answer, start it yourself: this skill folder lives in the Evelane repo (it is usually installed as a symlink), so resolve the folder's real path and run `scripts/server.sh start` from the repo root two levels up. Ask the user only if that fails.
 - Data: `evelane.db` in the server's data folder (`GET /api/info` says where; reference.md). Never edit it directly; always go through the API.
-- Requests and responses are JSON. A request with a body must send `Content-Type: application/json` (415 otherwise; the `EV` line below does). Errors come back as plain text with status 400 (invalid input: a field that is sent but invalid is refused, naming the field, and nothing changes), 403 (refused: see reference.md), 404 (not found) or 409 (conflict). A field left out keeps its default; to keep a field as it is, leave it out (`null` is refused).
+- Requests and responses are JSON. A request with a body must send `Content-Type: application/json` (415 otherwise; `evelane api` does). Errors come back as plain text with status 400 (invalid input: a field that is sent but invalid is refused, naming the field, and nothing changes), 403 (refused: see reference.md), 404 (not found) or 409 (conflict). A field left out keeps its default; to keep a field as it is, leave it out (`null` is refused).
 - This file covers everyday work. Archive, saved filters, splitting epics, column management, the change feed, editing log entries, undo, redo and the change history (reverting one change), snapshots (restoring a whole board to an earlier state) and request stats are in [reference.md](reference.md), next to this file: read it when you need one of those.
 
-## Identify every request
+## Making requests: `evelane api`
 
-Send these two headers on **every** request, reads included. The board's request stats use them to tell sessions and tools apart; a request without them can't be attributed.
+Use the binary's `api` subcommand: the same in any shell, no header or JSON quoting. `evelane api [--on-behalf] METHOD /path [json]`; the body can also come from `--file <path>` or `--stdin` (use one for notes with quotes or newlines). It prints the JSON; on a 4xx/5xx it prints the server's message to stderr and exits non-zero. It reads `PORT` / `HOST` like the server. In a checkout of the Evelane repo without the binary: `bun run api` instead of `evelane api`.
 
-- `X-Evelane-Session: <id>` — one id for the whole conversation: your tool's session id if you know it, else a short random string you pick at the start and reuse.
-- `X-Evelane-Agent: <tool>/<model>` — e.g. `opencode/some-model`.
+Every request must be attributable: the board's request stats use two headers to tell sessions and tools apart. The subcommand sends them from the environment, so set them once per command (your shell likely starts fresh each time):
 
-They are free text up to 100 characters and never change what a request does. Your shell likely starts fresh on each command, so begin every command with the same line and pass `"${EV[@]}"` to each `curl`, as all the examples here do:
+- `EVELANE_SESSION=<id>` — one id for the whole conversation: your tool's session id if you know it, else a short random string you pick at the start and reuse.
+- `EVELANE_AGENT=<tool>/<model>` — e.g. `opencode/some-model`.
+
+They are free text up to 100 characters and never change what a request does.
+
+Without the binary, plain curl: send `X-Evelane-Session`, `X-Evelane-Agent` (and `X-Evelane-On-Behalf: user` when it applies) on every request, reads included, plus `Content-Type: application/json` when there is a body:
 
 ```sh
 EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
+curl -s "${EV[@]}" 'http://localhost:4747/api/boards?name=MyProject'
 ```
 
 ## Finding the board
@@ -51,7 +56,7 @@ Each card has two identifiers. `id` is global and is what every `/api/cards/:id`
 - `GET /api/cards/:id` — one card in full: `{id, board_id, number, column_id, position, title, notes, archived_at, tag_ids}`
 - `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without `column_id` the card goes to the board's first column, and an unknown one is refused (400); appended at the end; `?compact=1` returns the card without `notes`
 - `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `position` is the 0-based index among the other cards of the target column (an integer, clamped); an unknown `column_id` is refused (400); sending `column_id` alone moves the card to the end of that column; `?compact=1` returns the card without `notes`; `tag_ids` replaces the whole tag list; `archived` is in reference.md
-- `DELETE /api/cards/:id` — deletes the card and its log; prefer archiving (reference.md)
+- `DELETE /api/cards/:id` — deletes the card and its log; agents don't: archive it with a log note on why (reference.md)
 
 Tags are per board, at most 10 per card. Their ids and names are in the board response.
 - `POST /api/boards/:id/tags` — create `{name, color?}`; names are unique per board (409); color defaults to a palette color
@@ -73,21 +78,19 @@ When a change is the user's decision and you only carry it out (the user approve
 
 ## Workflow
 
-The project's instructions (AGENTS.md or similar) decide the workflow: what each column means, which tags every card needs, when you act on the user's behalf. Follow them, and treat a tag they don't describe as having no agreed meaning. If they say nothing: move a card to the in-progress column when you start it, never to the done column on your own judgment, and put each decision the user makes about a card on the board in the same turn, with `X-Evelane-On-Behalf: user`.
+The project's instructions (AGENTS.md or similar) decide the workflow: what each column means, which tags every card needs, when you act on the user's behalf. Follow them, and treat a tag they don't describe as having no agreed meaning. If they say nothing: move a card to the in-progress column when you start it, never to the done column on your own judgment, create cards only in the first column with exactly one kind tag (`enhancement` or `bug`), never delete a card (archive it with a log note on why), after a split leave the epic card as the plan, and put each decision the user makes about a card on the board in the same turn, with `X-Evelane-On-Behalf: user`.
 
 ## Examples
 
-One command, starting with the `EV` line; each later line is an independent example.
+`evelane api` with `EVELANE_SESSION` and `EVELANE_AGENT` set; each line is an independent example.
 
 ```sh
-EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards?name=MyProject'                      # find the board
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>?cards=0'                 # columns and tags, once
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?number=12'          # card #12
-curl -s "${EV[@]}" 'http://localhost:4747/api/boards/<board-id>/cards?q=login&archived=all'
-curl -s "${EV[@]}" -G http://localhost:4747/api/boards/<board-id>/cards --data-urlencode 'filter=tag:ux -tag:mobile -tag:desktop'   # ux cards without a platform
-curl -s "${EV[@]}" -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<column-id>","position":0}'   # move to the top of a column
-curl -s "${EV[@]}" -H 'X-Evelane-On-Behalf: user' -X PATCH http://localhost:4747/api/cards/<card-id> -d '{"column_id":"<done-column-id>"}'   # the user approved
-curl -s "${EV[@]}" -X POST http://localhost:4747/api/boards/<board-id>/cards -d '{"title":"Task","column_id":"<column-id>","tag_ids":[<tag-id>]}'
-curl -s "${EV[@]}" -X POST http://localhost:4747/api/cards/<card-id>/events -d '{"text":"What changed and why"}'
+evelane api GET '/api/boards?name=MyProject'                          # find the board
+evelane api GET '/api/boards/<board-id>?cards=0'                      # columns and tags, once
+evelane api GET '/api/boards/<board-id>/cards?number=12'              # card #12
+evelane api GET '/api/boards/<board-id>/cards?filter=tag:ux%20-tag:mobile%20-tag:desktop'   # ux cards without a platform
+evelane api PATCH /api/cards/<card-id> '{"column_id":"<column-id>","position":0}'   # move to the top of a column
+evelane api --on-behalf PATCH /api/cards/<card-id> '{"column_id":"<done-column-id>"}'   # the user approved
+evelane api POST /api/boards/<board-id>/cards '{"title":"Task","column_id":"<column-id>","tag_ids":[<tag-id>]}'
+evelane api POST /api/cards/<card-id>/events --file note.json         # {"text":"What changed and why"}
 ```
