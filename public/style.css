@@ -1945,6 +1945,13 @@ button.danger {
   color: var(--fg-muted);
 }
 
+/* Times wrap rather than being cut: their length depends on the locale and
+   the font (US English at 10 a.m. or later overflowed on Linux's fonts). */
+.archive-table td.col-date,
+.history-table td.col-when {
+  white-space: normal;
+}
+
 .archive-table .col-actions {
   width: 7em;
   text-align: right;
