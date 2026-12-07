@@ -7,7 +7,7 @@
 // `.`, so the name alone says when and why it was taken; it is the snapshot's
 // id without `.db`.
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const SNAPSHOT_REASONS = [
@@ -20,6 +20,7 @@ export const SNAPSHOT_REASONS = [
   "archive", // bulk archive
   "restore", // before restoring a board
   "cli-restore", // before restoring the whole database from the command line
+  "move", // before moving the database into the data folder (src/datadir.ts)
 ] as const;
 export type SnapshotReason = (typeof SNAPSHOT_REASONS)[number];
 
@@ -139,6 +140,22 @@ export function takeSnapshot(db: Database, dir: string, reason: SnapshotReason, 
   return snapshotInfo(dir, id)!;
 }
 
+// Copies a snapshot to the backup folder (EVELANE_BACKUP_DIR: another disk, a
+// NAS, a synced folder), where it replaces that UTC day's earlier copy, so the
+// folder holds the latest snapshot of each day, for as long as retention keeps
+// daily snapshots.
+export function backupSnapshot(dir: string, id: string, backupDir: string, now = new Date()): void {
+  mkdirSync(backupDir, { recursive: true });
+  const tmp = join(backupDir, `.${id}.db.tmp`);
+  copyFileSync(join(dir, `${id}.db`), tmp);
+  renameSync(tmp, join(backupDir, `${id}.db`));
+  const day = id.slice(0, 10);
+  for (const other of ids(backupDir)) {
+    if (other !== id && other.startsWith(day)) unlinkSync(join(backupDir, `${other}.db`));
+  }
+  pruneSnapshots(backupDir, now);
+}
+
 // Deletes the snapshots retention no longer keeps; returns their ids.
 export function pruneSnapshots(dir: string, now = new Date()): string[] {
   const deleted: string[] = [];
@@ -171,8 +188,8 @@ export function pruneSnapshots(dir: string, now = new Date()): string[] {
 }
 
 // Replaces the whole database with a snapshot (an id in the folder) or any
-// database file, for when the server will not start; run it with the server
-// stopped. The database it replaces is kept as a snapshot first: a VACUUM INTO
+// database file, for when the server will not start; the caller holds the
+// data folder's lock (src/lock.ts), so no server is running. The database it replaces is kept as a snapshot first: a VACUUM INTO
 // copy, or the raw file if it is too damaged for that. Returns where it
 // restored from and where the old database went (null if there was none).
 export function restoreDatabase(dbPath: string, dir: string, source: string): { from: string; saved: string | null } {
@@ -207,6 +224,9 @@ export function restoreDatabase(dbPath: string, dir: string, source: string): { 
   }
   // A WAL left over from the old database would be replayed onto the new one.
   for (const f of [`${dbPath}-wal`, `${dbPath}-shm`]) if (existsSync(f)) unlinkSync(f);
-  copyFileSync(from, dbPath);
+  // Copied next to it, then renamed over it: never a half-written database.
+  const tmp = `${dbPath}.restoring`;
+  copyFileSync(from, tmp);
+  renameSync(tmp, dbPath);
   return { from, saved };
 }

@@ -58,14 +58,12 @@ async function cardOrder(request: APIRequestContext, boardId: number, column: st
     .join("");
 }
 
+// A card on the board (not archived), read with one small request.
 async function cardData(request: APIRequestContext, cardId: number) {
-  const boards = await (await request.get("/api/boards")).json();
-  for (const b of boards) {
-    const d = await (await request.get(`/api/boards/${b.id}`)).json();
-    const c = d.cards.find((x: { id: number }) => x.id === cardId);
-    if (c) return c as { id: number; title: string; notes: string; column_id: string; tag_ids: number[] };
-  }
-  throw new Error(`card ${cardId} not found`);
+  const r = await request.get(`/api/cards/${cardId}`);
+  const c = r.ok() ? await r.json() : null;
+  if (!c || c.archived_at !== null) throw new Error(`card ${cardId} not on the board`);
+  return c as { id: number; title: string; notes: string; column_id: string; tag_ids: number[] };
 }
 
 async function cardExists(request: APIRequestContext, cardId: number) {
@@ -90,6 +88,17 @@ async function drag(page: Page, from: { x: number; y: number }, to: { x: number;
   await page.mouse.move(from.x + 5, from.y + 5, { steps: 3 });
   await page.mouse.move(to.x, to.y, { steps: 60 });
   await page.mouse.up();
+}
+
+// Waits until no CSS transition or animation runs (a sidebar or drawer sliding in).
+async function settled(page: Page) {
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
+}
+
+// Lets the page run what it queued with setTimeout(0), e.g. a check made
+// once focus has settled.
+async function flushTimers(page: Page) {
+  await page.evaluate(() => new Promise((r) => setTimeout(r)));
 }
 
 async function box(locator: ReturnType<Page["locator"]>) {
@@ -536,9 +545,29 @@ test.describe("card drawer", () => {
     await card(page, "todo", "Epic").click();
     await page.click("#drawer-split");
     await page.fill("#split-tasks", "T1\nT2");
+    await page.check("#split-delete");
     await page.click("#split-confirm");
     await expect(drawer(page)).toBeHidden();
     await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("T1T2");
+  });
+
+  test("splitting keeps the epic unless the box is ticked", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Epic", column: "todo" }]);
+    await open(page, f.boardId);
+    await card(page, "todo", "Epic").click();
+    await page.click("#drawer-split");
+    await expect(page.locator("#split-delete")).not.toBeChecked();
+    await page.fill("#split-tasks", "T1");
+    await page.click("#split-confirm");
+    await expect(page.locator("#split-modal")).toBeHidden();
+    await expect.poll(() => cardOrder(request, f.boardId, "todo")).toBe("EpicT1");
+    await expect(drawer(page)).toBeVisible(); // the epic stays open
+    // The box starts unticked every time, even after it was ticked once.
+    await page.click("#drawer-split");
+    await page.check("#split-delete");
+    await page.click("#split-cancel");
+    await page.click("#drawer-split");
+    await expect(page.locator("#split-delete")).not.toBeChecked();
   });
 
   test("a card moved by drag updates the open drawer's column", async ({ page, request }) => {
@@ -1138,12 +1167,29 @@ test.describe("live refresh", () => {
 
   test("a change elsewhere waits while the user renames the board", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo" }]);
+    // Count the change feed's events, to know the change has reached the page.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __changes: number; EventSource: typeof EventSource };
+      w.__changes = 0;
+      const Native = w.EventSource;
+      w.EventSource = class extends Native {
+        constructor(url: string | URL, init?: EventSourceInit) {
+          super(url, init);
+          this.addEventListener("change", () => w.__changes++);
+        }
+      };
+    });
     await open(page, f.boardId);
     await page.click("#board-title");
     const input = page.locator("#board-title input");
     await expect(input).toBeFocused();
+    const seen = await page.evaluate(() => (window as unknown as { __changes: number }).__changes);
     await request.post(`/api/boards/${f.boardId}/cards`, { data: { title: "New", column_id: "todo" } });
-    await page.waitForTimeout(600);
+    await page.waitForFunction((n) => (window as unknown as { __changes: number }).__changes > n, seen);
+    // The refresh it triggers is due after the client's debounce (150 ms) and
+    // retries while the rename is open: give it two retries' time to show
+    // through if it wrongly didn't wait.
+    await page.waitForTimeout(750);
     await expect(input).toBeFocused();
     await expect(card(page, "todo", "New")).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -1601,7 +1647,7 @@ test.describe("redesign", () => {
 
       await page.click("#sidebar-toggle");
       await expect(page.locator("#sidebar")).not.toHaveClass(/collapsed/);
-      await page.waitForTimeout(300); // the sidebar's width transition
+      await settled(page); // the sidebar's width transition
       expect(await overflowing(page)).toEqual([]);
       // On a phone the sidebar covers the toggle: a tap outside closes it.
       if (size.name === "phone") await page.mouse.click(size.width - 10, size.height - 10);
@@ -1610,7 +1656,7 @@ test.describe("redesign", () => {
 
       await card(page, "backlog", long).click();
       await expect(drawerEl(page)).toBeVisible();
-      await page.waitForTimeout(300); // the drawer's slide-in
+      await settled(page); // the drawer's slide-in
       expect(await overflowing(page)).toEqual([]);
       await page.click("#drawer-close");
 
@@ -1907,7 +1953,7 @@ test.describe("columns and tags in place", () => {
     await page.locator(`.tag-strip [data-filter="${f.tagId}"]`).click({ button: "right" });
     await popover(page).locator(".popover-name").fill("tabbed");
     await popover(page).click({ position: { x: 3, y: 3 } }); // its padding keeps it open
-    await page.waitForTimeout(50);
+    await flushTimers(page); // the focusout check has run
     await expect(popover(page)).toBeVisible();
     await page.locator("#popover .danger").focus(); // the last control
     await page.keyboard.press("Tab");
@@ -2466,6 +2512,8 @@ test.describe("history", () => {
     await expect(page.locator("#history-toggle")).toHaveText("← Back to board");
     await expect(page.locator("#board-search-box")).toBeHidden(); // nothing to search
     await expect(page.locator(".snapshots-section .empty")).toHaveText("No snapshots of this board yet.");
+    const { data_dir } = await (await request.get("/api/info")).json();
+    await expect(page.locator(".snapshots-section .data-dir")).toHaveText(`Data folder: ${data_dir}`);
 
     await page.getByRole("button", { name: "Take snapshot" }).click();
     const rows = page.locator(".snapshots-table .history-row");

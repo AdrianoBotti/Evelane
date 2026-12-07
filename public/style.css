@@ -2104,6 +2104,12 @@ button.danger {
   line-height: 1.45;
 }
 
+/* A long folder path wraps anywhere rather than being cut. */
+.history-hint .path {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .history-table td.col-when {
   font-weight: 600;
 }

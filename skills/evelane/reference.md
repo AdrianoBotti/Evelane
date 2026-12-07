@@ -17,7 +17,7 @@ The less common parts of the API. The everyday parts, and the identity headers e
 
 ## Splitting an epic
 
-- `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks: [{id, number, title}]}`; creates one card per task (default: the epic's column); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `true`
+- `POST /api/cards/:id/split` — `{tasks: string[], column_id?, delete_epic?}` → `{tags, tasks: [{id, number, title}]}`; creates one card per task (default: the epic's column; an unknown `column_id` is refused, 400); new cards inherit the epic's tags, or a tag named after the epic is created when it has none; `delete_epic` defaults to `false` (the epic stays as the plan); `true` deletes it with its log
 
 ## Archive
 
@@ -45,11 +45,13 @@ Undoing someone else's change, or anything the user asked for, is the user's dec
 
 Point-in-time copies of the whole database, for recovering from a bad mistake. The server takes one at start, hourly when something changed, and before deleting a board, a column or a tag and before a bulk archive. Every snapshot is kept for 2 days, then the newest of each day for 30 days.
 
-- `GET /api/snapshots` — newest first: `[{id, created_at, reason, size, boards: [{id, name, cards}]}]`; `reason` is `start`, `hourly`, `manual`, `delete-board`, `delete-column`, `delete-tag`, `archive`, `restore` or `cli-restore`; `cards` counts the cards on the board, archived ones left out. A board deleted since is still listed in the snapshots that hold it. An empty list if the server keeps no snapshots
+- `GET /api/snapshots` — newest first: `[{id, created_at, reason, size, boards: [{id, name, cards}]}]`; `reason` is `start`, `hourly`, `manual`, `delete-board`, `delete-column`, `delete-tag`, `archive`, `restore`, `cli-restore` or `move` (before an older database moved into the data folder); `cards` counts the cards on the board, archived ones left out. A board deleted since is still listed in the snapshots that hold it. An empty list if the server keeps no snapshots
 - `POST /api/snapshots` — take one now → the snapshot, 201
 - `POST /api/snapshots/:id/restore` — `{board_id}` → `{board: {id, name}, snapshot}`: replaces that one board (columns, tags, cards, archived cards, filters, logs) with its copy in the snapshot; other boards and request stats are untouched; a board deleted since comes back. A snapshot of the present is taken first and returned as `snapshot`: restore it to undo. Each card's log gets a `snapshot_restored` entry saying who restored. 404 if the snapshot doesn't hold the board
 
-Restoring a board throws away every change made to it since the snapshot, so it is the user's decision: do it when asked (with the on-behalf header). When the server won't start, the whole database can be restored from the command line instead: `bun run server restore <snapshot id or file>` in the Evelane repo (it keeps the replaced database as a `cli-restore` snapshot).
+- `GET /api/info` — where the server keeps its data: `{data_dir, snapshot_dir, backup_dir}`; each is a path, or null when the server has none (`backup_dir` is set by `EVELANE_BACKUP_DIR`, where the latest snapshot of each day is also copied)
+
+Restoring a board throws away every change made to it since the snapshot, so it is the user's decision: do it when asked (with the on-behalf header). When the server won't start, the whole database can be restored from the command line instead: `bun run server restore <snapshot id or file>` in the Evelane repo, or `evelane restore <snapshot id or file>` with the server stopped (it refuses while one runs on the same data folder, and keeps the replaced database as a `cli-restore` snapshot).
 
 ## Card log details
 
@@ -82,3 +84,11 @@ curl -s "${EV[@]}" 'http://localhost:4747/api/stats/summary?group_by=session,age
 EV=(-H 'X-Evelane-Session: <id>' -H 'X-Evelane-Agent: <tool>/<model>' -H 'Content-Type: application/json')
 curl -s "${EV[@]}" -X POST http://localhost:4747/api/cards/<card-id>/split -d '{"tasks":["A","B"]}'
 ```
+
+## Refused requests
+
+The server keeps other websites out, since the browser that shows the board also visits them:
+
+- 403 when the `Host` header isn't `localhost`, `127.0.0.1`, `[::1]` (any port) or the server's `HOST` setting: use `http://localhost:4747`, not another name for the machine. A server started with `HOST=0.0.0.0` accepts any name
+- 403 for a write (`POST`, `PUT`, `PATCH`, `DELETE`) whose `Origin` header is another site's. Clients that send no `Origin`, like curl, pass
+- 415 for an `/api` write with a body that isn't sent as `Content-Type: application/json`

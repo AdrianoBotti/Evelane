@@ -8,8 +8,8 @@ description: Use the Evelane Kanban board over its HTTP API — find a project's
 Evelane is a local, self-hosted Kanban board. Each project usually has its own board. The board is a tool: how a project uses it (which columns, which workflow) is up to that project and its user.
 
 - Server: `http://localhost:4747` by default (`PORT` / `HOST` env vars). If it doesn't answer, start it yourself: this skill folder lives in the Evelane repo (it is usually installed as a symlink), so resolve the folder's real path and run `scripts/server.sh start` from the repo root two levels up. Ask the user only if that fails.
-- Data: `evelane.db` next to the server. Never edit it directly; always go through the API.
-- Requests and responses are JSON. Errors come back as plain text with status 400 (invalid input), 404 (not found) or 409 (conflict).
+- Data: `evelane.db` in the server's data folder (`GET /api/info` says where; reference.md). Never edit it directly; always go through the API.
+- Requests and responses are JSON. A request with a body must send `Content-Type: application/json` (415 otherwise; the `EV` line below does). Errors come back as plain text with status 400 (invalid input: a field that is sent but invalid is refused, naming the field, and nothing changes), 403 (refused: see reference.md), 404 (not found) or 409 (conflict). A field left out keeps its default; to keep a field as it is, leave it out (`null` is refused).
 - This file covers everyday work. Archive, saved filters, splitting epics, column management, the change feed, editing log entries, undo, redo and the change history (reverting one change), snapshots (restoring a whole board to an earlier state) and request stats are in [reference.md](reference.md), next to this file: read it when you need one of those.
 
 ## Identify every request
@@ -48,8 +48,8 @@ Each card has two identifiers. `id` is global and is what every `/api/cards/:id`
 
 - `GET /api/boards/:id/cards` — card search: compact rows `{id, number, column_id, title, archived_at, tag_ids}`, without notes, in board order. Filters, all optional and combined with AND: `q` (text in title or notes, case-insensitive), `number` (`12` or `#12`), `column` (column id), `tag` (tag id; repeat it to require several), `archived` (`0` on the board, the default; `1` archived only; `all` both). Use it to find a card instead of reading the whole board or archive
 - `GET /api/cards/:id` — one card in full: `{id, board_id, number, column_id, position, title, notes, archived_at, tag_ids}`
-- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without a valid `column_id` the card goes to the board's first column; appended at the end
-- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `position` is the 0-based index among the other cards of the target column (clamped); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list; `archived` is in reference.md
+- `POST /api/boards/:id/cards` — create `{title, notes?, column_id?, tag_ids?}` → the card with its `id` and `number`; without `column_id` the card goes to the board's first column, and an unknown one is refused (400); appended at the end
+- `PATCH /api/cards/:id` — `{title?, notes?, column_id?, position?, tag_ids?, archived?}`; `position` is the 0-based index among the other cards of the target column (an integer, clamped); an unknown `column_id` is refused (400); sending `column_id` alone moves the card to the end of that column; `tag_ids` replaces the whole tag list; `archived` is in reference.md
 - `DELETE /api/cards/:id` — deletes the card and its log; prefer archiving (reference.md)
 
 Tags are per board, at most 10 per card. Their ids and names are in the board response.

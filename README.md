@@ -67,7 +67,11 @@ Environment variables:
 | --- | --- | --- |
 | `PORT` | `4747` | HTTP port |
 | `HOST` | `127.0.0.1` | Bind address (set `0.0.0.0` to expose on the network) |
+| `EVELANE_DATA_DIR` | see [Data](#data) | Folder for the database, its snapshots and the log |
+| `EVELANE_BACKUP_DIR` | unset | A second folder (another disk, a NAS, a synced folder) that gets a copy of the latest snapshot of each day, kept for 30 days |
 | `EVELANE_NO_OPEN` | unset | Set `1` to disable auto-opening the browser (packaged builds only) |
+
+The server only answers requests addressed to `localhost`, `127.0.0.1`, `[::1]` or its `HOST`, and refuses writes sent from other websites' pages, so a page open in the same browser can't change or read your boards. With `HOST=0.0.0.0` the server answers to any name, so the name check (which stops DNS rebinding) is off, and there is no login: anyone who can reach the port can use every board.
 
 ## Distribution
 
@@ -78,17 +82,29 @@ bun run bundle      # -> ./evelane        (Linux x64)
 bun run bundle:win  # -> ./evelane.exe    (Windows x64)
 ```
 
-The binary embeds the frontend, so it's a single file. On first run it creates `evelane.db` and `evelane.log` next to itself. Releases are built automatically by a GitHub Action when a `v*` tag is pushed.
+The binary embeds the frontend, so it's a single file. On first run it creates its data folder (see [Data](#data)). Releases are built automatically by a GitHub Action when a `v*` tag is pushed, once the same checks as every push pass (typecheck, API and e2e tests on Linux, tests on Windows).
 
 > **Note:** `--windows-icon` only works when compiling on Windows. The release workflow builds Windows on a `windows-latest` runner so the `.exe` gets its icon; a local cross-compile from Linux produces an icon-less `.exe`.
 
 ## Logging
 
-Requests and errors are written to `evelane.log` (next to the database) and to stdout — one line each: timestamp, level, method, path, status, duration. If something breaks, the log file is what to send back for debugging.
+Requests and errors are written to `evelane.log` (in the data folder) and to stdout — one line each: timestamp, level, method, path, status, duration. If something breaks, the log file is what to send back for debugging.
 
 ## Data
 
-Boards, columns, cards, tags, and each board's tag filter live in `evelane.db`. UI layout preferences (open board, sidebar) stay in the browser. Databases from earlier versions are migrated on startup: existing boards get the four default columns. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
+Boards, columns, cards, tags, and each board's tag filter live in `evelane.db`, in a per-user data folder, never next to the program:
+
+| System | Data folder |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/evelane`, by default `~/.local/share/evelane` |
+| Windows | `%LOCALAPPDATA%\Evelane` |
+| macOS | `~/Library/Application Support/Evelane` |
+
+`EVELANE_DATA_DIR` picks another folder; `evelane data-dir` prints the one in use, and History shows it under Snapshots. The folder holds `evelane.db`, `snapshots/` and `evelane.log`. Only one server runs on a folder at a time (a second one refuses to start), and `evelane restore` refuses while one is running. Uninstalling Evelane (deleting the program) leaves the data folder in place; delete it to remove your boards.
+
+An older Evelane kept `evelane.db` next to the program. The first start of a newer one moves it into the data folder: it takes a snapshot, copies the database and its snapshots, checks the copy, and renames the old file to `evelane.db.moved` (delete it once you're happy).
+
+UI layout preferences (open board, sidebar) stay in the browser. Databases from earlier versions are migrated on startup: existing boards get the four default columns. Delete the file to reset. On first run a board named *Example Board* is seeded with a few sample cards.
 
 ## License
 

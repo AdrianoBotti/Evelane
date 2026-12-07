@@ -1,6 +1,10 @@
 node_modules/
 evelane.db
 evelane.db-*
+evelane.db.moved*
+evelane.db.moving
+evelane.lock
+evelane.pid
 evelane.log
 public/index.js
 src/assets.ts

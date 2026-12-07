@@ -229,11 +229,15 @@ describe("cards", () => {
     expect(card.column_id).toBe("doing");
   });
 
-  test("falls back to backlog for an invalid column", async () => {
+  test("goes to the first column without a column_id, and refuses an unknown one", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
-    const card = await createCard(app, board.id, { title: "Wherever", column_id: "nope" });
-    expect(card.column_id).toBe("backlog");
+    expect((await createCard(app, board.id, { title: "Wherever" })).column_id).toBe("backlog");
+    const r = await req(app, "POST", `/api/boards/${board.id}/cards`, { title: "Lost", column_id: "nope" });
+    expect(r.status).toBe(400);
+    expect(await r.text()).toBe("Column not found");
+    const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
+    expect(data.cards.map((c) => c.title)).toEqual(["Wherever"]);
   });
 
   test("appends positions within a column", async () => {
@@ -532,7 +536,7 @@ describe("tags", () => {
 // ---------- Split ----------
 
 describe("split", () => {
-  test("creates tasks tagged with the epic's title and deletes the epic", async () => {
+  test("creates tasks tagged with the epic's title and deletes the epic when asked", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
     const epic = await createCard(app, board.id, { title: "Phase 2 — Voice in" });
@@ -540,6 +544,7 @@ describe("split", () => {
     const r = await req(app, "POST", `/api/cards/${epic.id}/split`, {
       tasks: ["Mic capture", "Level meter", "Vosk grammar"],
       column_id: "todo",
+      delete_epic: true,
     });
     expect(r.status).toBe(201);
     const result = (await r.json()) as { tags: Tag[]; tasks: { id: number; title: string }[] };
@@ -556,16 +561,16 @@ describe("split", () => {
     expect(data.cards.map((c) => c.position)).toEqual([0, 1, 2]);
   });
 
-  test("keeps the epic when delete_epic is false", async () => {
+  test("keeps the epic by default and when delete_epic is false", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
-    const epic = await createCard(app, board.id, { title: "Epic" });
-    await req(app, "POST", `/api/cards/${epic.id}/split`, {
-      tasks: ["Task"],
-      delete_epic: false,
-    });
+    for (const body of [{ tasks: ["Task"] }, { tasks: ["Task"], delete_epic: false }]) {
+      const epic = await createCard(app, board.id, { title: "Epic" });
+      expect((await req(app, "POST", `/api/cards/${epic.id}/split`, body)).status).toBe(201);
+      expect((await req(app, "GET", `/api/cards/${epic.id}`)).status).toBe(200);
+    }
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
-    expect(data.cards).toHaveLength(2);
+    expect(data.cards).toHaveLength(4);
   });
 
   test("reuses an existing tag with the epic's title", async () => {
@@ -594,16 +599,19 @@ describe("split", () => {
     expect(data.cards[0].tag_ids).toEqual([tag.id]);
   });
 
-  test("falls back to the epic's column for an invalid target", async () => {
+  test("puts tasks in the epic's column by default, and refuses an unknown column", async () => {
     const { app } = fresh();
     const board = await createBoard(app);
     const epic = await createCard(app, board.id, { title: "Epic", column_id: "doing" });
-    await req(app, "POST", `/api/cards/${epic.id}/split`, {
-      tasks: ["Task"],
-      column_id: "nope",
-    });
+    const bad = await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"], column_id: "nope" });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toBe("Column not found");
+    expect((await req(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["Task"] })).status).toBe(201);
     const data = (await (await req(app, "GET", `/api/boards/${board.id}`)).json()) as BoardData;
-    expect(data.cards[0].column_id).toBe("doing");
+    expect(data.cards.map((c) => [c.title, c.column_id])).toEqual([
+      ["Epic", "doing"],
+      ["Task", "doing"],
+    ]);
   });
 
   test("rejects empty tasks and unknown cards", async () => {
@@ -851,8 +859,8 @@ describe("columns", () => {
     const col = (await (
       await req(app, "POST", `/api/boards/${a.id}/columns`, { title: "Only on A" })
     ).json()) as { id: string };
-    const card = await createCard(app, b.id, { title: "X", column_id: col.id });
-    expect(card.column_id).toBe("backlog");
+    const r = await req(app, "POST", `/api/boards/${b.id}/cards`, { title: "X", column_id: col.id });
+    expect(r.status).toBe(400);
     const data = (await (await req(app, "GET", `/api/boards/${b.id}`)).json()) as BoardData;
     expect(data.columns.map((c) => c.title)).not.toContain("Only on A");
   });
@@ -2642,7 +2650,7 @@ describe("change journal", () => {
     const b = await createBoard(app);
     const epic = await createCard(app, b.id, { title: "Epic", notes: "plan" });
     await req(app, "POST", `/api/cards/${epic.id}/events`, { text: "a note" });
-    const r = await web(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["T1", "T2"] });
+    const r = await web(app, "POST", `/api/cards/${epic.id}/split`, { tasks: ["T1", "T2"], delete_epic: true });
     const { tags, tasks } = (await r.json()) as { tags: Tag[]; tasks: { id: number }[] };
     expect((await changesets(app, b.id))[0].summary).toBe("Split #1 into 2 cards");
     expect((await web(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
@@ -2813,6 +2821,26 @@ describe("snapshots", () => {
     return { board, archived, logs };
   }
 
+  test("GET /api/info says where the data is, null for what the server lacks", async () => {
+    const { app } = fresh();
+    expect(await (await req(app, "GET", "/api/info")).json()).toEqual({
+      data_dir: null,
+      snapshot_dir: null,
+      backup_dir: null,
+    });
+    const configured = createApp(createDb(":memory:"), {
+      seed: false,
+      dataDir: "/data/evelane",
+      snapshotDir: "/data/evelane/snapshots",
+      backupDir: "/mnt/nas/evelane",
+    });
+    expect(await (await configured.request("/api/info")).json()).toEqual({
+      data_dir: "/data/evelane",
+      snapshot_dir: "/data/evelane/snapshots",
+      backup_dir: "/mnt/nas/evelane",
+    });
+  });
+
   test("are off without a folder: none listed, none taken or restored", async () => {
     const { app } = fresh();
     expect(await (await req(app, "GET", "/api/snapshots")).json()).toEqual([]);
@@ -2954,7 +2982,8 @@ describe("snapshots", () => {
     expect((await req(app, "POST", `/api/snapshots/${snap.id}/restore`, { board_id: "1" })).status).toBe(400);
     expect((await req(app, "POST", `/api/snapshots/${snap.id}/restore`, {})).status).toBe(400);
     expect((await app.request(`/api/snapshots/${snap.id}/restore`, { method: "POST" })).status).toBe(400);
-    expect((await app.request(`/api/snapshots/${snap.id}/restore`, { method: "POST", body: "{" })).status).toBe(400);
+    const bad = { method: "POST", body: "{", headers: { "Content-Type": "application/json" } };
+    expect((await app.request(`/api/snapshots/${snap.id}/restore`, bad)).status).toBe(400);
     expect((await list(app)).length).toBe(1); // no restore happened, so no snapshot before one
     done();
   });
@@ -3066,5 +3095,181 @@ describe("evelane skill", () => {
     expect(routes.length).toBeGreaterThan(0);
     const missing = [...new Set(routes)].filter((r) => !skill.includes(`\`${r}`));
     expect(missing).toEqual([]);
+  });
+});
+
+// ---------- Request guard (src/http/guard.ts) ----------
+
+describe("request guard", () => {
+  const raw = (app: Fresh["app"], path: string, init: { method?: string; headers?: Record<string, string>; body?: string }) =>
+    app.request(path, init);
+
+  test("refuses a Host that isn't this server, on reads and writes", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    for (const host of ["evil.example", "evil.example:4747", "localhost.evil.example"]) {
+      expect((await raw(app, "/api/boards", { headers: { Host: host } })).status).toBe(403);
+      const r = await raw(app, `/api/boards/${board.id}`, {
+        method: "PATCH",
+        headers: { Host: host, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Owned" }),
+      });
+      expect(r.status).toBe(403);
+    }
+    expect((await raw(app, "/", { headers: { Host: "evil.example" } })).status).toBe(403);
+    expect((await (await req(app, "GET", `/api/boards`)).json())[0].name).toBe("Test Board");
+  });
+
+  test("accepts the loopback names with or without a port, and the configured host", async () => {
+    const { app } = fresh();
+    for (const host of ["localhost", "localhost:4747", "127.0.0.1:4747", "[::1]:4747", "LOCALHOST:4747"]) {
+      expect((await raw(app, "/api/boards", { headers: { Host: host } })).status).toBe(200);
+    }
+    const lan = createApp(createDb(":memory:"), { seed: false, host: "192.168.1.5" });
+    expect((await raw(lan, "/api/boards", { headers: { Host: "192.168.1.5:4747" } })).status).toBe(200);
+    expect((await raw(lan, "/api/boards", { headers: { Host: "evil.example" } })).status).toBe(403);
+    const v6 = createApp(createDb(":memory:"), { seed: false, host: "::1" });
+    expect((await raw(v6, "/api/boards", { headers: { Host: "[::1]:4747" } })).status).toBe(200);
+    // Listening on every address: any name reaches the server, so any is accepted.
+    const any = createApp(createDb(":memory:"), { seed: false, host: "0.0.0.0" });
+    expect((await raw(any, "/api/boards", { headers: { Host: "my-desktop:4747" } })).status).toBe(200);
+  });
+
+  test("refuses writes from another site's page, and nothing changes", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    for (const origin of ["http://evil.example", "http://localhost:9999", "null"]) {
+      const r = await raw(app, `/api/boards/${board.id}`, {
+        method: "PATCH",
+        headers: { Host: "localhost:4747", Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Owned" }),
+      });
+      expect(r.status).toBe(403);
+      const del = await raw(app, `/api/boards/${board.id}`, {
+        method: "DELETE",
+        headers: { Host: "localhost:4747", Origin: origin },
+      });
+      expect(del.status).toBe(403);
+    }
+    expect((await (await req(app, "GET", `/api/boards/${board.id}`)).json()).board.name).toBe("Test Board");
+  });
+
+  test("accepts writes from its own page and from clients that send no Origin", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    for (const [host, origin] of [
+      ["localhost:4747", "http://localhost:4747"],
+      ["127.0.0.1:4747", "http://127.0.0.1:4747"],
+    ]) {
+      const r = await raw(app, `/api/boards/${board.id}`, {
+        method: "PATCH",
+        headers: { Host: host, Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `From ${host}` }),
+      });
+      expect(r.status).toBe(200);
+    }
+    expect((await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Agent" })).status).toBe(200);
+    // Reads with a foreign Origin pass: the browser keeps the answer from the page (no CORS headers).
+    expect((await raw(app, "/api/boards", { headers: { Origin: "http://evil.example" } })).status).toBe(200);
+  });
+
+  test("a write with a body must be JSON: a text/plain body is refused with 415", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    // The review's probe: a form-like POST that skips the preflight archived a column.
+    const card = await createCard(app, board.id, { title: "Keep me", column_id: "todo" });
+    for (const type of ["text/plain", "application/x-www-form-urlencoded", undefined]) {
+      const r = await raw(app, `/api/boards/${board.id}/archive`, {
+        method: "POST",
+        headers: type ? { "Content-Type": type } : {},
+        body: JSON.stringify({ column_id: "todo" }),
+      });
+      expect(r.status).toBe(415);
+    }
+    expect((await (await req(app, "GET", `/api/cards/${card.id}`)).json()).archived_at).toBeNull();
+    const ok = await raw(app, `/api/boards/${board.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ name: "Charset" }),
+    });
+    expect(ok.status).toBe(200);
+    // Writes without a body need no Content-Type.
+    expect((await raw(app, `/api/boards/${board.id}/undo`, { method: "POST" })).status).toBe(200);
+  });
+});
+
+// ---------- Request bodies (src/http/body.ts) ----------
+
+describe("request bodies", () => {
+  const json = (app: Fresh["app"], method: string, path: string, body: string) =>
+    app.request(path, { method, headers: { "Content-Type": "application/json" }, body });
+
+  test("malformed JSON and bodies that aren't objects are 400, not 500", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    for (const body of ["{", "not json", "[1]", "42", "null", '"text"']) {
+      const r = await json(app, "POST", `/api/boards/${board.id}/cards`, body);
+      expect(r.status).toBe(400);
+      expect(await r.text()).toMatch(/^The body must be/);
+    }
+    expect((await json(app, "PATCH", `/api/boards/${board.id}`, "{")).status).toBe(400);
+  });
+
+  test("a field of the wrong type is 400 naming the field", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const tag = await createTag(app, board.id, { name: "t" });
+    const card = await createCard(app, board.id, { title: "C", tag_ids: [tag.id] });
+    const cases: [string, string, unknown, string][] = [
+      ["POST", "/api/boards", { name: 123 }, "name must be a string"],
+      ["PATCH", `/api/boards/${board.id}`, { name: ["x"] }, "name must be a string"],
+      ["POST", `/api/boards/${board.id}/cards`, { title: "T", notes: 42 }, "notes must be a string"],
+      ["POST", `/api/boards/${board.id}/cards`, { title: "T", tag_ids: "1" }, "tag_ids must be an array of ids"],
+      ["POST", `/api/boards/${board.id}/cards`, { title: "T", column_id: 3 }, "column_id must be a string"],
+      ["PATCH", `/api/cards/${card.id}`, { tag_ids: "x" }, "tag_ids must be an array of ids"],
+      ["PATCH", `/api/cards/${card.id}`, { tag_ids: [0] }, "tag_ids must be an array of ids"],
+      ["PATCH", `/api/cards/${card.id}`, { tag_ids: null }, "tag_ids must be an array of ids"],
+      ["PATCH", `/api/cards/${card.id}`, { position: "1" }, "position must be an integer"],
+      ["PATCH", `/api/cards/${card.id}`, { position: 1.5 }, "position must be an integer"],
+      ["PATCH", `/api/cards/${card.id}`, { title: 7 }, "title must be a string"],
+      ["PATCH", `/api/cards/${card.id}`, { archived: "yes" }, "archived must be true or false"],
+      ["POST", `/api/cards/${card.id}/split`, { tasks: "T" }, "tasks must be an array of strings"],
+      ["POST", `/api/cards/${card.id}/split`, { tasks: ["T"], delete_epic: "yes" }, "delete_epic must be true or false"],
+      ["POST", `/api/boards/${board.id}/columns`, { title: "X", position: "0" }, "position must be an integer"],
+      ["PATCH", `/api/boards/${board.id}/columns/todo`, { color: 5 }, "color must be a string"],
+      ["POST", `/api/boards/${board.id}/tags`, { name: "n", color: 1 }, "color must be a string"],
+      ["PATCH", `/api/tags/${tag.id}`, { name: false }, "name must be a string"],
+      ["PUT", `/api/boards/${board.id}/filters`, { with: "x" }, "with must be an array of ids"],
+      ["POST", `/api/boards/${board.id}/archive`, { tag_id: "1" }, "tag_id must be an integer"],
+      ["POST", `/api/cards/${card.id}/events`, { text: 5 }, "text must be a string"],
+    ];
+    for (const [method, path, body, message] of cases) {
+      const r = await req(app, method, path, body);
+      expect([method, path, r.status, await r.text()]).toEqual([method, path, 400, message]);
+    }
+    // Nothing changed: the card still has its tag, its title and its place.
+    const after = (await (await req(app, "GET", `/api/cards/${card.id}`)).json()) as Card;
+    expect(after).toMatchObject({ title: "C", notes: "", tag_ids: [tag.id], column_id: "backlog" });
+  });
+
+  test("a card moved to an unknown column is 400, and nothing in the request is applied", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const card = await createCard(app, board.id, { title: "C", column_id: "todo" });
+    const r = await req(app, "PATCH", `/api/cards/${card.id}`, { column_id: "nope", title: "Renamed" });
+    expect(r.status).toBe(400);
+    expect(await r.text()).toBe("Column not found");
+    expect(await (await req(app, "GET", `/api/cards/${card.id}`)).json()).toMatchObject({
+      title: "C",
+      column_id: "todo",
+    });
+  });
+
+  test("notes are stored as sent, never converted", async () => {
+    const { app } = fresh();
+    const board = await createBoard(app);
+    const card = await createCard(app, board.id, { title: "C" });
+    expect((await req(app, "PATCH", `/api/cards/${card.id}`, { notes: 42 })).status).toBe(400);
+    expect((await (await req(app, "GET", `/api/cards/${card.id}`)).json()).notes).toBe("");
   });
 });

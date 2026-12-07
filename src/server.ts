@@ -6,9 +6,12 @@ import { Database } from "bun:sqlite";
 import { appendFileSync, copyFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_TAGS_PER_CARD } from "./limits";
+import { BadRequest, jsonBody, optBool, optIdList, optInt, optString, optStringList } from "./http/body";
+import { requestGuard } from "./http/guard";
 import { PALETTE, TAG_PALETTE } from "./palette";
 import {
   SNAPSHOT_INTERVAL_MS,
+  backupSnapshot,
   listSnapshots,
   snapshotFile,
   snapshotInfo,
@@ -366,15 +369,17 @@ function isHexColor(s: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(s);
 }
 
-function validateTagIds(db: Database, boardId: number, value: unknown): number[] | null {
-  const ids = Array.isArray(value) ? value.map(Number) : [];
-  if (ids.some((n) => !Number.isInteger(n) || n <= 0)) return null;
-  const unique = [...new Set(ids)];
-  for (const id of unique) {
+// Tag ids (from optIdList) that are all tags of the board, or null.
+function validateTagIds(db: Database, boardId: number, ids: number[]): number[] | null {
+  for (const id of ids) {
     const tag = db.query("SELECT id FROM tags WHERE id = ? AND board_id = ?").get(id, boardId);
     if (!tag) return null;
   }
-  return unique;
+  return ids;
+}
+
+function columnExists(db: Database, boardId: number, colId: string): boolean {
+  return db.query("SELECT 1 FROM columns WHERE board_id = ? AND id = ?").get(boardId, colId) !== null;
 }
 
 // Takes the board's next card number. Call inside the transaction that inserts the card.
@@ -662,6 +667,21 @@ function restoreBoardFrom(
   }
 }
 
+// Writes timestamped lines to the console and the log file; without a file it
+// is silent (tests).
+export function createLogger(logFile: string | null): (level: string, msg: string) => void {
+  return (level, msg) => {
+    if (!logFile) return;
+    const line = `${new Date().toISOString()} [${level}] ${msg}`;
+    console.log(line);
+    try {
+      appendFileSync(logFile, line + "\n");
+    } catch {
+      // ignore logging failures
+    }
+  };
+}
+
 export function createApp(
   db: Database,
   options: {
@@ -672,21 +692,19 @@ export function createApp(
     snapshotDir?: string;
     // How often to check for changes to snapshot; an hour unless set (tests).
     snapshotIntervalMs?: number;
+    // The address the server listens on (HOST), accepted in the Host header
+    // besides the loopback names; see src/http/guard.ts.
+    host?: string;
+    // The data folder (src/datadir.ts), shown by GET /api/info.
+    dataDir?: string;
+    // Where each day's latest snapshot is also copied (EVELANE_BACKUP_DIR).
+    backupDir?: string;
   } = {},
 ): Hono<AppEnv> {
   if (options.seed !== false) seed(db);
 
-  const { logFile = null, assets, snapshotDir } = options;
-  const log = (level: string, msg: string) => {
-    if (!logFile) return;
-    const line = `${new Date().toISOString()} [${level}] ${msg}`;
-    console.log(line);
-    try {
-      appendFileSync(logFile, line + "\n");
-    } catch {
-      // ignore logging failures
-    }
-  };
+  const { logFile = null, assets, snapshotDir, backupDir } = options;
+  const log = createLogger(logFile);
 
   const app = new Hono<AppEnv>();
 
@@ -696,6 +714,9 @@ export function createApp(
     const ms = Math.round(performance.now() - start);
     log("http", `${c.req.method} ${c.req.path} ${c.res.status} ${ms}ms`);
   });
+
+  // Before everything else: requests from other websites never reach a route.
+  app.use(requestGuard(options.host));
 
   // Request stats (see api_requests). Registered before the other /api
   // middleware so rejected requests (bad header, 404) are recorded too.
@@ -851,6 +872,13 @@ export function createApp(
     const taken = takeSnapshot(db, snapshotDir!, reason);
     snapshotVersion = version;
     log("info", `snapshot ${taken.id}`);
+    if (backupDir) {
+      try {
+        backupSnapshot(snapshotDir!, taken.id, backupDir);
+      } catch (err) {
+        log("error", `backup of snapshot ${taken.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     return taken;
   };
   // Before a destructive operation: a failed snapshot is logged, and the
@@ -872,6 +900,15 @@ export function createApp(
 
   app.get("/api/snapshots", (c) => c.json(snapshotDir ? listSnapshots(snapshotDir) : []));
 
+  // Where this server keeps its data; null for what it doesn't have.
+  app.get("/api/info", (c) =>
+    c.json({
+      data_dir: options.dataDir ?? null,
+      snapshot_dir: snapshotDir ?? null,
+      backup_dir: backupDir ?? null,
+    }),
+  );
+
   app.post("/api/snapshots", (c) => {
     if (!snapshotDir) return c.text("Snapshots are not enabled on this server", 409);
     return c.json(snapshot("manual"), 201);
@@ -885,12 +922,7 @@ export function createApp(
     const file = snapshotFile(snapshotDir, id);
     const from = file ? snapshotInfo(snapshotDir, id) : null;
     if (!file || !from) return c.text("Snapshot not found", 404);
-    let board_id: unknown;
-    try {
-      ({ board_id } = await c.req.json<{ board_id?: unknown }>());
-    } catch {
-      return c.text("Send a JSON body: {board_id}", 400);
-    }
+    const board_id = (await jsonBody(c)).board_id;
     if (!Number.isInteger(board_id)) return c.text("board_id must be a board id", 400);
     if (!from.boards.some((b) => b.id === board_id)) return c.text("Board not found in this snapshot", 404);
     // Copied first: the snapshot taken next prunes old ones, maybe this one.
@@ -971,7 +1003,7 @@ export function createApp(
   });
 
   app.post("/api/boards", async (c) => {
-    const { name } = await c.req.json<{ name?: string }>();
+    const name = optString(await jsonBody(c), "name");
     if (!name || !name.trim()) return c.text("Board name is required", 400);
     const info = db.query("INSERT INTO boards (name) VALUES (?)").run(name.trim());
     const id = Number(info.lastInsertRowid);
@@ -988,7 +1020,7 @@ export function createApp(
       | BoardRow
       | undefined;
     if (!board) return c.text("Board not found", 404);
-    const { name } = await c.req.json<{ name?: string }>();
+    const name = optString(await jsonBody(c), "name");
     if (!name || !name.trim()) return c.text("Board name is required", 400);
     db.query("UPDATE boards SET name = ? WHERE id = ?").run(name.trim(), id);
     return c.json({ id, name: name.trim() });
@@ -1007,11 +1039,10 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { title, position, color } = await c.req.json<{
-      title?: string;
-      position?: number;
-      color?: string;
-    }>();
+    const body = await jsonBody(c);
+    const title = optString(body, "title");
+    const position = optInt(body, "position");
+    const color = optString(body, "color");
     if (!title || !title.trim()) return c.text("Column title is required", 400);
     const existing = boardColumns(db, boardId);
     if (existing.some((col) => col.title.toLowerCase() === title.trim().toLowerCase())) {
@@ -1020,10 +1051,7 @@ export function createApp(
     const nextColor = color?.trim() ? color.trim() : paletteColor(title.trim());
     if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
     const id = newColumnId(existing);
-    let pos = existing.length;
-    if (position !== undefined && Number.isInteger(position)) {
-      pos = Math.max(0, Math.min(position, existing.length));
-    }
+    const pos = position === undefined ? existing.length : Math.max(0, Math.min(position, existing.length));
     const ordered = existing.map((col) => col.id);
     ordered.splice(pos, 0, id);
     db.transaction(() => {
@@ -1050,11 +1078,10 @@ export function createApp(
       .query("SELECT * FROM columns WHERE board_id = ? AND id = ?")
       .get(boardId, colId) as ColumnRow | undefined;
     if (!col) return c.text("Column not found", 404);
-    const { title, position, color } = await c.req.json<{
-      title?: string;
-      position?: number;
-      color?: string;
-    }>();
+    const body = await jsonBody(c);
+    const title = optString(body, "title");
+    const position = optInt(body, "position");
+    const color = optString(body, "color");
     const nextTitle = title !== undefined ? title.trim() : col.title;
     if (!nextTitle) return c.text("Column title is required", 400);
     const nextColor = color?.trim() || col.color;
@@ -1072,7 +1099,7 @@ export function createApp(
         boardId,
         colId,
       );
-      if (position !== undefined && Number.isInteger(position)) {
+      if (position !== undefined) {
         const ordered = boardColumns(db, boardId).map((c) => c.id);
         const from = ordered.indexOf(colId);
         if (from >= 0) {
@@ -1241,22 +1268,22 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { tag_id, column_id } = await c.req.json<{ tag_id?: unknown; column_id?: unknown }>();
+    const body = await jsonBody(c);
+    const tag_id = optInt(body, "tag_id");
+    const column_id = optString(body, "column_id");
     if (tag_id === undefined && column_id === undefined) {
       return c.text("Give a tag_id, a column_id or both", 400);
     }
     const where = ["c.board_id = ?", "c.archived_at IS NULL"];
     const params: (string | number)[] = [boardId];
     if (tag_id !== undefined) {
-      const tag = db.query("SELECT id FROM tags WHERE id = ? AND board_id = ?").get(Number(tag_id), boardId);
+      const tag = db.query("SELECT id FROM tags WHERE id = ? AND board_id = ?").get(tag_id, boardId);
       if (!tag) return c.text("Tag not found", 400);
       where.push("EXISTS (SELECT 1 FROM card_tags ct WHERE ct.card_id = c.id AND ct.tag_id = ?)");
-      params.push(Number(tag_id));
+      params.push(tag_id);
     }
     if (column_id !== undefined) {
-      if (typeof column_id !== "string" || !boardColumns(db, boardId).some((col) => col.id === column_id)) {
-        return c.text("Column not found", 400);
-      }
+      if (!columnExists(db, boardId, column_id)) return c.text("Column not found", 400);
       where.push("c.column_id = ?");
       params.push(column_id);
     }
@@ -1279,7 +1306,7 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { card_ids } = await c.req.json<{ card_ids?: unknown }>();
+    const { card_ids } = await jsonBody(c);
     if (!Array.isArray(card_ids) || card_ids.length === 0 || !card_ids.every((v) => Number.isInteger(v))) {
       return c.text("card_ids must be a non-empty array of card ids", 400);
     }
@@ -1308,12 +1335,9 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const body = await c.req.json<{ with?: unknown; without?: unknown }>();
-    for (const v of [body.with, body.without]) {
-      if (v !== undefined && !Array.isArray(v)) return c.text("with and without must be arrays", 400);
-    }
-    const withIds = validateTagIds(db, boardId, body.with ?? []);
-    const withoutIds = validateTagIds(db, boardId, body.without ?? []);
+    const body = await jsonBody(c);
+    const withIds = validateTagIds(db, boardId, optIdList(body, "with") ?? []);
+    const withoutIds = validateTagIds(db, boardId, optIdList(body, "without") ?? []);
     if (withIds === null || withoutIds === null) return c.text("Tag not found", 400);
     if (withIds.some((t) => withoutIds.includes(t))) {
       return c.text("A tag cannot be in both with and without", 400);
@@ -1331,7 +1355,9 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { name, color } = await c.req.json<{ name?: string; color?: string }>();
+    const body = await jsonBody(c);
+    const name = optString(body, "name");
+    const color = optString(body, "color");
     if (!name || !name.trim()) return c.text("Tag name is required", 400);
     const nextColor = color?.trim() ? color.trim() : paletteColor(name.trim());
     if (!isHexColor(nextColor)) return c.text("Color must be a hex value like #ff0000", 400);
@@ -1360,7 +1386,9 @@ export function createApp(
     const id = Number(c.req.param("id"));
     const tag = db.query("SELECT * FROM tags WHERE id = ?").get(id) as TagRow | undefined;
     if (!tag) return c.text("Tag not found", 404);
-    const { name, color } = await c.req.json<{ name?: string; color?: string }>();
+    const body = await jsonBody(c);
+    const name = optString(body, "name");
+    const color = optString(body, "color");
     const nextName = name !== undefined ? name.trim() : tag.name;
     if (!nextName) return c.text("Tag name is required", 400);
     if (nextName.toLowerCase() !== tag.name.toLowerCase()) {
@@ -1380,15 +1408,14 @@ export function createApp(
     const boardId = Number(c.req.param("id"));
     const board = db.query("SELECT id FROM boards WHERE id = ?").get(boardId);
     if (!board) return c.text("Board not found", 404);
-    const { title, notes = "", column_id, tag_ids = [] } = await c.req.json<{
-      title?: string;
-      notes?: string;
-      column_id?: string;
-      tag_ids?: number[];
-    }>();
+    const body = await jsonBody(c);
+    const title = optString(body, "title");
+    const notes = optString(body, "notes") ?? "";
+    const column_id = optString(body, "column_id");
+    const tag_ids = optIdList(body, "tag_ids") ?? [];
     if (!title || !title.trim()) return c.text("Card title is required", 400);
-    const columns = boardColumns(db, boardId);
-    const column = columns.some((col) => col.id === column_id) ? column_id! : firstColumnId(db, boardId);
+    if (column_id !== undefined && !columnExists(db, boardId, column_id)) return c.text("Column not found", 400);
+    const column = column_id ?? firstColumnId(db, boardId);
     const tagIds = validateTagIds(db, boardId, tag_ids);
     if (tagIds === null) return c.text("Tag not found", 400);
     if (tagIds.length > MAX_TAGS_PER_CARD) return c.text(`A card can have at most ${MAX_TAGS_PER_CARD} tags`, 400);
@@ -1428,16 +1455,15 @@ export function createApp(
     const card = db.query("SELECT * FROM cards WHERE id = ?").get(id) as CardRow | undefined;
     if (!card) return c.text("Card not found", 404);
 
-    const { title, notes, column_id, tag_ids, position, archived } = await c.req.json<{
-      title?: string;
-      notes?: string;
-      column_id?: string;
-      tag_ids?: number[];
-      position?: number;
-      archived?: unknown;
-    }>();
-    if (archived !== undefined && typeof archived !== "boolean") {
-      return c.text("archived must be true or false", 400);
+    const body = await jsonBody(c);
+    const title = optString(body, "title");
+    const notes = optString(body, "notes");
+    const column_id = optString(body, "column_id");
+    const tag_ids = optIdList(body, "tag_ids");
+    const position = optInt(body, "position");
+    const archived = optBool(body, "archived");
+    if (column_id !== undefined && !columnExists(db, card.board_id, column_id)) {
+      return c.text("Column not found", 400);
     }
     const wasArchived = card.archived_at !== null;
     const archiving = archived === true && !wasArchived;
@@ -1457,11 +1483,7 @@ export function createApp(
       if (nextTagIds.length > MAX_TAGS_PER_CARD) return c.text(`A card can have at most ${MAX_TAGS_PER_CARD} tags`, 400);
     }
 
-    const columns = boardColumns(db, card.board_id);
-    const targetColumn =
-      column_id !== undefined && columns.some((col) => col.id === column_id)
-        ? column_id
-        : card.column_id;
+    const targetColumn = column_id ?? card.column_id;
     // Restoring puts the card back on the board: into column_id if given,
     // otherwise its own column, at `position` or the end.
     const moving = moveRequested || restoring;
@@ -1482,10 +1504,7 @@ export function createApp(
             "SELECT id FROM cards WHERE board_id = ? AND column_id = ? AND id != ? AND archived_at IS NULL ORDER BY position, id",
           )
           .all(card.board_id, targetColumn, id) as { id: number }[];
-        let idx = others.length;
-        if (position !== undefined && Number.isInteger(position)) {
-          idx = Math.max(0, Math.min(position, others.length));
-        }
+        const idx = position === undefined ? others.length : Math.max(0, Math.min(position, others.length));
         others.splice(idx, 0, { id });
         const setPos = db.query("UPDATE cards SET position = ? WHERE id = ?");
         others.forEach((r, i) => setPos.run(i, r.id));
@@ -1552,16 +1571,18 @@ export function createApp(
     if (!epic) return c.text("Card not found", 404);
     if (epic.archived_at !== null) return c.text("An archived card cannot be split; restore it first", 409);
 
-    const { tasks, column_id, delete_epic = true } = await c.req.json<{
-      tasks?: string[];
-      column_id?: string;
-      delete_epic?: boolean;
-    }>();
+    const body = await jsonBody(c);
+    const tasks = optStringList(body, "tasks");
+    const column_id = optString(body, "column_id");
+    // The epic stays by default: it is the plan its tasks came from.
+    const delete_epic = optBool(body, "delete_epic") ?? false;
 
-    const titles = (tasks ?? []).map((t) => String(t).trim()).filter(Boolean);
+    const titles = (tasks ?? []).map((t) => t.trim()).filter(Boolean);
     if (titles.length === 0) return c.text("At least one task is required", 400);
-    const columns = boardColumns(db, epic.board_id);
-    const column = columns.some((col) => col.id === column_id) ? column_id! : epic.column_id;
+    if (column_id !== undefined && !columnExists(db, epic.board_id, column_id)) {
+      return c.text("Column not found", 400);
+    }
+    const column = column_id ?? epic.column_id;
     const actor = actorOf(c);
 
     const result = db.transaction(() => {
@@ -1635,8 +1656,8 @@ export function createApp(
     const id = Number(c.req.param("id"));
     const card = db.query("SELECT id FROM cards WHERE id = ?").get(id);
     if (!card) return c.text("Card not found", 404);
-    const { text } = await c.req.json<{ text?: unknown }>();
-    if (typeof text !== "string" || !text.trim()) return c.text("Entry text is required", 400);
+    const text = optString(await jsonBody(c), "text");
+    if (text === undefined || !text.trim()) return c.text("Entry text is required", 400);
     const event = addEvent(db, id, "note", text.trim(), actorOf(c));
     return c.json(event, 201);
   });
@@ -1651,8 +1672,8 @@ export function createApp(
       .get(eventId, id) as EventRow | undefined;
     if (!event) return c.text("Entry not found", 404);
     if (event.kind !== "note") return c.text("Automatic events cannot be edited", 409);
-    const { text } = await c.req.json<{ text?: unknown }>();
-    if (typeof text !== "string" || !text.trim()) return c.text("Entry text is required", 400);
+    const text = optString(await jsonBody(c), "text");
+    if (text === undefined || !text.trim()) return c.text("Entry text is required", 400);
     if (text.trim() === event.text) return c.json(event);
     const editor = actorOf(c);
     db.query(
@@ -1771,6 +1792,9 @@ export function createApp(
   app.notFound((c) => c.text("Not found", 404));
 
   app.onError((err, c) => {
+    if (err instanceof BadRequest) return c.text(err.message, 400);
+    // A body read some other way than jsonBody that isn't JSON.
+    if (err instanceof SyntaxError) return c.text("The body must be valid JSON", 400);
     log("error", err instanceof Error ? (err.stack ?? err.message) : String(err));
     return c.text("Internal Server Error", 500);
   });

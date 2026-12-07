@@ -88,6 +88,8 @@ let view: "board" | "archive" | "history" = "board";
 let archivedCards: Card[] = [];
 let snapshots: Snapshot[] = []; // those holding the open board, newest first
 let changesets: Changeset[] = []; // the open board's recent changes, newest first
+// Where the server keeps its data (GET /api/info), read once when History opens.
+let serverInfo: { data_dir: string | null; backup_dir: string | null } | null = null;
 // Archive table sort: a header click sorts by it, a second click reverses.
 type ArchiveSortKey = "number" | "title" | "column" | "archived";
 let archiveSort: { key: ArchiveSortKey; dir: 1 | -1 } = { key: "archived", dir: -1 };
@@ -776,6 +778,7 @@ const SNAPSHOT_REASONS: Record<string, string> = {
   archive: "Before archiving cards",
   restore: "Before a restore",
   "cli-restore": "Before a full restore",
+  move: "Before moving to the data folder",
 };
 
 // Like the archive: a panel in place of the columns. Recent changes first,
@@ -836,6 +839,13 @@ function renderHistory() {
         <button type="button" data-snapshot-take>Take snapshot</button>
       </div>
       <p class="history-hint">Copies of the whole database, taken at start, hourly and before deletes. Restore puts back this board only, as it was then; other boards stay as they are.</p>
+      ${
+        serverInfo?.data_dir
+          ? `<p class="history-hint data-dir">Data folder: <span class="path">${esc(serverInfo.data_dir)}</span>${
+              serverInfo.backup_dir ? `. Daily copies in <span class="path">${esc(serverInfo.backup_dir)}</span>` : ""
+            }</p>`
+          : ""
+      }
       ${
         snapshots.length === 0
           ? `<div class="empty">No snapshots of this board yet.</div>`
@@ -1153,6 +1163,9 @@ async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}): Promis
     view === "history"
       ? (await api<Snapshot[]>("/api/snapshots")).filter((s) => s.boards.some((b) => b.id === id))
       : [];
+  if (view === "history" && serverInfo === null) {
+    serverInfo = await api<{ data_dir: string | null; backup_dir: string | null }>("/api/info");
+  }
   const changes =
     view === "history"
       ? (await api<{ changesets: Changeset[] }>(`/api/boards/${id}/changesets?limit=${MAX_CHANGESETS_PER_BOARD}`)).changesets
@@ -2512,7 +2525,7 @@ function openSplit(card: Card) {
     (c) =>
       `<option value="${c.id}"${c.id === card.column_id ? " selected" : ""}>${esc(c.title)}</option>`,
   ).join("");
-  $<HTMLInputElement>("#split-delete").checked = true;
+  $<HTMLInputElement>("#split-delete").checked = false;
   $<HTMLTextAreaElement>("#split-tasks").value = "";
   show($("#split-modal"));
   $<HTMLTextAreaElement>("#split-tasks").focus();

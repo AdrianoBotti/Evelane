@@ -12,15 +12,15 @@ Self-hosted Kanban board: one board per project, per-board columns, cards with t
 - `bun run bundle` / `bun run bundle:win` — single Linux / Windows executable
 - `bun run install-agent-assets` — install `skills/` and `agents/` into local agent tools (user level); `--dry-run` to preview
 - `bun run server start|stop|restart|status` — control the local server (`scripts/server.sh`)
-- `bun run server restore <snapshot id or file>` — replace the whole database with a snapshot, for when the server won't start (keeps the replaced one as a snapshot). To undo a mistake on one board, restore just that board from the UI's History or the API instead
+- `bun run server restore <snapshot id or file>` — replace the whole database with a snapshot, for when the server won't start (keeps the replaced one as a snapshot; refused while a server runs on the data folder). To undo a mistake on one board, restore just that board from the UI's History or the API instead
 
 ## Running server
 
-The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with `evelane.db` in the repo root and its snapshots in `snapshots/`. Manage it yourself; don't ask the user to start or restart it.
+The board everyone uses is the compiled `./evelane` binary from this repo, serving http://localhost:4747 with its data (`evelane.db`, `snapshots/`, `evelane.log`, `evelane.pid`) in the per-user data folder, `~/.local/share/evelane` (`./evelane data-dir` prints it). Manage it yourself; don't ask the user to start or restart it.
 
 - Not running (e.g. the board API doesn't answer): `bun run server start`.
 - After changing server or client code, once `bun run check` passes: `bun run server restart`. It rebuilds the binary from source and restarts it; the data is kept.
-- `bun run dev` serves the same `evelane.db` on the same port, so stop the binary first if you need the dev server, and start it again when done.
+- `bun run dev` serves the same data folder on the same port, so stop the binary first if you need the dev server (it refuses to start while the binary holds the folder), and start it again when done.
 
 ## Map
 
@@ -32,13 +32,18 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `src/palette.ts` — default column and tag colors, shared by server and client
 - `src/limits.ts` — limits shared by server and client (tags per card, changesets kept per board)
 - `src/design.test.ts` — design checks: styles use the tokens, WCAG AA contrast in both themes
-- `src/main.ts` — entry point: data dir, env config, embedded assets when compiled, snapshot at start, `evelane restore`
+- `src/main.ts` — entry point: env config, data folder lock, embedded assets when compiled, snapshot at start, `evelane restore`, `evelane data-dir`
+- `src/datadir.ts` — the per-user data folder, and moving an older database from next to the program into it
+- `src/lock.ts` — one server per data folder: an exclusive SQLite lock on `evelane.lock`, the pid in `evelane.pid`
+- `src/http/guard.ts` — keeps other websites out: Host and Origin checks, JSON-only writes
+- `src/http/body.ts` — request body validation: a field sent but invalid is a 400 naming it
 - `src/journal.ts` — the change journal behind undo, redo and History's Revert: TEMP triggers record each write request's row changes as a changeset; reverting refuses when a changed field was changed again since
 - `src/snapshots.ts` — database snapshots in `snapshots/` next to the database: taking (`VACUUM INTO`), listing, retention, whole-database restore; per-board restore is `restoreBoardFrom` in `src/server.ts`
 - `scripts/embed.ts` — generates `src/assets.ts` (gitignored) for the single binary
 - `skills/evelane/` — the agent skill: how to use the board over HTTP; `SKILL.md` is the everyday core, `reference.md` the rest
 - `agents/*.md` — tool-neutral subagent definitions (`model_tier`, `read_only`); `scripts/install-agent-assets.ts` generates each tool's own format from them
 - `agents/ui-reviewer.md` — the visual reviewer; it also holds the design rules the checks can't enforce
+- `.github/workflows/ci.yml` — CI on every push and pull request: `bun run check` and `bun run e2e` on Linux, `bun test` on Windows; `release.yml` runs it before building a release
 
 ## Invariants
 
