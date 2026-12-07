@@ -105,6 +105,7 @@ let archiveSort: { key: ArchiveSortKey; dir: 1 | -1 } = { key: "archived", dir: 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastUndo: (() => Promise<void>) | null = null;
 const TOAST_MS = 4000;
+const SEARCH_DEBOUNCE_MS = 150;
 let draggingId: number | null = null;
 let draggingEl: HTMLElement | null = null;
 let draggingColId: string | null = null;
@@ -147,9 +148,12 @@ function send(url: string, init: RequestInit = {}): Promise<Response> {
   return fetch(url, { ...init, headers });
 }
 
+// A refused or failed request: the message is the server's own text.
+class ServerError extends Error {}
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await send(url, init);
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) throw new ServerError(await r.text());
   return r.json() as Promise<T>;
 }
 
@@ -157,7 +161,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 // reason when it fails; returns the changeset id (null if nothing changed).
 async function write(url: string, init: RequestInit): Promise<number | null> {
   const r = await send(url, init);
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) throw new ServerError(await r.text());
   const id = r.headers.get("X-Evelane-Changeset");
   return id ? Number(id) : null;
 }
@@ -165,7 +169,7 @@ async function write(url: string, init: RequestInit): Promise<number | null> {
 // Reverts one changeset; throws the server's reason when it is refused.
 async function revertChange(id: number): Promise<Changeset> {
   const r = await send(`/api/changesets/${id}/revert`, { method: "POST" });
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) throw new ServerError(await r.text());
   return ((await r.json()) as { changeset: Changeset }).changeset;
 }
 
@@ -1044,7 +1048,7 @@ async function bulkArchive(body: { tag_id?: number; column_id?: string }) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) throw new ServerError(await r.text());
   const { ids } = (await r.json()) as { ids: number[] };
   const changeset = r.headers.get("X-Evelane-Changeset");
   await loadBoard(boardId);
@@ -1649,8 +1653,8 @@ async function deleteColumn(col: Column) {
 
 // No confirm: the toast offers Undo, which brings the card back with its log.
 async function deleteCard(card: Card) {
-  if (drawer?.cardId === card.id) dropDrawer();
   const changeset = await write(`/api/cards/${card.id}`, { method: "DELETE" });
+  if (drawer?.cardId === card.id) dropDrawer();
   await loadBoard(card.board_id);
   showToast(`Card #${card.number} deleted`, undoChange(changeset, card.board_id));
 }
@@ -2858,9 +2862,15 @@ function wire() {
   });
 
   const searchInput = $<HTMLInputElement>("#board-search");
+  // Redraw once typing pauses: a full redraw per keystroke is slow on big boards.
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
   searchInput.addEventListener("input", () => {
     search = searchInput.value;
-    renderBoard();
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      renderBoard();
+    }, SEARCH_DEBOUNCE_MS);
   });
   // Escape clears the search first, then leaves the box; it never reaches the
   // drawer or a modal while the box has focus.
@@ -2868,6 +2878,8 @@ function wire() {
     if (e.key !== "Escape") return;
     e.stopPropagation();
     if (searchInput.value) {
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = null;
       setSearch("");
       renderBoard();
     } else {
@@ -2935,8 +2947,30 @@ function wire() {
   });
 }
 
+// A request that failed and nobody caught: show the server's reason and redraw
+// from the server, so the screen doesn't keep a change that never happened.
+window.addEventListener("unhandledrejection", (e) => {
+  e.preventDefault();
+  const reason = e.reason;
+  console.error(reason);
+  if (reason instanceof ServerError && reason.message) showToast(reason.message);
+  else if (reason instanceof TypeError) showToast("Can't reach the server.");
+  else showToast("Something went wrong; the board was reloaded.");
+  if (current) void loadBoard(current.board.id).catch(() => {});
+});
+
+async function showAppVersion() {
+  try {
+    const { version } = await api<{ version: string }>("/api/version");
+    $("#sidebar-version").textContent = `Evelane ${version}`;
+  } catch {
+    // the line is decoration: leave it empty
+  }
+}
+
 async function init() {
   wire();
+  void showAppVersion();
   applyTheme();
   if (getPref(PREF_SIDEBAR_OPEN) === "1") $("#sidebar").classList.remove("collapsed");
   await refreshBoards();

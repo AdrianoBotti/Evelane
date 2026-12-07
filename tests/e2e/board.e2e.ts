@@ -1214,6 +1214,77 @@ test.describe("live refresh", () => {
   });
 });
 
+test.describe("failed actions and sidebar version", () => {
+  test("a refused request nobody caught shows the server's reason and redraws the board", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Keep me", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.route(`**/api/cards/${f.cards["Keep me"]}`, (route) =>
+      route.request().method() === "DELETE"
+        ? route.fulfill({ status: 409, contentType: "text/plain", body: "Card is locked by another change" })
+        : route.continue(),
+    );
+    await page.locator(".card", { hasText: "Keep me" }).hover();
+    await page.locator(".card [data-delete]").click();
+    await expect(page.locator("#toast-message")).toHaveText("Card is locked by another change");
+    await expect(page.locator(".card .card-title")).toHaveText(["Keep me"]);
+  });
+
+  test("a refused drag move puts the card back and shows the reason", async ({ page, request }) => {
+    const f = await setup(request, [
+      { title: "A", column: "todo" },
+      { title: "B", column: "todo" },
+    ]);
+    await open(page, f.boardId);
+    await page.route(`**/api/cards/${f.cards.A}`, (route) =>
+      route.request().method() === "PATCH"
+        ? route.fulfill({ status: 409, contentType: "text/plain", body: "Move refused by the server" })
+        : route.continue(),
+    );
+    const a = await box(card(page, "todo", "A"));
+    const b = await box(card(page, "todo", "B"));
+    await drag(page, { x: a.x + a.width / 2, y: a.y + 10 }, { x: b.x + b.width / 2, y: b.y + b.height - 3 });
+    await expect(page.locator("#toast-message")).toContainText("Move refused by the server");
+    await expect(page.locator(".card .card-title")).toHaveText(["A", "B"]);
+  });
+
+  test("a refused split keeps the modal open with the typed tasks and shows the reason", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Epic", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.route("**/api/cards/*/split", (route) =>
+      route.fulfill({ status: 400, contentType: "text/plain", body: "Split refused by the server" }),
+    );
+    await card(page, "todo", "Epic").click();
+    await page.click("#drawer-split");
+    await page.fill("#split-tasks", "T1\nT2");
+    await page.click("#split-confirm");
+    await expect(page.locator("#toast-message")).toHaveText("Split refused by the server");
+    await expect(page.locator("#split-modal")).toBeVisible();
+    await expect(page.locator("#split-tasks")).toHaveValue("T1\nT2");
+  });
+
+  test("a refused delete from the drawer keeps the drawer and its text", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "Epic", column: "todo" }]);
+    await open(page, f.boardId);
+    await page.route(`**/api/cards/${f.cards.Epic}`, (route) =>
+      route.request().method() === "DELETE"
+        ? route.fulfill({ status: 409, contentType: "text/plain", body: "Delete refused by the server" })
+        : route.continue(),
+    );
+    await card(page, "todo", "Epic").click();
+    await page.locator("#card-notes").fill("unsaved words");
+    await page.click("#drawer-delete");
+    await expect(page.locator("#toast-message")).toHaveText("Delete refused by the server");
+    await expect(page.locator("#drawer")).toBeVisible();
+    await expect(page.locator("#card-notes")).toHaveValue("unsaved words");
+  });
+
+  test("the sidebar shows the running version, quietly", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    await open(page, f.boardId, { sidebarOpen: true });
+    await expect(page.locator("#sidebar-version")).toHaveText("Evelane dev");
+  });
+});
+
 test.describe("search", () => {
   const search = (page: Page) => page.locator("#board-search");
   const titles = (page: Page) => page.locator(".card .card-title");
@@ -1231,6 +1302,16 @@ test.describe("search", () => {
     await request.patch(`/api/cards/${f.cards.Logout}`, { data: { tag_ids: [front.id] } });
     return f;
   }
+
+  test("typing quickly settles on the final filter", async ({ page, request }) => {
+    const f = await searchBoard(request);
+    await open(page, f.boardId);
+    await search(page).pressSequentially("logout", { delay: 20 });
+    await expect(titles(page)).toHaveText(["Logout"]);
+    await search(page).press("Escape");
+    await expect(search(page)).toHaveValue("");
+    await expect(titles(page)).toHaveCount(4);
+  });
 
   test("narrows cards by title, notes, tag name and number, and the tag chips by name", async ({ page, request }) => {
     const f = await searchBoard(request);

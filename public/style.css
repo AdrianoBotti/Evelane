@@ -212,6 +212,12 @@ body {
   flex-shrink: 0;
 }
 
+.sidebar-version {
+  margin: auto 0 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
 #sidebar.collapsed {
   visibility: hidden;
   width: 0;
