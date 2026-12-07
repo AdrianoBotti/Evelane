@@ -73,11 +73,11 @@ Environment variables:
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `4747` | HTTP port |
-| `HOST` | `127.0.0.1` | Bind address (set `0.0.0.0` to expose on the network) |
+| `HOST` | `127.0.0.1` | Bind address. Anything but a loopback address (`127.0.0.1`, `localhost`, `::1`) exposes the board on the network **without a login**: anyone who can reach the port can read, change and delete every board. Over plain HTTP from another machine, browsers don't send the header that marks the web UI, so changes made there are logged as an agent's, not yours. The server prints a warning at start when it is set so |
 | `EVELANE_DATA_DIR` | see [Data](#data) | Folder for the database, its snapshots and the log |
 | `EVELANE_NO_OPEN` | unset | Set `1` to disable auto-opening the browser (packaged builds only) |
 
-The server only answers requests addressed to `localhost`, `127.0.0.1`, `[::1]` or its `HOST`, and refuses writes sent from other websites' pages, so a page open in the same browser can't change or read your boards. With `HOST=0.0.0.0` the server answers to any name, so the name check (which stops DNS rebinding) is off, and there is no login: anyone who can reach the port can use every board.
+The server only answers requests addressed to `localhost`, `127.0.0.1`, `[::1]` or its `HOST`, and refuses writes sent from other websites' pages, so a page open in the same browser can't change or read your boards. With `HOST=0.0.0.0` the server answers to any name, so the name check (which stops DNS rebinding) is off, and there is no login: anyone who can reach the port can use every board. The server also sends a Content-Security-Policy (only its own scripts run, no framing by other sites), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
 ## Distribution
 

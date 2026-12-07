@@ -15,6 +15,7 @@ import {
 } from "./snapshots";
 import { MIGRATIONS, NewerDatabaseError, SCHEMA_VERSION, migrate, type Migration } from "./db/migrations";
 import { journaledColumns } from "./journal";
+import { isLoopbackHost } from "./http/guard";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
 
 // ---------- Helpers ----------
@@ -1857,7 +1858,7 @@ async function events(app: Fresh["app"], cardId: number, all = true): Promise<Ca
 function webReq(app: Fresh["app"], method: string, path: string, body?: unknown) {
   return app.request(path, {
     method,
-    headers: { "Content-Type": "application/json", "X-Evelane-Client": "web" },
+    headers: { "Content-Type": "application/json", "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 }
@@ -1883,6 +1884,31 @@ describe("card log", () => {
       ["human", "You", null],
       ["agent", null, null], // an agent that didn't name itself
       ["agent", "tool/model", "s1"],
+    ]);
+  });
+
+  test("X-Evelane-Client: web counts as the web UI only with Sec-Fetch-Site: same-origin", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const card = await createCard(app, b.id, { title: "A" });
+    const post = (text: string, headers: Record<string, string>) =>
+      app.request(`/api/cards/${card.id}/events`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ text }),
+      });
+    await post("header only", { "X-Evelane-Client": "web", "X-Evelane-Agent": "a/b" });
+    await post("cross-site", { "X-Evelane-Client": "web", "Sec-Fetch-Site": "cross-site" });
+    await post("same-site", { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-site" });
+    await post("fetch site only", { "Sec-Fetch-Site": "same-origin" });
+    await post("both", { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" });
+    const notes = (await events(app, card.id)).filter((e) => e.kind === "note");
+    expect(notes.map((e) => [e.text, e.author_kind, e.author])).toEqual([
+      ["header only", "agent", "a/b"],
+      ["cross-site", "agent", null],
+      ["same-site", "agent", null],
+      ["fetch site only", "agent", null],
+      ["both", "human", "You"],
     ]);
   });
 
@@ -2135,7 +2161,7 @@ describe("card log", () => {
 
   function behalfReq(app: Fresh["app"], method: string, path: string, body?: unknown, client?: string) {
     const headers: Record<string, string> = { "Content-Type": "application/json", "X-Evelane-On-Behalf": "user" };
-    if (client) headers["X-Evelane-Client"] = client;
+    if (client) Object.assign(headers, { "X-Evelane-Client": client, "Sec-Fetch-Site": "same-origin" });
     return app.request(path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
   }
 
@@ -2638,7 +2664,7 @@ describe("request stats", () => {
 // ---------- Change journal: undo, redo, revert ----------
 
 describe("change journal", () => {
-  const WEB = { "Content-Type": "application/json", "X-Evelane-Client": "web" };
+  const WEB = { "Content-Type": "application/json", "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" };
   const web = (app: Fresh["app"], method: string, path: string, body?: unknown) =>
     app.request(path, { method, headers: WEB, body: body === undefined ? undefined : JSON.stringify(body) });
   const agent = (app: Fresh["app"], method: string, path: string, body?: unknown, session = "s1") =>
@@ -3081,13 +3107,13 @@ describe("card search", () => {
         body: JSON.stringify({ title }),
       });
     await req(app, "PATCH", "/api/settings", { person_name: "Ada" });
-    await post("person", { "X-Evelane-Client": "web" });
+    await post("person", { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" });
     await post("own", { "X-Evelane-Agent": "tool/one" });
     await post("for Ada", { "X-Evelane-Agent": "tool/two", "X-Evelane-On-Behalf": "user" });
     const epic = await createCard(app, b.id, { title: "unnamed epic" });
     await app.request(`/api/cards/${epic.id}/split`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Evelane-Client": "web" },
+      headers: { "Content-Type": "application/json", "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
       body: JSON.stringify({ tasks: ["split task"] }),
     });
     // A card from before the log: no creation event, matches no creator.
@@ -3803,6 +3829,60 @@ describe("snapshot and log hygiene", () => {
   });
 });
 
+// ---------- Security headers (src/http/security.ts) ----------
+
+describe("security headers", () => {
+  const sha256 = (s: string) => `'sha256-${new Bun.CryptoHasher("sha256").update(s).digest("base64")}'`;
+  const directives = (r: Response) =>
+    new Map(
+      (r.headers.get("Content-Security-Policy") ?? "")
+        .split(";")
+        .map((d) => d.trim().split(/\s+/))
+        .map(([name, ...values]) => [name, values] as const),
+    );
+
+  function expectHardened(r: Response) {
+    expect(r.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(r.headers.get("Referrer-Policy")).toBe("no-referrer");
+    const csp = directives(r);
+    expect(csp.get("default-src")).toEqual(["'self'"]);
+    expect(csp.get("frame-ancestors")).toEqual(["'none'"]);
+    expect(csp.get("object-src")).toEqual(["'none'"]);
+    expect(csp.get("base-uri")).toEqual(["'none'"]);
+    expect(csp.get("style-src-elem")).toEqual(["'self'"]);
+    expect(csp.get("style-src-attr")).toEqual(["'unsafe-inline'"]);
+    expect(csp.get("script-src")?.[0]).toBe("'self'");
+    expect(csp.get("script-src")).not.toContain("'unsafe-inline'");
+    return csp;
+  }
+
+  test("the page allows its inline theme script by hash and nothing else inline", async () => {
+    const { app } = fresh();
+    const r = await app.request("/");
+    expect(r.status).toBe(200);
+    const html = readFileSync(join(import.meta.dir, "..", "public", "index.html"), "utf8");
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    expect(scripts.length).toBe(1); // the theme script
+    expect(expectHardened(r).get("script-src")).toEqual(["'self'", sha256(scripts[0])]);
+  });
+
+  test("the embedded page (the compiled binary) gets the hash of its own inline script", async () => {
+    const assets = { html: "<!doctype html><script>var a = 1;</script><script src=\"/index.js\"></script>", css: "", js: "", favicon: "" };
+    const app = createApp(createDb(":memory:"), { assets });
+    const r = await app.request("/");
+    expect(await r.text()).toBe(assets.html);
+    expect(expectHardened(r).get("script-src")).toEqual(["'self'", sha256("var a = 1;")]);
+    expectHardened(await app.request("/index.js"));
+  });
+
+  test("API responses and refusals carry the headers too", async () => {
+    const { app } = fresh();
+    expectHardened(await req(app, "GET", "/api/boards"));
+    expectHardened(await app.request("/api/boards", { headers: { Host: "evil.example" } }));
+    expectHardened(await app.request("/api/nothing-here"));
+  });
+});
+
 // ---------- Request guard (src/http/guard.ts) ----------
 
 describe("request guard", () => {
@@ -3838,6 +3918,11 @@ describe("request guard", () => {
     // Listening on every address: any name reaches the server, so any is accepted.
     const any = createApp(createDb(":memory:"), { seed: false, host: "0.0.0.0" });
     expect((await raw(any, "/api/boards", { headers: { Host: "my-desktop:4747" } })).status).toBe(200);
+  });
+
+  test("tells a loopback HOST from one the network can reach (the start warning)", () => {
+    for (const h of ["127.0.0.1", "127.1.2.3", "localhost", "LOCALHOST", "::1", "[::1]"]) expect(isLoopbackHost(h)).toBe(true);
+    for (const h of ["0.0.0.0", "::", "[::]", "192.168.1.5", "my-desktop", "127.0.0.1.evil.example"]) expect(isLoopbackHost(h)).toBe(false);
   });
 
   test("refuses writes from another site's page, and nothing changes", async () => {
@@ -3982,7 +4067,7 @@ describe("request bodies", () => {
 // ---------- Journal format and card positions ----------
 
 describe("journal records only what changed", () => {
-  const WEB = { "Content-Type": "application/json", "X-Evelane-Client": "web" };
+  const WEB = { "Content-Type": "application/json", "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" };
   const web = (app: Fresh["app"], method: string, path: string, body?: unknown) =>
     app.request(path, { method, headers: WEB, body: body === undefined ? undefined : JSON.stringify(body) });
   const csOf = (r: Response) => Number(r.headers.get("X-Evelane-Changeset"));

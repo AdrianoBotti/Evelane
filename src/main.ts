@@ -16,6 +16,7 @@ import {
 import { NewerDatabaseError, pendingMigrations } from "./db/migrations";
 import { VERSION } from "./version";
 import { runApi } from "./api-cli";
+import { isLoopbackHost } from "./http/guard";
 
 // Set to true at build time via `--define EVELANE_COMPILED=true` (see the
 // `bundle` / `bundle:win` scripts). When packaged, the client is served from
@@ -228,6 +229,11 @@ try {
   process.exit(1);
 }
 log("info", `listening on http://${HOST}:${PORT}`);
+if (!isLoopbackHost(HOST)) {
+  const warning = `listening on ${HOST}, not only on this machine: anyone who can reach it on the network can read and change every board, because Evelane has no login. Over plain HTTP from another machine, the browser doesn't mark the UI's requests, so they are logged as an agent's, not yours. Unset HOST (or set it to 127.0.0.1) unless that is what you want.`;
+  log("warn", warning);
+  console.error(`\n${"!".repeat(72)}\nWARNING: ${warning}\n${"!".repeat(72)}\n`);
+}
 
 // Graceful stop: no new requests, the ones in flight (and the writes queued
 // behind them) finish, the WAL is merged into the database, and the lock and

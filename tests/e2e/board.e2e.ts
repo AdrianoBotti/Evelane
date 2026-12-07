@@ -261,7 +261,7 @@ test.describe("filter bar and add column", () => {
       await request.delete(`/api/tags/${f.tagId}`);
       await request.post(`/api/boards/${f.boardId}/cards`, {
         data: { title: "By person", column_id: "todo" },
-        headers: { "X-Evelane-Client": "web" },
+        headers: { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
       });
       await page.setViewportSize({ width: size.width, height: size.height });
       await open(page, f.boardId);

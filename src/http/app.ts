@@ -8,6 +8,7 @@ import { actorOf, badOnBehalf, CHANGESET_HEADER, isJournaled, isStatsPath, ON_BE
 import { BadRequest, jsonBody } from "./body";
 import { AppEnv, AppOptions, Ctx } from "./context";
 import { requestGuard } from "./guard";
+import { securityHeaders } from "./security";
 import { archiveRoutes } from "./routes/archive";
 import { boardRoutes } from "./routes/boards";
 import { cardRoutes } from "./routes/cards";
@@ -38,6 +39,9 @@ export function createApp(
     const ms = Math.round(performance.now() - start);
     log("http", `${c.req.method} ${c.req.path} ${c.res.status} ${ms}ms`);
   });
+
+  // On every response, refusals included; see src/http/security.ts.
+  app.use(securityHeaders(assets?.html));
 
   // Before everything else: requests from other websites never reach a route.
   app.use(requestGuard(options.host));

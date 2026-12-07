@@ -106,7 +106,7 @@ export async function deleteColumn(col: Column) {
   const boardId = state.current.board.id;
   let changeset: number | null;
   try {
-    changeset = await write(`/api/boards/${boardId}/columns/${col.id}`, { method: "DELETE" });
+    changeset = await write(`/api/boards/${boardId}/columns/${encodeURIComponent(col.id)}`, { method: "DELETE" });
   } catch (e) {
     showToast(`Could not delete the column: ${e instanceof Error ? e.message : e}`);
     await loadBoard(boardId);

@@ -16,9 +16,9 @@ function env(dir: string, port: number) {
 }
 
 // Starts the server and waits until it answers; returns it with its port.
-async function start(dir: string) {
+async function start(dir: string, extraEnv: Record<string, string> = {}) {
   const port = nextPort++;
-  const proc = Bun.spawn(["bun", MAIN], { env: env(dir, port), stdout: "ignore", stderr: "pipe" });
+  const proc = Bun.spawn(["bun", MAIN], { env: { ...env(dir, port), ...extraEnv }, stdout: "ignore", stderr: "pipe" });
   for (let i = 0; i < 100; i++) {
     const up = await fetch(`http://127.0.0.1:${port}/api/version`)
       .then((r) => r.ok)
@@ -45,6 +45,29 @@ describe("server process", () => {
   test("--version prints the version", () => {
     const out = Bun.spawnSync(["bun", MAIN, "--version"]).stdout.toString().trim();
     expect(out).toBe("evelane dev");
+  });
+
+  test.if(posix)("warns loudly when HOST is not the loopback address, and only then", async () => {
+    const stderrOf = async (extraEnv: Record<string, string>) => {
+      const dir = tempDir();
+      const { proc } = await start(dir, extraEnv);
+      expect(await stop(proc)).toBe(0);
+      const err = await new Response(proc.stderr).text();
+      const log = readFileSync(join(dir, "evelane.log"), "utf8");
+      rmSync(dir, { recursive: true, force: true });
+      return { err, log };
+    };
+    const lan = await stderrOf({ HOST: "0.0.0.0" });
+    expect(lan.err).toContain("WARNING: listening on 0.0.0.0");
+    expect(lan.err).toContain("no login");
+    expect(lan.err).toContain("logged as an agent");
+    expect(lan.log).toContain("listening on 0.0.0.0, not only on this machine");
+    const locals: Record<string, string>[] = [{}, { HOST: "127.0.0.1" }, { HOST: "localhost" }];
+    for (const host of locals) {
+      const local = await stderrOf(host);
+      expect(local.err).not.toContain("WARNING");
+      expect(local.log).not.toContain("not only on this machine");
+    }
   });
 
   test.if(posix)("stops gracefully: the WAL is merged, the pid file goes, the log says so", async () => {

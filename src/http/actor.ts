@@ -3,7 +3,10 @@ import { Context } from "hono";
 import { Actor } from "../journal";
 import { getSettings } from "../settings";
 
-// The web UI identifies itself with this header; any other client is an agent.
+// The web UI sends this header (`web`) on its requests. It is a label, not
+// proof: anything can send it. A request counts as the web UI only when the
+// browser also vouches that it comes from Evelane's own page (see
+// isWebClient); agents must never send it.
 export const CLIENT_HEADER = "X-Evelane-Client";
 // An agent sends `X-Evelane-On-Behalf: user` when the user told it to make
 // the change (e.g. "approved, move it to Done"); the log names the person by
@@ -27,8 +30,18 @@ export function badOnBehalf(header: string | undefined): boolean {
   return header !== undefined && !isOnBehalfOfUser(header);
 }
 
+// The web UI: the X-Evelane-Client: web header and Sec-Fetch-Site:
+// same-origin, which browsers set themselves (a page's script can't) and other
+// clients don't send. An agent sending only the header stays an agent, so it
+// can't be logged as the person by mistake. This is not authentication: any
+// client outside a browser (curl, an agent) can send both headers. Browsers
+// send Sec-Fetch-Site only to HTTPS or loopback addresses, so the UI opened
+// from another machine over plain HTTP (a non-loopback HOST) is an agent.
 export function isWebClient(c: Context): boolean {
-  return c.req.header(CLIENT_HEADER)?.trim().toLowerCase() === "web";
+  return (
+    c.req.header(CLIENT_HEADER)?.trim().toLowerCase() === "web" &&
+    c.req.header("Sec-Fetch-Site")?.trim().toLowerCase() === "same-origin"
+  );
 }
 
 // Who is making the request: the web UI is the person, by the person_name

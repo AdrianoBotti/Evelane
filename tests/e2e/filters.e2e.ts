@@ -75,7 +75,7 @@ test.describe("filters", () => {
     const f = await setup(request, [{ title: "By agent", column: "todo", tagged: true }]);
     const post = (title: string, headers: Record<string, string>) =>
       request.post(`/api/boards/${f.boardId}/cards`, { data: { title, column_id: "todo" }, headers });
-    await post("By person", { "X-Evelane-Client": "web" });
+    await post("By person", { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" });
     await post("For person", { "X-Evelane-On-Behalf": "user" });
     await open(page, f.boardId);
     const select = page.locator("[data-created-by]");
@@ -122,7 +122,7 @@ test.describe("filters", () => {
     const f = await setup(request, [{ title: "By agent", column: "todo", tagged: true }]);
     await request.post(`/api/boards/${f.boardId}/cards`, {
       data: { title: "By person", column_id: "todo" },
-      headers: { "X-Evelane-Client": "web" },
+      headers: { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, f.boardId);

@@ -13,7 +13,7 @@ export function openSplit(card: Card) {
   const sel = $<HTMLSelectElement>("#split-column");
   sel.innerHTML = (state.current?.columns ?? []).map(
     (c) =>
-      `<option value="${c.id}"${c.id === card.column_id ? " selected" : ""}>${esc(c.title)}</option>`,
+      `<option value="${esc(c.id)}"${c.id === card.column_id ? " selected" : ""}>${esc(c.title)}</option>`,
   ).join("");
   $<HTMLInputElement>("#split-delete").checked = false;
   $<HTMLTextAreaElement>("#split-tasks").value = "";

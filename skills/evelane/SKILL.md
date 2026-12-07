@@ -76,6 +76,8 @@ Editing and deleting notes: reference.md.
 
 When a change is the user's decision and you only carry it out (the user approves and you move the card to the done column, the user tells you to add a log entry or retag a card), also send `X-Evelane-On-Behalf: user` with that request. The log then shows the change as `<your agent name>, for <person>` (`on_behalf_of` is the person's name), so it can be told apart from your own decisions. Don't send it for changes you decide yourself (moving a card to in-progress when you start work, your own progress notes). Any other value, empty included, is rejected (400) on every `/api` request, reads too.
 
+Never send `X-Evelane-Client`: it is the web UI's own header, and the server counts a request as the person's only when the browser also marks it as coming from Evelane's page. The check keeps honest clients apart, it is not authentication: sending it misrepresents who you are.
+
 ## Workflow
 
 The project's instructions (AGENTS.md or similar) decide the workflow: what each column means, which tags every card needs, when you act on the user's behalf. Follow them, and treat a tag they don't describe as having no agreed meaning. If they say nothing: move a card to the in-progress column when you start it, never to the done column on your own judgment, create cards only in the first column with exactly one kind tag (`enhancement` or `bug`), with the on-behalf header when the user asked for the card, never delete a card (archive it with a log note on why), after a split leave the epic card as the plan, and put each decision the user makes about a card on the board in the same turn, with `X-Evelane-On-Behalf: user`.

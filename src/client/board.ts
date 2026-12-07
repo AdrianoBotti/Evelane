@@ -66,7 +66,7 @@ export function renderBoard() {
   wireTagStrip();
 
   for (const col of state.current.columns) {
-    const zone = document.querySelector<HTMLElement>(`[data-dropzone="${col.id}"]`)!;
+    const zone = document.querySelector<HTMLElement>(`[data-dropzone="${CSS.escape(col.id)}"]`)!;
     zone.addEventListener("dragover", (e) => {
       e.preventDefault();
       if (state.draggingId === null) return;
@@ -89,9 +89,9 @@ export function renderBoard() {
       if (card.column_id === col.id && (position === undefined || position === original)) return;
       void moveCard(card, col.id, position);
     });
-    const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${col.id}"]`)!;
+    const addBtn = document.querySelector<HTMLButtonElement>(`[data-add="${CSS.escape(col.id)}"]`)!;
     addBtn.addEventListener("click", () => void openDrawer({ column: col.id }));
-    const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${col.id}"]`)!;
+    const titleEl = document.querySelector<HTMLElement>(`[data-col-title="${CSS.escape(col.id)}"]`)!;
     titleEl.closest<HTMLElement>(".column-header")!.addEventListener("keydown", (e) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(e.target as Element).matches("button")) return;
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -100,12 +100,12 @@ export function renderBoard() {
     });
     titleEl.addEventListener("click", () => renameColumnInPlace(col, titleEl));
     document
-      .querySelector<HTMLButtonElement>(`[data-col-color="${col.id}"]`)!
+      .querySelector<HTMLButtonElement>(`[data-col-color="${CSS.escape(col.id)}"]`)!
       .addEventListener("click", () => togglePopover({ kind: "column", id: col.id }));
     document
-      .querySelector<HTMLButtonElement>(`[data-col-archive="${col.id}"]`)
+      .querySelector<HTMLButtonElement>(`[data-col-archive="${CSS.escape(col.id)}"]`)
       ?.addEventListener("click", () => void archiveColumnCards(col.id));
-    const delBtn = document.querySelector<HTMLButtonElement>(`[data-col-delete="${col.id}"]`);
+    const delBtn = document.querySelector<HTMLButtonElement>(`[data-col-delete="${CSS.escape(col.id)}"]`);
     delBtn?.addEventListener("click", (e) => {
       e.stopPropagation();
       void deleteColumn(col);
@@ -133,30 +133,30 @@ export function focusedBoardControl(): string | null {
     if (v !== null) return `[${attr}="${CSS.escape(v)}"]`;
   }
   const chip = el.closest<HTMLElement>(".tag-filter") && el.closest<HTMLElement>("[data-filter]");
-  return chip ? `[data-filter="${chip.dataset.filter}"] .tag-filter` : null;
+  return chip ? `[data-filter="${CSS.escape(chip.dataset.filter!)}"] .tag-filter` : null;
 }
 
 function renderColumn(col: Column, cards: Card[]): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
   return `
-    <div class="column" data-col="${col.id}" style="--col-color:${safeColor(col.color)}">
-      <div class="column-header" draggable="true" data-col-drag="${col.id}" title="Drag to move column, or Alt+←/→ on its buttons">
+    <div class="column" data-col="${esc(col.id)}" style="--col-color:${safeColor(col.color)}">
+      <div class="column-header" draggable="true" data-col-drag="${esc(col.id)}" title="Drag to move column, or Alt+←/→ on its buttons">
         <h3>
-          <button type="button" class="column-color" data-col-color="${col.id}" title="Color and position" aria-label="Color and position of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
-          <button type="button" class="column-title" data-col-title="${col.id}" title="Rename column" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">${esc(col.title)}</button>
+          <button type="button" class="column-color" data-col-color="${esc(col.id)}" title="Color and position" aria-label="Color and position of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
+          <button type="button" class="column-title" data-col-title="${esc(col.id)}" title="Rename column" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">${esc(col.title)}</button>
           <span class="count">${inColumn.length}</span>
-          <button type="button" class="add-card" data-add="${col.id}" title="Add card" aria-label="Add card to ${esc(col.title)}">+</button>
+          <button type="button" class="add-card" data-add="${esc(col.id)}" title="Add card" aria-label="Add card to ${esc(col.title)}">+</button>
         </h3>
         <div class="column-actions">
           ${
             state.current!.cards.some((c) => c.column_id === col.id)
-              ? `<button type="button" class="column-archive" data-col-archive="${col.id}" title="Archive all cards in this column" aria-label="Archive all cards in ${esc(col.title)}">${ARCHIVE_ICON}</button>`
+              ? `<button type="button" class="column-archive" data-col-archive="${esc(col.id)}" title="Archive all cards in this column" aria-label="Archive all cards in ${esc(col.title)}">${ARCHIVE_ICON}</button>`
               : ""
           }
-          <button type="button" class="column-delete" data-col-delete="${col.id}" title="Delete column" aria-label="Delete column ${esc(col.title)}">×</button>
+          <button type="button" class="column-delete" data-col-delete="${esc(col.id)}" title="Delete column" aria-label="Delete column ${esc(col.title)}">×</button>
         </div>
       </div>
-      <div class="dropzone" data-dropzone="${col.id}">
+      <div class="dropzone" data-dropzone="${esc(col.id)}">
         ${inColumn.map(renderCard).join("")}
       </div>
     </div>
@@ -492,7 +492,7 @@ export async function refreshCards(ids: number[]): Promise<boolean> {
   const terms = searchTerms();
   for (const card of changed) {
     main.querySelector(`[data-card="${card.id}"]`)?.remove();
-    const zone = main.querySelector<HTMLElement>(`[data-dropzone="${card.column_id}"]`);
+    const zone = main.querySelector<HTMLElement>(`[data-dropzone="${CSS.escape(card.column_id)}"]`);
     if (!zone || !cardShown(card, terms)) continue;
     const holder = document.createElement("div");
     holder.innerHTML = renderCard(card).trim();
@@ -509,7 +509,7 @@ export async function refreshCards(ids: number[]): Promise<boolean> {
     zone.insertBefore(el, next);
   }
   for (const col of before.columns) {
-    const zone = main.querySelector<HTMLElement>(`[data-dropzone="${col.id}"]`);
+    const zone = main.querySelector<HTMLElement>(`[data-dropzone="${CSS.escape(col.id)}"]`);
     const count = zone?.closest(".column")?.querySelector(".count");
     if (zone && count) count.textContent = String(zone.querySelectorAll(":scope > [data-card]").length);
   }

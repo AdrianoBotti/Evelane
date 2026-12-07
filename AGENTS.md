@@ -23,6 +23,7 @@ Each fact lives where it cannot go missing: where a card stands, decisions inclu
 - Create cards only in **Backlog**, including the card for a task the user asks for right now. A card the user asked for is created with the `X-Evelane-On-Behalf: user` header; one you propose on your own is created without it. The log's creation event is then the record of whose idea a card was: card search `created_by=agent-own` lists your own proposals, and the UI's filter "Created by" does the same.
 - Pick work only from **To Do**, or from **Backlog** when the user explicitly names the card.
 - Every decision the user makes about a card, in any words, lands on the board in the same turn, sent with the `X-Evelane-On-Behalf: user` header (see the skill) so the log shows it was theirs: agreed → **To Do**; "work on #N" → **In Progress**; approved → **Done**; rejected or dropped → archived, with a log note on why. Never make one of these moves on your own judgment, and don't ask again once the user has decided.
+- Never send the `X-Evelane-Client` header: it marks the web UI, the person's own requests, and is not for agents. The on-behalf header is how a change is attributed to the user.
 - Never delete a card. To drop one (a duplicate or a mistake included), archive it with a log note on why. (An agent rule only: the UI keeps its delete.)
 - Starting a task: move its card to **In Progress** and leave it there until the user approves.
 - Feedback rounds reuse the existing card. Genuinely new tasks get a new card.

@@ -15,6 +15,14 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const WILDCARD = new Set(["0.0.0.0", "::", "[::]"]);
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// Whether a HOST setting listens on the loopback address only, so nothing
+// else on the network can reach the server. The API has no authentication:
+// any other address lets the whole network read and change every board.
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  return h === "localhost" || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
 // "localhost:4747" -> "localhost", "[::1]:4747" -> "[::1]".
 export function hostnameOf(host: string): string {
   const h = host.trim().toLowerCase();
