@@ -152,5 +152,5 @@ describe("evelane api", () => {
       await server.exited;
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // a server and two CLI processes: slow on a CI runner, Windows above all
 });

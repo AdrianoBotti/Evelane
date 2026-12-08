@@ -116,7 +116,7 @@ describe("server process", () => {
       expect(local.err).not.toContain("WARNING");
       expect(local.log).not.toContain("not only on this machine");
     }
-  });
+  }, 30_000); // four servers started and stopped in turn: slow on a CI runner
 
   test.if(posix)("stops gracefully: the WAL is merged, the pid file goes, the log says so", async () => {
     const dir = tempDir();

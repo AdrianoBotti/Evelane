@@ -62,7 +62,8 @@ describe("autostart on Linux (systemd user unit)", () => {
     cleanup();
   });
 
-  test("honors XDG_CONFIG_HOME, and says so when systemctl fails", () => {
+  // A Windows temp folder is no absolute XDG_CONFIG_HOME, so only where it would be one.
+  test.skipIf(process.platform === "win32")("honors XDG_CONFIG_HOME, and says so when systemctl fails", () => {
     const { io, home, cleanup } = fakeIo("linux", {}, "enable");
     io.env.XDG_CONFIG_HOME = join(home, "cfg");
     const r = autostart(["on"], io);

@@ -98,7 +98,7 @@ describe("install-agent-assets", () => {
       }
       expect(log.some((l) => l.startsWith("removed") && l.includes("ui-reviewer.md"))).toBe(true);
       // The repo's .gitignore keeps the project-scoped copies out of git.
-      const ignore = read(".gitignore").split("\n");
+      const ignore = read(".gitignore").split(/\r?\n/); // CRLF in a Windows checkout
       expect(ignore).toContain("/.claude/agents/");
       expect(ignore).toContain("/.opencode/agents/");
       expect(existsSync(join(checkout, ".claude", "agents", "ui-reviewer.md"))).toBe(true);
