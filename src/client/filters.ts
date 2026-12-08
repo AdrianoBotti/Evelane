@@ -2,7 +2,7 @@ import { resetArchiveWindow } from "./archive";
 import { foldText } from "../text";
 import { api } from "./api";
 import { loadBoard } from "./board";
-import { $, chipInk, esc, safeColor } from "./dom";
+import { $, chipInk, esc, plural, safeColor } from "./dom";
 import { state } from "./state";
 import type { BoardData, Card, Tag } from "./types";
 
@@ -99,6 +99,12 @@ export function applyFilters(board: BoardData, createdIds: number[] | null) {
   state.creatorIds = createdIds && new Set(createdIds);
 }
 
+// ⋯ for a tag's popover, holding its count: the count shows at rest, ⋯ on
+// hover or focus (style.css). The count is read with the name, not here.
+export function tagEdit(tag: Tag, count: number): string {
+  return `<button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false"><span class="tag-count" aria-hidden="true">${count}</span><span class="tag-dots" aria-hidden="true">⋯</span></button>`;
+}
+
 export function tagChip(tag: Tag): string {
   const chipState = state.filterWith.has(tag.id) ? "with" : state.filterWithout.has(tag.id) ? "without" : "";
   const next =
@@ -108,7 +114,7 @@ export function tagChip(tag: Tag): string {
         ? "Stop filtering on this tag"
         : "Show only cards with this tag";
   return `<span class="tag-chip${chipState ? ` ${chipState}` : ""}${chipInk(tag.color)}" data-filter="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
-<button type="button" class="tag-filter" title="${next}"><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${tag.count}</span></button>
-<button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
+<button type="button" class="tag-filter" title="${next}"><span class="tag-name">${esc(tag.name)}</span><span class="visually-hidden">(${plural(tag.count)})</span></button>
+${tagEdit(tag, tag.count)}
   </span>`;
 }

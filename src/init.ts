@@ -45,7 +45,7 @@ export interface InitResult {
 }
 
 const KIND_TAGS = [
-  { name: "enhancement", color: PALETTE.teal },
+  { name: "enhancement", color: PALETTE.blue },
   { name: "bug", color: PALETTE.red },
 ];
 

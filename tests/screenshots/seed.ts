@@ -53,7 +53,7 @@ export const TOAST_CARD = "Update the dependency list";
 
 const tags = {
   bug: { name: "bug", color: PALETTE.red },
-  enhancement: { name: "enhancement", color: PALETTE.teal },
+  enhancement: { name: "enhancement", color: PALETTE.blue },
   design: { name: "design", color: PALETTE.purple },
   api: { name: "API", color: PALETTE.blue },
   docs: { name: "docs", color: PALETTE.neutral },
@@ -148,7 +148,7 @@ const boards: BoardSpec[] = [
     columns: ["Short", "A column with a rather long name that has to wrap somewhere", "Done"],
     tags: [
       { name: "a", color: PALETTE.red },
-      { name: "An unusually long tag name for a tag", color: PALETTE.teal },
+      { name: "An unusually long tag name for a tag", color: PALETTE.green },
       { name: "Phase 3 — Polishing the rough edges", color: PALETTE.purple },
       { name: "needs-follow-up-with-the-team", color: PALETTE.neutral },
     ],

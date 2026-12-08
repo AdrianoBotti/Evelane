@@ -287,9 +287,9 @@ test.describe("archive", () => {
     ]);
     await open(page, f.boardId);
     await expect(page.locator('[data-col-archive="backlog"]')).toHaveCount(0);
-    // The color popover holds colors and the column's moves, no archive.
+    // The color popover holds only colors.
     await page.click('[data-col-color="done"]');
-    await expect(page.locator("#popover button:not(.swatch)")).toHaveText(["← Move left", "Move right →"]);
+    await expect(page.locator("#popover button:not(.swatch)")).toHaveCount(0);
     await page.keyboard.press("Escape");
 
     const archive = page.locator('[data-col-archive="done"]');

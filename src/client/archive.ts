@@ -3,7 +3,7 @@ import { cardChips, loadBoard, renderBoard } from "./board";
 import { $, chipInk, esc, plural, safeColor } from "./dom";
 import { closeDrawer, dropDrawer, flushDrawer, openDrawer } from "./drawer/drawer";
 import { formatTime } from "./drawer/log";
-import { matchesSearch, searchTerms } from "./filters";
+import { matchesSearch, searchTerms, tagEdit } from "./filters";
 import { closePopover, openPopover, togglePopover } from "./popover";
 import { state } from "./state";
 import { showToast } from "./toast";
@@ -177,8 +177,8 @@ export function renderArchive() {
 function archivedTagChip(tag: Tag): string {
   const n = state.archivedCards.filter((c) => c.tag_ids.includes(tag.id)).length;
   return `<span class="tag-chip${chipInk(tag.color)}" data-archived-tag="${tag.id}" style="--chip-color:${safeColor(tag.color)}">
-<span class="tag-label"><span class="tag-name">${esc(tag.name)}</span> <span class="tag-count">${n}</span></span>
-<button type="button" class="tag-edit" data-tag-edit="${tag.id}" title="Edit tag" aria-label="Edit tag ${esc(tag.name)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
+<span class="tag-label"><span class="tag-name">${esc(tag.name)}</span><span class="visually-hidden">(${plural(n)})</span></span>
+${tagEdit(tag, n)}
   </span>`;
 }
 

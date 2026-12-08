@@ -4565,12 +4565,12 @@ describe("board palette", () => {
   test("a palette change is one undoable change in History", async () => {
     const { app } = fresh();
     const b = await createBoard(app);
-    expect((await webReq(app, "PATCH", `/api/boards/${b.id}`, { palette: { teal: "#00aaaa" } })).status).toBe(200);
+    expect((await webReq(app, "PATCH", `/api/boards/${b.id}`, { palette: { green: "#00aaaa" } })).status).toBe(200);
     expect((await webReq(app, "PATCH", `/api/boards/${b.id}`, { palette: {} })).status).toBe(200);
     const list = (await (await req(app, "GET", `/api/boards/${b.id}/changesets`)).json()) as { changesets: { summary: string }[] };
     expect(list.changesets.slice(0, 2).map((c) => c.summary)).toEqual(["Reset the board's palette", "Changed the board's palette"]);
     expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
-    expect((await boardOf(app, b)).palette).toEqual({ teal: "#00aaaa" });
+    expect((await boardOf(app, b)).palette).toEqual({ green: "#00aaaa" });
     expect((await webReq(app, "POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
     expect((await boardOf(app, b)).palette).toEqual({});
   });

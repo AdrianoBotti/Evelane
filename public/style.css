@@ -435,6 +435,7 @@ body {
 }
 
 #sidebar-toggle,
+#even-widths,
 #theme-toggle {
   background: none;
   border: var(--border-thin) solid transparent;
@@ -470,6 +471,7 @@ body {
 }
 
 #sidebar-toggle:hover,
+#even-widths:hover,
 #theme-toggle:hover {
   color: var(--fg);
   background: var(--bg-raised);
@@ -477,6 +479,7 @@ body {
 
 /* The theme button sits at the far right of the toolbar, out of the way of
    the board's own actions; on a phone it stays on the title row. */
+#even-widths,
 #theme-toggle {
   order: 1;
   margin-left: auto;
@@ -484,6 +487,25 @@ body {
   align-items: center;
 }
 
+/* Even widths shows only when there is something to even out: it stands out,
+   in the accent on a tint of it. */
+#even-widths {
+  color: var(--fg-accent);
+  background: color-mix(in srgb, var(--accent) var(--tint-bg-chip), transparent);
+}
+
+#even-widths:hover {
+  color: var(--fg-accent);
+  background: color-mix(in srgb, var(--accent) var(--tint-line-card), transparent);
+}
+
+/* Even widths, when shown, sits just left of the theme button: both set how
+   the board looks. */
+#even-widths:not(.hidden) + #theme-toggle {
+  margin-left: calc(-1 * var(--space-8));
+}
+
+#even-widths svg,
 #theme-toggle svg {
   display: block;
   width: 1em;
@@ -501,8 +523,10 @@ body {
     padding: var(--space-10) var(--space-12) 0;
   }
 
-  #theme-toggle {
+  #theme-toggle,
+  #even-widths:not(.hidden) + #theme-toggle {
     order: 0;
+    margin-left: auto; /* Even widths is not shown here */
   }
 
   #board-content {
@@ -552,6 +576,15 @@ body {
 
 .tag-chip:hover {
   border-color: var(--line-hover);
+}
+
+/* A tag on more than one line, shrunk to its longest line (src/client/fit.ts):
+   a pill that tall would be a bubble. */
+.tag-chip.wrapped,
+.card-tag.wrapped,
+.tag-chip.wrapped .tag-filter,
+.tag-chip.wrapped .tag-edit {
+  border-radius: var(--radius-lg);
 }
 
 .tag-chip.active,
@@ -605,25 +638,54 @@ body {
   gap: var(--space-6);
 }
 
+/* ⋯ holds the tag's count: the count shows at rest, ⋯ in its place on hover
+   or keyboard focus, both in one grid cell, so nothing moves and the chip
+   keeps no room for a hidden control. Touch screens show both (below). */
 .tag-edit {
-  padding: var(--space-2) var(--space-8) var(--space-2) var(--space-4);
+  display: inline-grid;
+  justify-items: start;
+  padding: var(--space-2) var(--space-10) var(--space-2) var(--space-6);
   color: var(--fg-muted);
   line-height: 1;
-  opacity: 0;
+}
+
+.tag-edit > * {
+  grid-area: 1 / 1;
   transition: opacity var(--duration);
 }
 
-.tag-chip:hover .tag-edit,
-.tag-edit[aria-expanded="true"] {
+.tag-dots {
+  justify-self: center;
+  opacity: 0;
+}
+
+.tag-chip:hover .tag-dots,
+.tag-chip:has(:focus-visible) .tag-dots,
+.tag-edit[aria-expanded="true"] .tag-dots {
   opacity: 1;
 }
 
-.tag-chip:has(:focus-visible) .tag-edit {
-  opacity: 1;
+.tag-chip:hover .tag-edit .tag-count,
+.tag-chip:has(:focus-visible) .tag-edit .tag-count,
+.tag-edit[aria-expanded="true"] .tag-count {
+  opacity: 0;
 }
 
 .tag-edit:hover {
   color: var(--fg);
+}
+
+@media (hover: none) {
+  .tag-edit {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+  }
+
+  .tag-edit .tag-dots,
+  .tag-edit .tag-count {
+    opacity: 1;
+  }
 }
 
 /* Who made a change: an agent's name follows a small "Agent" badge. */
@@ -936,7 +998,9 @@ body {
   transition: opacity var(--duration);
 }
 
-/* Archive all and delete sit on the right, shown on hover like a card's. */
+/* Move left and right, archive all and delete sit on the right, shown on
+   hover like a card's. */
+.column-move,
 .column-archive {
   display: inline-flex;
   align-items: center;
@@ -953,6 +1017,7 @@ body {
   transition: opacity var(--duration);
 }
 
+.column-move:hover,
 .column-archive:hover,
 .column-minify:hover {
   color: var(--fg-accent);
@@ -982,12 +1047,14 @@ body {
 }
 
 .column:hover .column-delete,
+.column:hover .column-move,
 .column:hover .column-archive,
 .column:hover .column-minify {
   opacity: 1;
 }
 
 .column-header:has(:focus-visible) .column-delete,
+.column-header:has(:focus-visible) .column-move,
 .column-header:has(:focus-visible) .column-archive,
 .column-header:has(:focus-visible) .column-minify {
   opacity: 1;
@@ -1705,8 +1772,8 @@ select {
 
 /* Touch screens have no hover: controls that appear on hover are always shown. */
 @media (hover: none) {
-  .tag-edit,
   .column-delete,
+  .column-move,
   .column-archive,
   .column-minify,
   .card-delete,
@@ -2206,7 +2273,6 @@ button.danger {
   margin-left: var(--space-12);
 }
 
-#even-widths,
 #archive-toggle,
 #history-toggle {
   background: none;
@@ -2217,7 +2283,6 @@ button.danger {
 }
 
 @media (hover: hover) {
-  #even-widths:not(:disabled):hover,
   #archive-toggle:hover,
   #history-toggle:hover {
     color: var(--fg);

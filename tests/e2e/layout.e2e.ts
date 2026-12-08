@@ -45,16 +45,21 @@ for (const size of SIZES) {
       await request.patch(`/api/boards/${f.boardId}/columns`, { data: { widths: { backlog: 0.6, todo: 1.8, doing: 1.3 } } });
       await open(page, f.boardId);
       const even = page.locator("#board-toolbar").getByRole("button", { name: "Even widths" });
-      await expect(even).toBeEnabled();
+      await expect(even).toBeVisible();
+      await expect(even).toHaveAttribute("title", /equally wide/);
       expect(await patchesDuring(page, () => even.click())).toBe(1);
       await expect.poll(async () => (await weights(request, f.boardId)).join(",")).toBe("1,1,1,1");
       const [b, t, d, n] = await widths(page);
       for (const w of [t, d, n]) expect(Math.abs(w - b)).toBeLessThan(2);
-      await expect(even).toBeDisabled(); // nothing left to even out
-      await page.locator("#board-content").click({ position: { x: 5, y: 5 } }); // focus off the disabled button
+      await expect(even).toBeHidden(); // nothing left to even out
+      await page.locator("#board-content").click({ position: { x: 5, y: 5 } });
       await page.keyboard.press("Control+z");
       await expect.poll(async () => (await weights(request, f.boardId)).join(",")).toBe("0.6,1.8,1.3,1");
-      await expect(even).toBeEnabled();
+      await expect(even).toBeVisible();
+      // Top right, just left of the theme button.
+      const [eb, tb] = [await box(even), await box(page.locator("#theme-toggle"))];
+      expect(Math.abs(eb.y - tb.y)).toBeLessThan(2);
+      expect(tb.x - (eb.x + eb.width)).toBeLessThan(8);
       // Not in a column's popover, and not on the archive or history views.
       await page.locator('[data-col-color="doing"]').click();
       await expect(page.locator("#popover").getByRole("button", { name: /widths/i })).toHaveCount(0);

@@ -163,7 +163,3 @@ async function saveBoardPalette(palette: PaletteOverrides) {
 export function setSlot(slot: PaletteSlot, color: string) {
   return saveBoardPalette({ ...boardOverrides(), [slot]: color });
 }
-
-export function resetPalette() {
-  return saveBoardPalette({});
-}

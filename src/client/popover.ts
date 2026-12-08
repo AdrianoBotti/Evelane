@@ -1,12 +1,11 @@
 import { COLUMN_SLOTS, TAG_SLOTS } from "../palette";
 import { archiveByTag } from "./archive";
 import { setColumnColor } from "./columns";
-import { moveColumn } from "./dnd";
 import { $, hide, plural, safeColor, show } from "./dom";
 import { moveDrawerCard, pickDrawerColumn } from "./drawer/drawer";
 import { renderSettingsPopover } from "./settings";
 import { closeColorEditor } from "./color-editor";
-import { boardOverrides, colorSwatches, resetPalette } from "./swatches";
+import { colorSwatches } from "./swatches";
 import { state } from "./state";
 import { deleteTag, renameTag, setTagColor } from "./tags";
 import type { DrawerState, PopoverTarget } from "./types";
@@ -60,15 +59,6 @@ export function syncPopover() {
   if (!popoverAnchor(state.popover)) return closePopover({ cancel: true });
   popoverAnchor(state.popover)!.setAttribute("aria-expanded", "true");
   if (renderPopover()) positionPopover();
-}
-
-// "Reset palette", when the board changed some of its palette's colors.
-function resetPaletteRow(): HTMLElement | null {
-  if (Object.keys(boardOverrides()).length === 0) return null;
-  const row = document.createElement("div");
-  row.className = "popover-actions";
-  row.appendChild(popoverButton("Reset palette", () => void resetPalette()));
-  return row;
 }
 
 export function popoverButton(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
@@ -137,8 +127,6 @@ export function renderPopover(): boolean {
     if (tag.count > 0) actions.appendChild(popoverButton(`Archive ${plural(tag.count)}`, () => void archiveByTag(tagId)));
     actions.appendChild(popoverButton("Delete tag", () => void deleteTag(tagId), "danger"));
     el.appendChild(actions);
-    const reset = resetPaletteRow();
-    if (reset) el.appendChild(reset);
     if (nameFocused) name.focus();
   } else if (t.kind === "column") {
     const col = state.current.columns.find((x) => x.id === t.id);
@@ -152,18 +140,6 @@ export function renderPopover(): boolean {
     el.appendChild(
       colorSwatches({ id: `column:${colId}`, slots: COLUMN_SLOTS, selected: col.color, label: "Column color", pick: (color) => void setColumnColor(colId, color) }),
     );
-    // Moving without dragging, for touch screens (the keyboard has Alt+arrows).
-    const index = state.current.columns.indexOf(col);
-    const actions = document.createElement("div");
-    actions.className = "popover-actions";
-    const left = popoverButton("← Move left", () => void moveColumn(colId, index - 1));
-    left.disabled = index === 0;
-    const right = popoverButton("Move right →", () => void moveColumn(colId, index + 1));
-    right.disabled = index === state.current.columns.length - 1;
-    actions.append(left, right);
-    el.appendChild(actions);
-    const reset = resetPaletteRow();
-    if (reset) el.appendChild(reset);
   } else {
     if (!state.drawer) {
       closePopover({ cancel: true });

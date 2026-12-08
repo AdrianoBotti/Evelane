@@ -8,7 +8,8 @@ test.describe("touch", () => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
     expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
-    await expect(page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-edit`)).toHaveCSS("opacity", "1");
+    await expect(page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-dots`)).toHaveCSS("opacity", "1");
+    await expect(page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-count`)).toHaveCSS("opacity", "1");
     await expect(page.locator('[data-col-delete="todo"]')).toHaveCSS("opacity", "1");
     await expect(card(page, "todo", "A").locator(".card-archive")).toHaveCSS("opacity", "1");
     await page.locator(`.tag-strip [data-filter="${f.tagId}"] .tag-edit`).tap();
@@ -91,5 +92,95 @@ test.describe("section labels", () => {
       return [s.fontSize, s.fontWeight, s.textTransform, s.letterSpacing, s.color].join(" ");
     };
     expect(await label.evaluate(style)).toBe(await page.locator(".drawer-section h4").first().evaluate(style));
+  });
+});
+
+test.describe("tag chips", () => {
+  const LONG = "A rather long tag name: it wraps on a phone, not on a desktop";
+
+  // The widest line of an element's text, as the page lays it out.
+  const widest = (el: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const lines = new Map<number, [number, number]>();
+    for (const r of range.getClientRects()) {
+      const k = Math.round(r.top);
+      const l = lines.get(k);
+      lines.set(k, l ? [Math.min(l[0], r.left), Math.max(l[1], r.right)] : [r.left, r.right]);
+    }
+    return { lines: lines.size, width: Math.max(...[...lines.values()].map(([a, b]) => b - a)) };
+  };
+
+  test("a tag that wraps hugs its longest line, and unwraps when there is room again", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    const tag = await (await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: LONG } })).json();
+    await request.patch(`/api/cards/${f.cards.A}`, { data: { tag_ids: [tag.id, f.tagId] } });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    const long = card(page, "todo", "A").locator(".card-tag", { hasText: "rather long" });
+    await expect(long).toHaveClass(/\bwrapped\b/);
+    const text = await long.evaluate(widest);
+    expect(text.lines).toBeGreaterThan(1);
+    const pad = await long.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return parseFloat(s.paddingLeft) + parseFloat(s.paddingRight);
+    });
+    // As wide as its text, not as the card.
+    expect((await box(long)).width).toBeLessThanOrEqual(text.width + pad + 1.5);
+    await expect(card(page, "todo", "A").locator(".card-tag", { hasText: /^x$/ })).not.toHaveClass(/\bwrapped\b/);
+    // The filter bar's chip too.
+    const name = page.locator(`.tag-strip [data-filter="${tag.id}"] .tag-name`);
+    await expect(page.locator(`.tag-strip [data-filter="${tag.id}"]`)).toHaveClass(/\bwrapped\b/);
+    expect((await box(name)).width).toBeLessThanOrEqual((await name.evaluate(widest)).width + 1.5);
+
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect(long).not.toHaveClass(/\bwrapped\b/);
+    expect((await long.evaluate(widest)).lines).toBe(1);
+  });
+
+  test("a filter chip keeps no room for its hidden ⋯: it shows where the count was", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    await open(page, f.boardId);
+    const chip = page.locator(`.tag-strip [data-filter="${f.tagId}"]`);
+    const edit = chip.locator(".tag-edit");
+    const [c, name, count] = [await box(chip), await box(chip.locator(".tag-name")), await box(edit.locator(".tag-count"))];
+    // About as much room after the count as before the name (⋯ may be a bit wider than one digit).
+    const after = c.x + c.width - (count.x + count.width);
+    expect(after).toBeGreaterThanOrEqual(name.x - c.x - 1);
+    expect(after).toBeLessThanOrEqual(name.x - c.x + 8);
+    await expect(edit.locator(".tag-dots")).toHaveCSS("opacity", "0");
+    await chip.hover();
+    await expect(edit.locator(".tag-dots")).toHaveCSS("opacity", "1");
+    await expect(edit.locator(".tag-count")).toHaveCSS("opacity", "0");
+    expect((await box(chip)).width).toBeCloseTo(c.width, 0);
+    // The name filters; the count's place, showing ⋯ under the mouse, edits.
+    await chip.locator(".tag-name").click();
+    await expect(chip).toHaveClass(/\bwith\b/);
+    await edit.click();
+    await expect(page.locator("#popover .popover-name")).toBeVisible();
+    // Screen readers hear the count with the name, once.
+    await expect(chip.locator(".tag-filter")).toHaveAccessibleName("x (1 card)");
+  });
+});
+
+test.describe("search box", () => {
+  test("its placeholder fits a phone; screen readers still hear what it searches", async ({ page, request }) => {
+    const f = await setup(request, []);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    const search = page.locator("#board-search");
+    await expect(search).toHaveAttribute("placeholder", "Search");
+    await expect(search).toHaveAccessibleName("Search cards and tags");
+    // The placeholder's text fits the field's box.
+    const fits = await search.evaluate((el: HTMLInputElement) => {
+      const s = getComputedStyle(el);
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+      return ctx.measureText(el.placeholder).width <= el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    });
+    expect(fits).toBe(true);
+    // The theme button keeps the title row's right end.
+    const theme = await box(page.locator("#theme-toggle"));
+    expect(390 - (theme.x + theme.width)).toBeLessThan(32);
   });
 });

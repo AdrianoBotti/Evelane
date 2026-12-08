@@ -113,8 +113,8 @@ test.describe("columns and tags in place", () => {
     await name.press("Enter");
     await expect(chipEl.locator(".tag-name")).toHaveText("renamed");
     await expect(card(page, "todo", "A").locator(".card-tag")).toHaveText("renamed");
-    await popover(page).locator('.swatch[data-swatch="teal"]').click();
-    await expect.poll(async () => (await boardData(request, f.boardId)).tags[0].color).toBe("#308d8a");
+    await popover(page).locator('.swatch[data-swatch="green"]').click();
+    await expect.poll(async () => (await boardData(request, f.boardId)).tags[0].color).toBe("#34915d");
     await page.keyboard.press("Escape");
     await expect(popover(page)).toBeHidden();
     await expect(edit).toBeFocused(); // back where it came from

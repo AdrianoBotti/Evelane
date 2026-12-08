@@ -15,7 +15,6 @@ export const PALETTE = {
   purple: "#a163da",
   pink: "#d347b2",
   red: "#dd4f4f",
-  teal: "#308d8a",
 };
 
 export type PaletteSlot = keyof typeof PALETTE;
@@ -25,7 +24,7 @@ export const PALETTE_SLOTS = Object.keys(PALETTE) as PaletteSlot[];
 export type PaletteOverrides = Partial<Record<PaletteSlot, string>>;
 
 // Tags get the colored ones; the order is part of how a new tag picks its color.
-export const TAG_SLOTS: PaletteSlot[] = ["blue", "green", "amber", "purple", "pink", "red", "teal"];
+export const TAG_SLOTS: PaletteSlot[] = ["blue", "green", "amber", "purple", "pink", "red"];
 // Columns also get the neutral one, first, for columns like a backlog.
 export const COLUMN_SLOTS: PaletteSlot[] = ["neutral", ...TAG_SLOTS];
 

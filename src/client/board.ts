@@ -2,7 +2,7 @@ import { MAX_CHANGESETS_PER_BOARD } from "../limits";
 import { ServerError, api, searchIds, send, undoChange, write } from "./api";
 import { archiveColumnCards, archiveFromCard, renderArchive } from "./archive";
 import { deleteColumn, renameColumnInPlace, startNewColumn } from "./columns";
-import { wireCardDrag, wireColumnDrag } from "./dnd";
+import { moveColumn, wireCardDrag, wireColumnDrag } from "./dnd";
 import { $, esc, hide, makeRenameInput, safeColor, show } from "./dom";
 import { dropDrawer, flushDrawer, openDrawer, syncDrawer } from "./drawer/drawer";
 import { applyFilters, createdBySelect, matchesSearch, resetFilters, saveFilters, searchTerms, setSearch, tagChip, toggleFilter } from "./filters";
@@ -51,8 +51,7 @@ export function renderBoard() {
     syncPopover(); // closes a column popover; a tag popover follows its archived-tag chip
     return;
   }
-  show(evenWidths);
-  evenWidths.disabled = widthsEven();
+  if (!widthsEven()) show(evenWidths); // only when there is something to even out
   const terms = searchTerms();
   const visible = cards.filter((c) => cardShown(c, terms));
   // Redraws also come from changes made elsewhere: keep the horizontal scroll,
@@ -84,6 +83,13 @@ export function renderBoard() {
     document
       .querySelector<HTMLButtonElement>(`[data-col-color="${CSS.escape(col.id)}"]`)!
       .addEventListener("click", () => togglePopover({ kind: "column", id: col.id }));
+    const at = state.current.columns.indexOf(col);
+    document
+      .querySelector<HTMLButtonElement>(`[data-col-left="${CSS.escape(col.id)}"]`)
+      ?.addEventListener("click", () => void moveColumn(col.id, at - 1));
+    document
+      .querySelector<HTMLButtonElement>(`[data-col-right="${CSS.escape(col.id)}"]`)
+      ?.addEventListener("click", () => void moveColumn(col.id, at + 1));
     document
       .querySelector<HTMLButtonElement>(`[data-col-archive="${CSS.escape(col.id)}"]`)
       ?.addEventListener("click", () => void archiveColumnCards(col.id));
@@ -102,10 +108,19 @@ export function renderBoard() {
   const addColumnBtn = document.querySelector<HTMLButtonElement>("[data-add-column]");
   addColumnBtn?.addEventListener("click", () => startNewColumn());
   wireColumnDrag();
-  if (refocus) main.querySelector<HTMLElement>(refocus)?.focus();
+  if (refocus) refocusIn(main, refocus);
   syncPopover();
 
   for (const el of main.querySelectorAll<HTMLElement>("[data-card]")) wireCard(el, Number(el.dataset.card));
+}
+
+// Focus back on the control a redraw rebuilt. A column moved to an edge has
+// lost the arrow it was moved with: the other arrow takes the focus.
+function refocusIn(main: HTMLElement, selector: string) {
+  const el = main.querySelector<HTMLElement>(selector);
+  if (el) return el.focus();
+  const other = selector.replace(/^\[data-col-(left|right)=/, (_, side) => `[data-col-${side === "left" ? "right" : "left"}=`);
+  if (other !== selector) main.querySelector<HTMLElement>(other)?.focus();
 }
 
 // A selector for the focused control, if it is one a redraw rebuilds.
@@ -115,7 +130,7 @@ export function focusedBoardControl(): string | null {
   for (const attr of [
     "data-card", "data-archive", "data-delete", "data-archived-card", "data-restore", "data-sort",
     "data-tag-edit", "data-col-color", "data-col-title", "data-col-archive", "data-col-delete", "data-add", "data-add-column",
-    "data-col-minify", "data-col-resize", "data-minify",
+    "data-col-minify", "data-col-resize", "data-minify", "data-col-left", "data-col-right",
     "data-created-by",
   ]) {
     const v = el.getAttribute(attr);
@@ -129,16 +144,27 @@ export function focusedBoardControl(): string | null {
 // on this one's right edge.
 function renderColumn(col: Column, cards: Card[], next?: Column): string {
   const inColumn = cards.filter((c) => c.column_id === col.id);
+  const index = state.current!.columns.indexOf(col);
   return `
     <div class="column${col.minified ? " minified" : ""}" data-col="${esc(col.id)}" style="--col-color:${safeColor(col.color)};--col-share:${columnShare(col)}">
       <div class="column-header" draggable="true" data-col-drag="${esc(col.id)}" title="Drag to move column, or Alt+←/→ on its buttons">
         <h3>
-          <button type="button" class="column-color" data-col-color="${esc(col.id)}" title="Color and position" aria-label="Color and position of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
+          <button type="button" class="column-color" data-col-color="${esc(col.id)}" title="Color" aria-label="Color of ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false"></button>
           <button type="button" class="column-title" data-col-title="${esc(col.id)}" title="Rename column" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">${esc(col.title)}</button>
           <span class="count">${inColumn.length}</span>
           <button type="button" class="add-card" data-add="${esc(col.id)}" title="Add card" aria-label="Add card to ${esc(col.title)}">+</button>
         </h3>
         <div class="column-actions">
+          ${
+            index > 0
+              ? `<button type="button" class="column-move" data-col-left="${esc(col.id)}" title="Move column left (Alt+←)" aria-label="Move ${esc(col.title)} left">${LEFT_ICON}</button>`
+              : ""
+          }
+          ${
+            next
+              ? `<button type="button" class="column-move" data-col-right="${esc(col.id)}" title="Move column right (Alt+→)" aria-label="Move ${esc(col.title)} right">${RIGHT_ICON}</button>`
+              : ""
+          }
           ${
             state.current!.cards.some((c) => c.column_id === col.id)
               ? `<button type="button" class="column-minify" data-col-minify="${esc(col.id)}" title="${col.minified ? "Show cards in full" : "Minify cards: title only"}" aria-label="Minify cards in ${esc(col.title)}" aria-pressed="${col.minified}">${MINIFY_ICON}</button>
@@ -164,6 +190,10 @@ function renderColumn(col: Column, cards: Card[], next?: Column): string {
 
 // Two lines pressed together: minify (title only) on cards and columns.
 const MINIFY_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 6.5h10.5M2.75 9.5h10.5M8 1.75v2.75M6.5 3.25 8 4.5l1.5-1.25M8 14.25V11.5M6.5 12.75 8 11.5l1.5 1.25"/></svg>`;
+
+// Chevrons: move a column left or right.
+const LEFT_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>`;
+const RIGHT_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
 
 // A box with a lid: the archive action on cards.
 const ARCHIVE_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1.75" y="2.75" width="12.5" height="3.5" rx="0.75"/><path d="M3 6.25v6.25c0 .41.34.75.75.75h8.5c.41 0 .75-.34.75-.75V6.25M6.25 9h3.5"/></svg>`;

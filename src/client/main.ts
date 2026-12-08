@@ -7,6 +7,7 @@ import { closeDrawer, wireDrawer } from "./drawer/drawer";
 import { closeSplit, confirmSplit } from "./drawer/split";
 import { renderTagChips } from "./drawer/tags";
 import { SEARCH_DEBOUNCE_MS, setSearch } from "./filters";
+import { watchTagFit } from "./fit";
 import { toggleHistoryView } from "./history";
 import { undoKey, undoRedo } from "./keyboard";
 import { evenColumnWidths } from "./layout";
@@ -253,6 +254,7 @@ async function showAppVersion() {
 
 async function init() {
   wire();
+  watchTagFit();
   void showAppVersion();
   void loadSettings().catch(() => {});
   applyTheme();

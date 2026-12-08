@@ -4,7 +4,7 @@ import { card, open, setup } from "./helpers";
 
 // A board's own palette (#95): a swatch is changed with the built-in color
 // picker (right-click, long press, Shift+Enter), the last swatch picks any
-// color for one item, and Reset palette puts the defaults back.
+// color for one item. Resetting the palette is left to Settings (not in a popover).
 
 const popover = (page: Page) => page.locator("#popover");
 const board = async (request: APIRequestContext, id: number) =>
@@ -21,7 +21,7 @@ const choose = async (page: Page, color: string) => {
 };
 
 test.describe("board palette", () => {
-  test("right-click changes a slot for the board; items keep their color; Reset palette puts the defaults back", async ({ page, request }) => {
+  test("right-click changes a slot for the board; items keep their color; no reset in the popovers", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await request.patch(`/api/tags/${f.tagId}`, { data: { color: "#d347b2" } }); // pink
     await open(page, f.boardId);
@@ -41,9 +41,6 @@ test.describe("board palette", () => {
     await page.keyboard.press("Escape");
     await page.locator('[data-col-color="todo"]').click();
     await expect(popover(page).locator('.swatch[data-swatch="pink"]')).toHaveCSS("background-color", "rgb(255, 0, 170)");
-    await popover(page).getByRole("button", { name: "Reset palette" }).click();
-    await expect.poll(async () => (await board(request, f.boardId)).board.palette).toEqual({});
-    await expect(popover(page).locator('.swatch[data-swatch="pink"]')).toHaveCSS("background-color", "rgb(211, 71, 178)");
     await expect(popover(page).getByRole("button", { name: "Reset palette" })).toHaveCount(0);
   });
 
@@ -51,13 +48,13 @@ test.describe("board palette", () => {
     const f = await setup(request, []);
     await open(page, f.boardId);
     await page.locator('[data-col-color="todo"]').click();
-    const teal = popover(page).locator('.swatch[data-swatch="teal"]');
-    await teal.focus();
+    const green = popover(page).locator('.swatch[data-swatch="green"]');
+    await green.focus();
     await page.keyboard.press("Shift+Enter");
     await choose(page, "#00ccdd");
-    await expect.poll(async () => (await board(request, f.boardId)).board.palette).toEqual({ teal: "#00ccdd" });
+    await expect.poll(async () => (await board(request, f.boardId)).board.palette).toEqual({ green: "#00ccdd" });
     await expect(popover(page)).toBeVisible();
-    await expect(popover(page).locator('.swatch[data-swatch="teal"]')).toBeFocused(); // kept across the redraw
+    await expect(popover(page).locator('.swatch[data-swatch="green"]')).toBeFocused(); // kept across the redraw
     expect((await board(request, f.boardId)).columns.find((c) => c.id === "todo")!.color).not.toBe("#00ccdd");
   });
 
@@ -127,19 +124,15 @@ test.describe("the color picker", () => {
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowRight");
     await expect(hex).not.toHaveValue("ffffff");
-    // The popover's own actions wait while the picker is open.
-    await expect(popover(page).getByRole("button", { name: "← Move left" })).toBeHidden();
-    await expect(popover(page).getByRole("button", { name: "Move right →" })).toBeHidden();
     // Escape closes the picker, not the popover; nothing is saved.
     await page.keyboard.press("Escape");
     await expect(editor(page)).toHaveCount(0);
     await expect(popover(page)).toBeVisible();
-    await expect(popover(page).getByRole("button", { name: "Move right →" })).toBeVisible();
     await expect(popover(page).locator('.swatch[data-swatch="blue"]')).toBeFocused();
     // A right-click on a color while the picker is open closes it.
     await popover(page).locator('.swatch[data-swatch="green"]').click({ button: "right" });
     await expect(editor(page)).toHaveCount(1);
-    await popover(page).locator('.swatch[data-swatch="teal"]').click({ button: "right" });
+    await popover(page).locator('.swatch[data-swatch="green"]').click({ button: "right" });
     await expect(editor(page)).toHaveCount(0);
     await expect(popover(page)).toBeVisible();
     await popover(page).locator('.swatch[data-swatch="blue"]').press("Shift+Enter");
