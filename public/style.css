@@ -557,6 +557,62 @@ body {
   color: var(--fg-muted);
 }
 
+/* The board's filter bar: one labeled row each (Tags, then Created by), on a
+   shared grid so the labels make one column and every row's items start on
+   the same line; wrapped chips line up under the chips, not the label.
+   Reset closes the Tags row. Empty (no tags, Created by hidden): no bar. */
+.filter-bar {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+  gap: var(--space-6) var(--space-10);
+}
+
+.filter-bar:empty {
+  display: none;
+}
+
+.filter-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: first baseline;
+}
+
+.filter-bar .tag-strip-label {
+  grid-column: 1;
+  margin-right: 0;
+}
+
+.filter-items {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.filter-bar .tag-reset {
+  grid-column: 3;
+}
+
+/* On a phone each row is one line that scrolls sideways, so the bar takes
+   two lines at most instead of most of the screen. */
+@media (max-width: 720px) {
+  .filter-items {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: var(--space-2);
+  }
+
+  /* A very long tag still wraps, within most of the row's width. */
+  .filter-items > * {
+    flex: none;
+    max-width: 85%;
+  }
+}
+
 /* Tag chips everywhere (filter bar, drawer, tag picker) are the same family
    as the tags on cards: a tint of the tag's color, no outline. The border is
    kept transparent so a state ring doesn't shift the layout. */
@@ -705,14 +761,6 @@ body {
 }
 
 /* "Created by" in the filter bar: a compact select, ringed while it filters. */
-.creator-filter {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  font-size: var(--text-sm);
-  color: var(--fg-muted);
-}
-
 .creator-filter select {
   padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-pill);
@@ -1804,6 +1852,10 @@ select {
   gap: var(--space-4);
 }
 
+.settings-check {
+  color: var(--fg);
+}
+
 .popover-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1829,6 +1881,12 @@ select {
   .board-rename {
     opacity: 1;
   }
+}
+
+/* Settings' "Always show column and card controls" (the controls-always
+   class on the page) does the same for a mouse. */
+.controls-always :is(.column-delete, .column-more, .column-move, .column-archive, .column-minify, .card-delete, .card-archive, .card-minify) {
+  opacity: 1;
 }
 
 .modal-actions {

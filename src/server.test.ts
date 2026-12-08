@@ -1328,7 +1328,7 @@ describe("schema versions", () => {
     createDbAt(file, 2).close();
     const db = createDb(file);
     const app = createApp(db, { seed: false });
-    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null, controls_always: false, show_created_by: false });
     db.close();
     unlinkSync(file);
   });
@@ -3914,11 +3914,27 @@ describe("self-update", () => {
 describe("settings", () => {
   test("reads the defaults and saves a change", async () => {
     const { app } = fresh();
-    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null, controls_always: false, show_created_by: false });
     const r = await req(app, "PATCH", "/api/settings", { person_name: "  Ada  " });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ person_name: "Ada", backup_dir: null });
-    expect(await (await req(app, "PATCH", "/api/settings", {})).json()).toEqual({ person_name: "Ada", backup_dir: null }); // left out: kept
+    expect(await r.json()).toEqual({ person_name: "Ada", backup_dir: null, controls_always: false, show_created_by: false });
+    expect(await (await req(app, "PATCH", "/api/settings", {})).json()).toEqual({ person_name: "Ada", backup_dir: null, controls_always: false, show_created_by: false }); // left out: kept
+  });
+
+  test("controls_always and show_created_by: booleans, refused otherwise without changing anything", async () => {
+    const { app } = fresh();
+    const r = await req(app, "PATCH", "/api/settings", { controls_always: true, show_created_by: true });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ controls_always: true, show_created_by: true });
+    expect(await (await req(app, "PATCH", "/api/settings", { show_created_by: false })).json()).toMatchObject({ controls_always: true, show_created_by: false });
+    for (const field of ["controls_always", "show_created_by"]) {
+      for (const value of ["yes", 1, null]) {
+        const bad = await req(app, "PATCH", "/api/settings", { [field]: value, person_name: "Ada" });
+        expect(bad.status).toBe(400);
+        expect(await bad.text()).toContain(field);
+      }
+    }
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null, controls_always: true, show_created_by: false });
   });
 
   test("refuses an invalid person_name without changing anything", async () => {
@@ -3928,7 +3944,7 @@ describe("settings", () => {
       expect(r.status).toBe(400);
       expect(await r.text()).toContain("person_name");
     }
-    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+    expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null, controls_always: false, show_created_by: false });
   });
 
   test("backup_dir: an absolute, writable folder other than the snapshots, which gets the latest snapshot at once", async () => {
@@ -3951,12 +3967,12 @@ describe("settings", () => {
         expect(await r.text()).toContain(message);
       }
       // Nothing saved by a refused request, the name included.
-      expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null });
+      expect(await (await req(app, "GET", "/api/settings")).json()).toEqual({ person_name: "You", backup_dir: null, controls_always: false, show_created_by: false });
 
       const backup = join(dir, "nas", "evelane");
       const r = await req(app, "PATCH", "/api/settings", { backup_dir: `  ${backup} ` });
       expect(r.status).toBe(200);
-      expect(await r.json()).toEqual({ person_name: "You", backup_dir: backup });
+      expect(await r.json()).toMatchObject({ person_name: "You", backup_dir: backup });
       expect(readdirSync(backup)).toEqual([`${taken.id}.db`]); // created, and the latest snapshot copied
       expect(((await (await req(app, "GET", "/api/info")).json()) as { backup_dir: string }).backup_dir).toBe(backup);
 

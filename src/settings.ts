@@ -11,9 +11,15 @@ export interface Settings {
   // An absolute path where the latest snapshot of each day is also copied
   // (another disk, a NAS, a synced folder); null for none.
   backup_dir: string | null;
+  // The column and card controls (move, minify, archive, delete): shown
+  // always, rather than only while the pointer is over them.
+  controls_always: boolean;
+  // The filter bar's "Created by" row: shown always, rather than only while
+  // it filters.
+  show_created_by: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { person_name: "You", backup_dir: null };
+export const DEFAULT_SETTINGS: Settings = { person_name: "You", backup_dir: null, controls_always: false, show_created_by: false };
 
 export const PERSON_NAME_MAX = 100;
 

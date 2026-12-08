@@ -242,7 +242,7 @@ test.describe("filter bar and add column", () => {
   test("Reset shows only while a filter or a search is on", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
     await open(page, f.boardId);
-    await expect(page.locator(".tag-strip-label")).toHaveText("Filter");
+    await expect(page.locator(".filter-tags .tag-strip-label")).toHaveText("Tags");
     await expect(page.locator(".tag-reset")).toHaveCount(0);
     await chip(page, f.tagId).locator(".tag-filter").click();
     await expect(page.locator(".tag-reset")).toBeVisible();
@@ -256,7 +256,7 @@ test.describe("filter bar and add column", () => {
     { name: "desktop", width: 1600, height: 900 },
     { name: "phone", width: 390, height: 844 },
   ]) {
-    test(`a board without tags shows the filter bar with Created by only (${size.name})`, async ({ page, request }) => {
+    test(`Created by is a row of its own, hidden until Settings show it, and shown while it filters (${size.name})`, async ({ page, request }) => {
       const f = await setup(request, [{ title: "By agent", column: "todo" }]);
       await request.delete(`/api/tags/${f.tagId}`);
       await request.post(`/api/boards/${f.boardId}/cards`, {
@@ -264,17 +264,76 @@ test.describe("filter bar and add column", () => {
         headers: { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
       });
       await page.setViewportSize({ width: size.width, height: size.height });
-      await open(page, f.boardId);
-      await expect(page.locator(".tag-strip")).toHaveCount(1);
-      await expect(page.locator(".tag-strip .tag-chip")).toHaveCount(0);
-      const box = (await page.locator(".creator-filter").boundingBox())!;
-      expect(box.x + box.width).toBeLessThanOrEqual(size.width);
-      await page.locator("[data-created-by]").selectOption({ label: "A person" });
-      await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
-      await page.click("[data-filter-reset]");
-      await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveCount(2);
+      try {
+        await open(page, f.boardId);
+        // No tags and Created by hidden: no filter bar at all.
+        await expect(page.locator(".filter-bar")).toBeHidden();
+        await expect(page.locator("[data-created-by]")).toHaveCount(0);
+
+        await request.patch("/api/settings", { data: { show_created_by: true } });
+        await page.reload();
+        const row = page.locator(".filter-bar .creator-filter");
+        await expect(row.locator(".tag-strip-label")).toHaveText("Created by");
+        const rowBox = (await row.boundingBox())!;
+        expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(size.width);
+        await page.getByLabel("Created by").selectOption({ label: "A person" });
+        await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
+
+        // Hidden by the setting, it stays while it filters, with Reset.
+        await request.patch("/api/settings", { data: { show_created_by: false } });
+        await page.reload();
+        await expect(page.locator("[data-created-by]")).toHaveValue("human");
+        await page.click("[data-filter-reset]");
+        await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveCount(2);
+        await expect(page.locator("[data-created-by]")).toHaveCount(0);
+      } finally {
+        await request.patch("/api/settings", { data: { show_created_by: false } });
+      }
     });
   }
+
+  test("desktop: wrapped tag chips line up under the first chip, not under the label", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo" }]);
+    for (let i = 0; i < 24; i++) await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: `a fairly long tag name ${i}` } });
+    try {
+      await request.patch("/api/settings", { data: { show_created_by: true } });
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await open(page, f.boardId);
+      const chips = page.locator(".filter-tags .tag-chip");
+      await expect(chips).toHaveCount(25);
+      const xs = await chips.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)));
+      const ys = await chips.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+      expect(new Set(ys).size).toBeGreaterThan(1); // they wrap
+      const lineStarts = xs.filter((_, i) => i === 0 || ys[i] !== ys[i - 1]);
+      expect(new Set(lineStarts).size).toBe(1); // every line starts at the same x
+      const labelBox = (await page.locator(".filter-tags .tag-strip-label").boundingBox())!;
+      expect(lineStarts[0]).toBeGreaterThan(labelBox.x + labelBox.width);
+      // The Created by row's select starts where the chips do: one column.
+      const select = (await page.locator("[data-created-by]").boundingBox())!;
+      expect(Math.abs(select.x - lineStarts[0])).toBeLessThanOrEqual(1);
+    } finally {
+      await request.patch("/api/settings", { data: { show_created_by: false } });
+    }
+  });
+
+  test("phone: the tags row is one line that scrolls sideways", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    for (let i = 0; i < 12; i++) await request.post(`/api/boards/${f.boardId}/tags`, { data: { name: `tag ${i}` } });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, f.boardId);
+    const items = page.locator(".filter-tags .filter-items");
+    const chips = items.locator(".tag-chip");
+    await expect(chips).toHaveCount(13);
+    const ys = await chips.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    expect(new Set(ys).size).toBe(1);
+    expect(await items.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    // Reset stays in view at the row's end while the chips scroll.
+    await chips.first().locator(".tag-filter").click();
+    const reset = (await page.locator(".filter-tags .tag-reset").boundingBox())!;
+    expect(reset.x + reset.width).toBeLessThanOrEqual(390);
+    const bar = (await page.locator(".filter-bar").boundingBox())!;
+    expect(bar.height).toBeLessThan(60);
+  });
 
   test("a tag is deleted from its popover without a confirm; Undo puts it back on its cards", async ({ page, request }) => {
     const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);

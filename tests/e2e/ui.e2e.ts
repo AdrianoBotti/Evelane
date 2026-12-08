@@ -1,6 +1,43 @@
 import { expect, test } from "./fixtures";
 import { setup, open, card, box } from "./helpers";
 
+test.describe("Settings: board display", () => {
+  test("always showing the controls and the Created by row, from Settings", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "todo", tagged: true }]);
+    try {
+      await open(page, f.boardId, { sidebarOpen: true });
+      await page.mouse.move(0, 0);
+      const controls = [".card-delete", ".card-archive", ".card-minify", ".column-archive", ".column-minify"];
+      for (const sel of controls) await expect(page.locator(sel).first()).toHaveCSS("opacity", "0");
+      await expect(page.locator("[data-created-by]")).toHaveCount(0);
+
+      await page.click("#settings-toggle");
+      await page.fill("#settings-name", "draft"); // a switch keeps a typed draft
+      await page.check("#settings-controls-always");
+      await expect(page.locator("#toast-message")).toHaveText("Settings saved");
+      await expect(page.locator("#settings-name")).toHaveValue("draft");
+      await expect(page.locator("#settings-controls-always")).toBeChecked();
+      await page.check("#settings-created-by");
+      await expect(page.locator("[data-created-by]")).toBeVisible(); // the board redraws at once
+      expect(await (await request.get("/api/settings")).json()).toMatchObject({ person_name: "You", controls_always: true, show_created_by: true });
+      await page.keyboard.press("Escape");
+      await page.mouse.move(0, 0);
+      for (const sel of controls) await expect(page.locator(sel).first()).toHaveCSS("opacity", "1");
+
+      // Saved in the database: a reload keeps it.
+      await page.reload();
+      await expect(page.locator(".card-delete").first()).toHaveCSS("opacity", "1");
+      await expect(page.locator("[data-created-by]")).toBeVisible();
+      await page.click("#settings-toggle");
+      await page.uncheck("#settings-controls-always");
+      await page.mouse.move(0, 0);
+      await expect(page.locator(".card-delete").first()).toHaveCSS("opacity", "0");
+    } finally {
+      await request.patch("/api/settings", { data: { controls_always: false, show_created_by: false } });
+    }
+  });
+});
+
 test.describe("touch", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 

@@ -5,7 +5,7 @@ import { SCHEMA_VERSION } from "../../db/migrations";
 import { getSettings, PERSON_NAME_MAX, setSettings } from "../../settings";
 import { backupDirClash, backupSnapshot, checkBackupDir, latestSnapshotId } from "../../snapshots";
 import { VERSION } from "../../version";
-import { jsonBody, optString } from "../body";
+import { jsonBody, optBool, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
 import { errorText } from "../helpers";
 
@@ -31,6 +31,8 @@ export function systemRoutes(app: Hono<AppEnv>, ctx: Ctx) {
 
   app.patch("/api/settings", async (c) => {
     const body = await jsonBody(c);
+    const controlsAlways = optBool(body, "controls_always");
+    const showCreatedBy = optBool(body, "show_created_by");
     const personName = optString(body, "person_name")?.trim();
     if (personName !== undefined && (personName === "" || personName.length > PERSON_NAME_MAX)) {
       return c.text(`person_name must be 1-${PERSON_NAME_MAX} characters`, 400);
@@ -63,7 +65,7 @@ export function systemRoutes(app: Hono<AppEnv>, ctx: Ctx) {
         return c.text(`backup_dir can't be used: ${errorText(err)}`, 400);
       }
     }
-    setSettings(db, { person_name: personName, backup_dir: backupDir });
+    setSettings(db, { person_name: personName, backup_dir: backupDir, controls_always: controlsAlways, show_created_by: showCreatedBy });
     if (backupDir !== undefined) log("info", backupDir ? `backup folder set to ${backupDir}` : "backup folder turned off");
     return c.json(getSettings(db));
   });

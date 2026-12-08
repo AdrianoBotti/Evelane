@@ -85,6 +85,8 @@ export type UpdateState =
 export interface Settings {
   person_name: string;
   backup_dir: string | null; // where each day's latest snapshot is also copied
+  controls_always: boolean; // column and card controls shown without hovering
+  show_created_by: boolean; // the filter bar's "Created by" row shown
 }
 
 // A copy of the whole database (see src/snapshots.ts).

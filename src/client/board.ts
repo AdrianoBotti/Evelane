@@ -5,7 +5,7 @@ import { deleteColumn, renameColumnInPlace, startNewColumn } from "./columns";
 import { moveColumn, wireCardDrag, wireColumnDrag } from "./dnd";
 import { $, esc, hide, makeRenameInput, safeColor, show } from "./dom";
 import { dropDrawer, flushDrawer, openDrawer, syncDrawer } from "./drawer/drawer";
-import { applyFilters, createdBySelect, matchesSearch, resetFilters, saveFilters, searchTerms, setSearch, tagChip, toggleFilter } from "./filters";
+import { applyFilters, createdByRow, matchesSearch, resetFilters, saveFilters, searchTerms, setSearch, tagChip, toggleFilter } from "./filters";
 import { renderHistory } from "./history";
 import { keyMoveCard, keyMoveColumn } from "./keyboard";
 import { columnShare, isMinified, toggleCardMinified, toggleColumnMinified, widthsEven, wireColumnResize } from "./layout";
@@ -392,7 +392,9 @@ function cardShown(c: Card, terms: string[]): boolean {
   return matchesSearch(c, terms);
 }
 
-// The filter bar: "Created by" and the tag chips.
+// The filter bar: a "Tags" row with every tag chip and Reset, then the
+// "Created by" row when it's shown (filters.ts). The bar is always there, if
+// empty, so a redraw of the tags (refreshInPlace) has it to replace.
 function tagStripHtml(): string {
   const terms = searchTerms();
   // A tag being filtered on stays visible even when the search or the
@@ -404,13 +406,18 @@ function tagStripHtml(): string {
       (!t.archived && terms.every((term) => t.name.toLowerCase().includes(term))),
   );
   const filtering = state.filterWith.size > 0 || state.filterWithout.size > 0 || state.filterCreatedBy !== null || terms.length > 0;
-  // Always shown: "Created by" filters every board, tags or not.
-  return `<div class="tag-strip">
-      <span class="tag-strip-label">Filter</span>
-      ${createdBySelect()}
-      ${shownTags.map(tagChip).join("")}
-      ${filtering ? `<button class="tag-reset" data-filter-reset title="Clear all filters">Reset</button>` : ""}
-    </div>`;
+  const reset = filtering ? `<button class="tag-reset" data-filter-reset title="Clear all filters and the search">Reset</button>` : "";
+  // A board without tags (or a search no tag matches) has no Tags row; Reset
+  // then sits alone at its end.
+  const tagsRow =
+    shownTags.length > 0 || filtering
+      ? `<div class="filter-row filter-tags" role="group" aria-labelledby="filter-tags-label">
+      <span id="filter-tags-label" class="tag-strip-label" title="Click a tag: only cards with it, then only cards without it, then off">Tags</span>
+      <div class="filter-items">${shownTags.map(tagChip).join("")}</div>
+      ${reset}
+    </div>`
+      : "";
+  return `<div class="tag-strip filter-bar">${tagsRow}${createdByRow()}</div>`;
 }
 
 function wireTagStrip() {

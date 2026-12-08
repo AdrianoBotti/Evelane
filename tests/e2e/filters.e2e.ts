@@ -77,45 +77,46 @@ test.describe("filters", () => {
       request.post(`/api/boards/${f.boardId}/cards`, { data: { title, column_id: "todo" }, headers });
     await post("By person", { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" });
     await post("For person", { "X-Evelane-On-Behalf": "user" });
-    await open(page, f.boardId);
-    const select = page.locator("[data-created-by]");
-    // Right after the "Filter" label, before the first tag chip, so it doesn't move as tags come and go.
-    const order = await page.locator(".tag-strip").evaluate((el) =>
-      [...el.children].map((c) => (c.classList.contains("creator-filter") ? "creator" : c.classList.contains("tag-strip-label") ? "label" : "other")),
-    );
-    expect(order.slice(0, 2)).toEqual(["label", "creator"]);
-    const chip = page.locator(".tag-strip .tag-chip").first();
-    if (await chip.count()) {
-      expect((await page.locator(".creator-filter").boundingBox())!.x).toBeLessThan((await chip.boundingBox())!.x);
+    await request.patch("/api/settings", { data: { show_created_by: true } });
+    try {
+      await open(page, f.boardId);
+      const select = page.locator("[data-created-by]");
+      // A row of its own under the tags, its select lined up with the chips.
+      const rows = await page.locator(".filter-bar").evaluate((el) => [...el.children].map((c) => c.className));
+      expect(rows).toEqual(["filter-row filter-tags", "filter-row creator-filter"]);
+      const chip = page.locator(".tag-strip .tag-chip").first();
+      expect(Math.abs((await select.boundingBox())!.x - (await chip.boundingBox())!.x)).toBeLessThanOrEqual(1);
+      const shown = () => page.locator('[data-dropzone="todo"] .card-title');
+      await expect(select).toHaveValue("");
+      await expect(shown()).toHaveText(["By agent", "By person", "For person"]);
+      await select.selectOption({ label: "A person" });
+      await expect(shown()).toHaveText(["By person"]);
+      await select.selectOption({ label: "An agent, on its own" });
+      await expect(shown()).toHaveText(["By agent"]);
+      await select.selectOption({ label: "An agent, for a person" });
+      await expect(shown()).toHaveText(["For person"]);
+      await expect(page.locator(".creator-filter")).toHaveClass(/active/);
+      await expect
+        .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters.created_by)
+        .toBe("agent-for");
+      // Saved with the board, so another browser sees it too; a named value set
+      // over the API shows as it is.
+      await request.put(`/api/boards/${f.boardId}/filters`, { data: { created_by: "human:You" } });
+      const other = await browser.newContext();
+      const page2 = await other.newPage();
+      await open(page2, f.boardId);
+      await expect(page2.locator("[data-created-by]")).toHaveValue("human:You");
+      await expect(page2.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
+      await page2.click("[data-filter-reset]");
+      await expect(page2.locator("[data-created-by]")).toHaveValue("");
+      await expect(page2.locator('[data-dropzone="todo"] .card-title')).toHaveCount(3);
+      await expect
+        .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters.created_by)
+        .toBeNull();
+      await other.close();
+    } finally {
+      await request.patch("/api/settings", { data: { show_created_by: false } });
     }
-    const shown = () => page.locator('[data-dropzone="todo"] .card-title');
-    await expect(select).toHaveValue("");
-    await expect(shown()).toHaveText(["By agent", "By person", "For person"]);
-    await select.selectOption({ label: "A person" });
-    await expect(shown()).toHaveText(["By person"]);
-    await select.selectOption({ label: "An agent, on its own" });
-    await expect(shown()).toHaveText(["By agent"]);
-    await select.selectOption({ label: "An agent, for a person" });
-    await expect(shown()).toHaveText(["For person"]);
-    await expect(page.locator(".creator-filter")).toHaveClass(/active/);
-    await expect
-      .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters.created_by)
-      .toBe("agent-for");
-    // Saved with the board, so another browser sees it too; a named value set
-    // over the API shows as it is.
-    await request.put(`/api/boards/${f.boardId}/filters`, { data: { created_by: "human:You" } });
-    const other = await browser.newContext();
-    const page2 = await other.newPage();
-    await open(page2, f.boardId);
-    await expect(page2.locator("[data-created-by]")).toHaveValue("human:You");
-    await expect(page2.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
-    await page2.click("[data-filter-reset]");
-    await expect(page2.locator("[data-created-by]")).toHaveValue("");
-    await expect(page2.locator('[data-dropzone="todo"] .card-title')).toHaveCount(3);
-    await expect
-      .poll(async () => (await (await request.get(`/api/boards/${f.boardId}`)).json()).filters.created_by)
-      .toBeNull();
-    await other.close();
   });
 
   test("Created by reads every page of card search, not just the first", async ({ page, request }) => {
@@ -143,13 +144,18 @@ test.describe("filters", () => {
       headers: { "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
     });
     await page.setViewportSize({ width: 390, height: 844 });
-    await open(page, f.boardId);
-    const box = (await page.locator(".creator-filter").boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(390);
-    // Before the tag chips here too (a tagged board).
-    await expect(page.locator(".tag-strip > .creator-filter ~ .tag-chip").first()).toBeVisible();
-    await page.locator("[data-created-by]").selectOption("human");
-    await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
+    await request.patch("/api/settings", { data: { show_created_by: true } });
+    try {
+      await open(page, f.boardId);
+      const box = (await page.locator(".creator-filter").boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      // Under the tags row, each one line.
+      expect(box.y).toBeGreaterThan((await page.locator(".filter-tags").boundingBox())!.y);
+      await page.locator("[data-created-by]").selectOption("human");
+      await expect(page.locator('[data-dropzone="todo"] .card-title')).toHaveText(["By person"]);
+    } finally {
+      await request.patch("/api/settings", { data: { show_created_by: false } });
+    }
   });
 
   test("a saved filter on a deleted tag is ignored", async ({ page, request }) => {

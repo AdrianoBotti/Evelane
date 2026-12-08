@@ -23,18 +23,22 @@ export function resetFilters() {
   state.creatorIds = null;
 }
 
-// "Created by" in the filter bar. A value set over the API that the list
-// doesn't have (a named agent or person) is shown as it is.
-export function createdBySelect(): string {
+// "Created by" in the filter bar: its row, labeled, shown when Settings say
+// so or while it filters (a saved filter is never invisible). A value set over
+// the API that the list doesn't have (a named agent or person) is shown as it is.
+export function createdByRow(): string {
+  if (!state.filterCreatedBy && !state.settings?.show_created_by) return "";
   const options = [...CREATED_BY_OPTIONS];
   if (state.filterCreatedBy && !options.some(([v]) => v === state.filterCreatedBy)) options.push([state.filterCreatedBy, state.filterCreatedBy]);
   const selected = state.filterCreatedBy ?? "";
-  return `<label class="creator-filter${state.filterCreatedBy ? " active" : ""}">
-      <span>Created by</span>
-      <select data-created-by="">${options
-        .map(([v, label]) => `<option value="${esc(v)}"${v === selected ? " selected" : ""}>${esc(label)}</option>`)
-        .join("")}</select>
-    </label>`;
+  return `<div class="filter-row creator-filter${state.filterCreatedBy ? " active" : ""}">
+      <label class="tag-strip-label" for="created-by-filter">Created by</label>
+      <div class="filter-items">
+        <select id="created-by-filter" data-created-by="">${options
+          .map(([v, label]) => `<option value="${esc(v)}"${v === selected ? " selected" : ""}>${esc(label)}</option>`)
+          .join("")}</select>
+      </div>
+    </div>`;
 }
 
 // Every term must match: the card's title, notes or tag names (case ignored),

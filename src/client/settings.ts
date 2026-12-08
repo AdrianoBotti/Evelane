@@ -1,4 +1,5 @@
 import { ServerError, api } from "./api";
+import { renderBoard } from "./board";
 import { esc } from "./dom";
 import { renderHistory } from "./history";
 import { openThemesView } from "./themes";
@@ -36,11 +37,27 @@ export function renderSettingsPopover(el: HTMLElement) {
       <button id="settings-themes" type="button" aria-describedby="settings-themes-hint"${state.current ? "" : " disabled"}>Themes of this board</button>
     </div>
     <p id="settings-themes-hint" class="hint">Colors of your own for each board, with its palette: the theme button shows the board's active theme on Custom.</p>
+    <div class="settings-field">
+      <span class="section-label">Board</span>
+      <label class="checkbox-label settings-check"><input id="settings-controls-always" type="checkbox" aria-describedby="settings-controls-hint" />Always show column and card controls</label>
+      <p id="settings-controls-hint" class="hint">Move, minify, archive and delete, without hovering first. Touch screens always show them.</p>
+      <label class="checkbox-label settings-check"><input id="settings-created-by" type="checkbox" aria-describedby="settings-created-by-hint" />Show the "Created by" filter</label>
+      <p id="settings-created-by-hint" class="hint">A row under the tags filtering cards by who created them: a person or an agent. It shows anyway while it filters.</p>
+    </div>
     <p id="settings-error" class="settings-error" role="alert">${state.settingsError ? esc(state.settingsError) : ""}</p>
     ${updateSectionHtml()}`;
   el.appendChild(box);
   wireUpdateSection(box);
   box.querySelector("#settings-themes")!.addEventListener("click", () => void openThemesView());
+  for (const [id, key] of [
+    ["#settings-controls-always", "controls_always"],
+    ["#settings-created-by", "show_created_by"],
+  ] as const) {
+    const check = box.querySelector<HTMLInputElement>(id)!;
+    check.checked = state.settings?.[key] ?? false;
+    check.disabled = !state.settings;
+    check.addEventListener("change", () => void saveSettings({ [key]: check.checked }));
+  }
   const name = box.querySelector<HTMLInputElement>("#settings-name")!;
   const folder = box.querySelector<HTMLInputElement>("#settings-backup")!;
   name.value = drafts.get(name.id) ?? state.settings?.person_name ?? "";
@@ -83,6 +100,14 @@ export function renderSettingsPopover(el: HTMLElement) {
 
 export async function loadSettings() {
   state.settings = await api<Settings>("/api/settings");
+  applyDisplaySettings();
+}
+
+// The settings that change how the board looks: controls shown without
+// hovering (a class on the page, style.css), and the "Created by" row.
+function applyDisplaySettings() {
+  document.documentElement.classList.toggle("controls-always", state.settings?.controls_always ?? false);
+  if (state.view === "board" && state.current) renderBoard();
 }
 
 async function saveSettings(changes: Partial<Settings>) {
@@ -100,9 +125,12 @@ async function saveSettings(changes: Partial<Settings>) {
     return;
   }
   state.settingsError = null;
+  if ("controls_always" in changes || "show_created_by" in changes) applyDisplaySettings();
   if (state.serverInfo) state.serverInfo.backup_dir = state.settings.backup_dir;
   if (state.popover?.kind === "settings") {
-    state.settingsSaved = true;
+    // A typed field just saved shows the saved value; a switch keeps the
+    // fields' unsaved drafts.
+    state.settingsSaved = "person_name" in changes || "backup_dir" in changes;
     renderPopover();
   }
   if (state.view === "history" && state.current) renderHistory();
