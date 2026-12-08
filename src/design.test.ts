@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { COLUMN_PALETTE, mutedTextReads } from "./palette";
+import { BUILT_IN_COLORS, THEME_COLOR_KEYS, TINT_CARD, TINT_CHIP, contrast as hexContrast, themeTokens } from "./themes";
 
 // The design rules that a machine can check. The stylesheet's tokens live in
 // :root (dark theme, sizes, type, ...) and in the light theme block; every
@@ -336,6 +337,46 @@ describe("styles use the tokens", () => {
       const src = readFileSync(join(clientDir, f), "utf8");
       expect(`${f}: ${src.match(/["'`]#[0-9a-f]{3}([0-9a-f]{3})?["'`]/gi) ?? []}`).toBe(`${f}: `);
     }
+  });
+});
+
+// ---------- Custom themes (src/themes.ts) ----------
+
+describe("custom themes", () => {
+  test.each(themes)("a new theme starts from the $name theme's colors", (theme) => {
+    for (const key of THEME_COLOR_KEYS) {
+      expect([key, BUILT_IN_COLORS[theme.name as "light" | "dark"][key]]).toEqual([key, theme.tokens.get(`--${key}`)!]);
+    }
+  });
+
+  test("the tints the contrast warnings use are the stylesheet's", () => {
+    expect(darkTokens.get("--tint-bg-card")).toBe(`${TINT_CARD * 100}%`);
+    expect(darkTokens.get("--tint-bg-chip")).toBe(`${TINT_CHIP * 100}%`);
+  });
+
+  test("a theme sets every color token a theme changes", () => {
+    // The light block overrides each themed color; a custom theme sets the same
+    // ones, except those the stylesheet derives from them itself.
+    const themed = [...lightTokens.keys()].filter((n) => n !== "--bg-state-selected").sort();
+    const set = Object.keys(themeTokens(BUILT_IN_COLORS.dark)).filter((n) => n.startsWith("--")).sort();
+    expect(set).toEqual(themed);
+  });
+
+  test.each(["light", "dark"] as const)("the colors derived from the %s theme's read", (name) => {
+    const t = themeTokens(BUILT_IN_COLORS[name]);
+    expect(t["color-scheme"]).toBe(name);
+    const bad: string[] = [];
+    for (const bg of Object.keys(t).filter((k) => k.startsWith("--bg-"))) {
+      for (const fg of ["--fg", "--fg-muted", "--fg-accent", "--fg-danger", "--fg-ok"]) {
+        const c = hexContrast(t[fg]!, t[bg]!);
+        if (c < TEXT) bad.push(`${fg} on ${bg}: ${c.toFixed(2)}`);
+      }
+    }
+    for (const fill of ["--fill-accent", "--fill-accent-hover"]) {
+      const c = hexContrast(t["--on-fill"]!, t[fill]!);
+      if (c < TEXT) bad.push(`--on-fill on ${fill}: ${c.toFixed(2)}`);
+    }
+    expect(bad).toEqual([]);
   });
 });
 

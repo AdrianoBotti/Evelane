@@ -5,9 +5,10 @@
 // - A click picks the slot's color for the item.
 // - Right-click, a long press on touch, or Shift+Enter (and the context-menu
 //   key) changes the slot itself, with the color picker (color-editor.ts),
-//   drawn under the swatches: saved in
-//   the board's palette, for future picks; the tags and columns already
-//   painted keep their color.
+//   drawn under the swatches: saved in the palette showing (the board's, or
+//   under a Custom theme the theme's), for future picks; the tags and columns
+//   already painted keep their color (the theme's palette recolors them only
+//   on screen, see slotMapFor in theme.ts).
 // - The last swatch picks any color for this one item, without touching the
 //   palette. It shows the item's color when that isn't one of the palette's.
 import { PALETTE, PaletteOverrides, PaletteSlot, slotColor } from "../palette";
@@ -15,6 +16,8 @@ import { send } from "./api";
 import { openColorEditor, restoreColorEditor } from "./color-editor";
 import { loadBoard } from "./board";
 import { state } from "./state";
+import { activeTheme, isCustomShown } from "./theme";
+import { themeSlots, type Theme } from "../themes";
 import { showToast } from "./toast";
 
 // How long (ms) a touch must stay down to change a slot instead of picking it.
@@ -50,14 +53,19 @@ export function colorSwatches(opts: {
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", opts.label);
   const overrides = boardOverrides();
+  // Under a Custom theme the swatches show its palette, but a pick stores the
+  // board's color for the slot: the item then shows the theme's color while
+  // the theme does, and the board's otherwise.
+  const theme = isCustomShown() ? activeTheme() : null;
   const selected = opts.selected?.toLowerCase() ?? null;
   const offered = opts.slots.map((slot) => slotColor(overrides, slot).toLowerCase());
   for (const [i, slot] of opts.slots.entries()) {
     const color = offered[i];
-    const own = overrides[slot] !== undefined;
-    const sw = swatch(color, selected === color);
+    const shown = theme ? slotColor(themeSlots(theme), slot).toLowerCase() : color;
+    const own = theme ? theme.palette[slot] !== undefined : overrides[slot] !== undefined;
+    const sw = swatch(shown, selected === color);
     sw.dataset.swatch = slot;
-    const name = `${SLOT_NAMES.get(slot)}${own ? ` (this board's: ${color})` : ""}`;
+    const name = `${SLOT_NAMES.get(slot)}${own ? ` (${theme ? `theme “${theme.name}”` : "this board"}'s: ${shown})` : ""}`;
     sw.title = `${name}. Right-click, long-press or Shift+Enter to change it`;
     sw.setAttribute("aria-label", name);
     sw.setAttribute("aria-keyshortcuts", "Shift+Enter");
@@ -70,7 +78,9 @@ export function colorSwatches(opts: {
       opts.pick(color);
     });
     const change = () =>
-      openColorEditor(host, opts.id, slot, `Change ${SLOT_NAMES.get(slot)} for this board`, color, (next) => void setSlot(slot, next));
+      theme
+        ? openColorEditor(host, opts.id, slot, `Change ${SLOT_NAMES.get(slot)} for theme “${theme.name}”`, shown, (next) => void setThemeSlot(theme, slot, next))
+        : openColorEditor(host, opts.id, slot, `Change ${SLOT_NAMES.get(slot)} for this board`, color, (next) => void setSlot(slot, next));
     sw.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       if (!sw.dataset.touch) {
@@ -162,4 +172,16 @@ async function saveBoardPalette(palette: PaletteOverrides) {
 
 export function setSlot(slot: PaletteSlot, color: string) {
   return saveBoardPalette({ ...boardOverrides(), [slot]: color });
+}
+
+async function setThemeSlot(theme: Theme, slot: PaletteSlot, color: string) {
+  if (!state.current) return;
+  const boardId = state.current.board.id;
+  const r = await send(`/api/themes/${theme.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ palette: { ...theme.palette, [slot]: color } }),
+  });
+  if (!r.ok) showToast(`Could not change the palette: ${await r.text()}`);
+  await loadBoard(boardId);
 }

@@ -1,4 +1,5 @@
 import { mutedTextReads, TAG_PALETTE } from "../palette";
+import { state } from "./state";
 import type { ActorKind } from "./types";
 
 // "[Agent] claude-code/opus, for Ada" when an agent acted on the person's instruction.
@@ -25,8 +26,11 @@ export function esc(s: string): string {
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
+// A column's or tag's color as the board paints it: under a Custom theme, a
+// palette slot's color is shown as the theme's color for that slot.
 export function safeColor(c: string): string {
-  return HEX_COLOR_RE.test(c) ? c : TAG_PALETTE[0];
+  if (!HEX_COLOR_RE.test(c)) return TAG_PALETTE[0];
+  return state.slotMap.get(c.toLowerCase()) ?? c;
 }
 
 // Classes for a chip of this color whose count would not read in muted text

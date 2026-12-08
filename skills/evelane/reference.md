@@ -5,9 +5,19 @@ The less common parts of the API. The everyday parts, and the identity headers e
 ## Boards
 
 - `POST /api/boards` — create `{name}` → `{id, name}`; the board gets the starter columns
-- `PATCH /api/boards/:id` — `{name?, palette?}`, at least one → `{id, name, palette}`. `palette` is the board's own colors for the swatches the UI offers: an object of slots (`neutral`, `blue`, `green`, `amber`, `purple`, `pink`, `red`) to hex `#rrggbb`, replacing the board's palette whole (`{}` puts the defaults back; a slot set to its default is dropped). New tags and columns without a color pick from it; tags and columns keep the color they have. An unknown slot or a bad color is a 400 naming it. `GET /api/boards/:id` returns it as `board.palette`
-- `DELETE /api/boards/:id` — delete the board with its columns, cards and tags
+- `PATCH /api/boards/:id` — `{name?, palette?, theme_id?}`, at least one → `{id, name, palette, theme_id}`. `palette` is the board's own colors for the swatches the UI offers: an object of slots (`neutral`, `blue`, `green`, `amber`, `purple`, `pink`, `red`) to hex `#rrggbb`, replacing the board's palette whole (`{}` puts the defaults back; a slot set to its default is dropped). New tags and columns without a color pick from it; tags and columns keep the color they have. An unknown slot or a bad color is a 400 naming it. `GET /api/boards/:id` returns it as `board.palette`. `theme_id` is the board's active theme (below), one of its own, or `null` for Default; `GET /api/boards/:id` returns it as `board.theme_id`
+- `DELETE /api/boards/:id` — delete the board with its columns, cards, tags and themes
 - `PUT /api/boards/:id/filters` — replace the saved filter `{with?: number[], without?: number[], created_by?: string}` (tag ids, and a `created_by` value as card search takes it, SKILL.md); the UI shows cards having any `with` tag, hides cards having a `without` tag, and shows only cards created as `created_by` says. The whole filter is replaced: a field left out is cleared. It is a view setting: the API always returns every card. The current filter is `filters` in `GET /api/boards/:id`, `{with, without, created_by}` (`created_by` null when unset)
+
+## Themes
+
+A board's themes are what the UI's theme button shows on Custom (the person's choice, saved in the browser); Default is the built-in light and dark colors with the board's palette. `GET /api/boards/:id` lists them as `themes`, each `{id, name, colors, base, palette}`: `colors` holds 7 hex `#rrggbb` values (`bg-app` page background, `bg-column`, `bg-card`, `fg` text, `fg-muted` muted text, `accent`, `line`; the UI derives every other color from them). The theme's palette has two layers, each in the same shape as the board's palette: `base` is its standard (the slot colors it started with, or made standard since) and `palette` the slots changed from it; a slot's color is the one in `palette`, else in `base`, else the default. Themes are a person's taste: change them only when asked.
+
+- `POST /api/boards/:id/themes` — create `{name, from?, colors?, base?, palette?}` → the theme, 201. `from` is where it starts: `"dark"` (the default) or `"light"` for the built-in colors with the default palette, or a theme id of any board, copying its colors, with its palette's colors as the new theme's `base` and nothing changed; `colors` (some of the 7) sent on top replace what it starts from, `base` replaces the standard, and `palette` gives the changed slots. Names are unique per board, case ignored (409), at most 100 characters
+- `PATCH /api/themes/:id` — `{name?, colors?, base?, palette?}` → the theme; `colors` changes the ones sent and keeps the others; `palette` and `base` each replace the whole of theirs (`palette: {}` puts every slot back to the standard). A changed slot equal to the standard is dropped, so sending `base` with a changed slot's color makes that color the standard
+- `DELETE /api/themes/:id` — deletes it; a board it was active on goes back to Default
+
+A bad field is a 400 naming it. Theme changes are journaled like the board's: undo, redo and History cover them.
 
 ## Columns
 

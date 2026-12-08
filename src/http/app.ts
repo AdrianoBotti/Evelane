@@ -19,6 +19,7 @@ import { historyRoutes } from "./routes/history";
 import { snapshotRoutes } from "./routes/snapshots";
 import { systemRoutes } from "./routes/system";
 import { tagRoutes } from "./routes/tags";
+import { themeRoutes } from "./routes/themes";
 import { updateRoutes } from "./routes/update";
 import { createSnapshotService } from "./snapshot-service";
 import { recordRequests, statsRoutes } from "./stats";
@@ -143,6 +144,7 @@ export function createApp(
   columnRoutes(app, ctx);
   archiveRoutes(app, ctx);
   tagRoutes(app, ctx);
+  themeRoutes(app, ctx);
   cardRoutes(app, ctx);
   eventRoutes(app, ctx);
   statsRoutes(app, ctx);

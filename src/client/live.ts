@@ -32,7 +32,8 @@ export function liveBusy(): boolean {
     state.draggingColId !== null ||
     state.resizingColId !== null ||
     state.popover !== null ||
-    document.activeElement?.classList.contains("rename-input") === true
+    document.activeElement?.classList.contains("rename-input") === true ||
+    document.activeElement?.id === "theme-name"
   );
 }
 

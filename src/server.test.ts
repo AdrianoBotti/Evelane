@@ -18,6 +18,7 @@ import { journaledColumns, unjournaledColumns } from "./journal";
 import { isLoopbackHost } from "./http/guard";
 import { MAX_CHANGESETS_PER_BOARD } from "./limits";
 import { PALETTE, TAG_SLOTS } from "./palette";
+import { BUILT_IN_COLORS } from "./themes";
 import { createUpdater } from "./update";
 import { fakeGithub, fakeInstall, keyPair } from "./update-fakes";
 
@@ -1288,7 +1289,36 @@ describe("schema versions", () => {
     const data = (await (await req(app, "GET", "/api/boards/1?cards=0")).json()) as { board: { palette: unknown } };
     expect(data.board.palette).toEqual({});
     const r = await req(app, "PATCH", "/api/boards/1", { palette: { blue: "#123456" } });
-    expect(await r.json()).toEqual({ id: 1, name: "Old", palette: { blue: "#123456" } });
+    expect(await r.json()).toEqual({ id: 1, name: "Old", palette: { blue: "#123456" }, theme_id: null });
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 7 adds the board's themes: none, on Default", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 6);
+    old.exec("INSERT INTO boards (id, name, palette) VALUES (1, 'Old', '{\"red\":\"#aa0000\"}')");
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1?cards=0")).json()) as { board: unknown; themes: unknown };
+    expect(data).toMatchObject({ board: { id: 1, name: "Old", palette: { red: "#aa0000" }, theme_id: null }, themes: [] });
+    const t = (await (await req(app, "POST", "/api/boards/1/themes", { name: "New" })).json()) as { id: number };
+    expect(await (await req(app, "PATCH", "/api/boards/1", { theme_id: t.id })).json()).toMatchObject({ theme_id: t.id });
+    db.close();
+    unlinkSync(file);
+  });
+
+  test("migration 8 gives each theme a standard palette: the standard colors, its changes kept", async () => {
+    const file = tempFile();
+    const old = createDbAt(file, 7);
+    old.exec("INSERT INTO boards (id, name) VALUES (1, 'Old')");
+    old.exec(`INSERT INTO themes (id, board_id, name, colors, palette) VALUES (1, 1, 'Mine', '${JSON.stringify(BUILT_IN_COLORS.dark)}', '{"red":"#aa0000"}')`);
+    old.close();
+    const db = createDb(file);
+    const app = createApp(db, { seed: false });
+    const data = (await (await req(app, "GET", "/api/boards/1?cards=0")).json()) as { themes: unknown };
+    expect(data.themes).toEqual([{ id: 1, name: "Mine", colors: BUILT_IN_COLORS.dark, base: {}, palette: { red: "#aa0000" } }]);
     db.close();
     unlinkSync(file);
   });
@@ -3502,11 +3532,15 @@ describe("snapshots", () => {
     await req(app, "POST", `/api/cards/${kept.id}/events`, { text: "a note" });
     await req(app, "PUT", `/api/boards/${board.id}/filters`, { with: [tag.id] });
     await req(app, "PATCH", `/api/boards/${board.id}`, { palette: { red: "#aa0000" } });
+    const theme = (await (await req(app, "POST", `/api/boards/${board.id}/themes`, { name: "Night" })).json()) as { id: number };
+    await req(app, "PATCH", `/api/boards/${board.id}`, { theme_id: theme.id });
     const before = await state(app, board.id);
     const snap = await take(app);
 
     // Changes of every kind after the snapshot.
     await req(app, "PATCH", `/api/boards/${board.id}`, { name: "Renamed", palette: { blue: "#0000aa" } });
+    await req(app, "DELETE", `/api/themes/${theme.id}`);
+    await req(app, "POST", `/api/boards/${board.id}/themes`, { name: "Added" });
     await req(app, "PATCH", `/api/cards/${kept.id}`, { title: "edited", column_id: "doing", tag_ids: [] });
     await req(app, "DELETE", `/api/cards/${gone.id}`);
     await req(app, "PATCH", `/api/cards/${archived.id}`, { archived: false });
@@ -4508,7 +4542,7 @@ describe("journal records only what changed", () => {
 
 describe("board palette", () => {
   const boardOf = async (app: Fresh["app"], b: Board) =>
-    ((await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { board: { id: number; name: string; palette: Record<string, string> } }).board;
+    ((await (await req(app, "GET", `/api/boards/${b.id}?cards=0`)).json()) as { board: { id: number; name: string; palette: Record<string, string>; theme_id: number | null } }).board;
 
   test("a board starts with the defaults; a palette replaces its slots, kept in lowercase, defaults dropped", async () => {
     const { app } = fresh();
@@ -4516,7 +4550,7 @@ describe("board palette", () => {
     expect((await boardOf(app, b)).palette).toEqual({});
     const r = await req(app, "PATCH", `/api/boards/${b.id}`, { palette: { red: "#AA0011", blue: PALETTE.blue, neutral: "#101010" } });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ id: b.id, name: b.name, palette: { neutral: "#101010", red: "#aa0011" } });
+    expect(await r.json()).toEqual({ id: b.id, name: b.name, palette: { neutral: "#101010", red: "#aa0011" }, theme_id: null });
     expect(await boardOf(app, b)).toMatchObject({ name: b.name, palette: { neutral: "#101010", red: "#aa0011" } });
     // The name alone leaves the palette; {} puts the defaults back.
     expect((await req(app, "PATCH", `/api/boards/${b.id}`, { name: "Renamed" })).status).toBe(200);
@@ -4541,7 +4575,7 @@ describe("board palette", () => {
       expect(r.status).toBe(400);
       expect(await r.text()).toContain(message);
     }
-    expect(await boardOf(app, b)).toEqual({ id: b.id, name: b.name, palette: { red: "#aa0011" } });
+    expect(await boardOf(app, b)).toEqual({ id: b.id, name: b.name, palette: { red: "#aa0011" }, theme_id: null });
     expect((await req(app, "PATCH", `/api/boards/${b.id}`, {})).status).toBe(400);
   });
 
@@ -4674,5 +4708,167 @@ describe("layout", () => {
     expect((await req(app, "DELETE", colPath(b, "done"))).status).toBe(200);
     const got = (await (await req(app, "GET", `/api/cards/${c.id}`)).json()) as { column_id: string; display: string };
     expect(got).toMatchObject({ column_id: "backlog", display: "auto" });
+  });
+});
+
+// ---------- Themes ----------
+
+describe("themes", () => {
+  interface ThemeOut {
+    id: number;
+    name: string;
+    colors: Record<string, string>;
+    base: Record<string, string>;
+    palette: Record<string, string>;
+  }
+  const boardOf = async (app: Fresh["app"], id: number) =>
+    (await (await req(app, "GET", `/api/boards/${id}?cards=0`)).json()) as { board: { theme_id: number | null }; themes: ThemeOut[] };
+  const create = async (app: Fresh["app"], boardId: number, body: unknown) => {
+    const r = await req(app, "POST", `/api/boards/${boardId}/themes`, body);
+    expect(r.status).toBe(201);
+    return (await r.json()) as ThemeOut;
+  };
+
+  test("a board starts with none, on Default; a theme starts from the built-in colors", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    expect(await boardOf(app, b.id)).toMatchObject({ board: { theme_id: null }, themes: [] });
+    const dark = await create(app, b.id, { name: " Night " });
+    expect(dark).toEqual({ id: dark.id, name: "Night", colors: BUILT_IN_COLORS.dark, base: {}, palette: {} });
+    const light = await create(app, b.id, { name: "Day", from: "light", colors: { accent: "#AA0011" }, palette: { red: "#110000" } });
+    expect(light).toMatchObject({ colors: { ...BUILT_IN_COLORS.light, accent: "#aa0011" }, palette: { red: "#110000" } });
+    expect((await boardOf(app, b.id)).themes.map((t) => t.name)).toEqual(["Night", "Day"]);
+  });
+
+  test("copies a theme of any board: its colors, and its palette as the copy's standard", async () => {
+    const { app } = fresh();
+    const a = await createBoard(app, "A");
+    const b = await createBoard(app, "B");
+    const source = await create(app, a.id, { name: "Mine", colors: { fg: "#eeeeee" }, base: { red: "#110000" }, palette: { blue: "#0000aa" } });
+    expect(source).toMatchObject({ base: { red: "#110000" }, palette: { blue: "#0000aa" } });
+    const copy = await create(app, b.id, { name: "Mine", from: source.id, colors: { line: "#333333" } });
+    expect(copy).toEqual({
+      id: copy.id,
+      name: "Mine",
+      colors: { ...source.colors, line: "#333333" },
+      base: { red: "#110000", blue: "#0000aa" },
+      palette: {},
+    });
+  });
+
+  test("a changed slot goes back to the standard, or becomes it", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await create(app, b.id, { name: "T", base: { red: "#110000" } });
+    const patch = async (body: unknown) => (await (await req(app, "PATCH", `/api/themes/${t.id}`, body)).json()) as ThemeOut;
+    // A change equal to the standard is no change.
+    expect(await patch({ palette: { red: "#110000", blue: "#0000aa" } })).toMatchObject({ base: { red: "#110000" }, palette: { blue: "#0000aa" } });
+    // Made standard: sent in base, it is no longer a change.
+    expect(await patch({ base: { red: "#110000", blue: "#0000aa" } })).toMatchObject({ base: { red: "#110000", blue: "#0000aa" }, palette: {} });
+    expect(await patch({ palette: { blue: "#0000bb" } })).toMatchObject({ palette: { blue: "#0000bb" } });
+    expect(await patch({ palette: {} })).toMatchObject({ base: { red: "#110000", blue: "#0000aa" }, palette: {} });
+    const bad = await req(app, "PATCH", `/api/themes/${t.id}`, { base: { glow: "#ffffff" } });
+    expect([bad.status, await bad.text()]).toEqual([400, expect.stringContaining("base.glow is not a palette slot")]);
+  });
+
+  test("an invalid theme is refused, naming the field, and nothing is created", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    await create(app, b.id, { name: "Taken" });
+    const cases: [unknown, number, string][] = [
+      [{}, 400, "Theme name is required"],
+      [{ name: "  " }, 400, "Theme name is required"],
+      [{ name: "x".repeat(101) }, 400, "name must be at most 100 characters"],
+      [{ name: "taken" }, 409, "Theme already exists"],
+      [{ name: "A", from: "sepia" }, 400, "from must be"],
+      [{ name: "A", from: 999 }, 400, "from is not a theme"],
+      [{ name: "A", colors: { glow: "#ffffff" } }, 400, "colors.glow is not a theme color"],
+      [{ name: "A", colors: { fg: "white" } }, 400, "colors.fg must be a hex value"],
+      [{ name: "A", colors: [] }, 400, "colors must be an object"],
+      [{ name: "A", palette: { red: "#abc" } }, 400, "palette.red must be a hex value"],
+    ];
+    for (const [body, status, message] of cases) {
+      const r = await req(app, "POST", `/api/boards/${b.id}/themes`, body);
+      expect([status, await r.text()]).toEqual([status, expect.stringContaining(message)]);
+    }
+    expect((await boardOf(app, b.id)).themes).toHaveLength(1);
+    expect((await req(app, "POST", "/api/boards/999/themes", { name: "A" })).status).toBe(404);
+  });
+
+  test("PATCH changes the colors sent, replaces the palette, renames", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const t = await create(app, b.id, { name: "T", palette: { red: "#110000" } });
+    await create(app, b.id, { name: "Other" });
+    const r = await req(app, "PATCH", `/api/themes/${t.id}`, { colors: { "bg-app": "#000000" }, palette: { blue: "#0000AA" } });
+    expect(await r.json()).toEqual({ id: t.id, name: "T", colors: { ...BUILT_IN_COLORS.dark, "bg-app": "#000000" }, base: {}, palette: { blue: "#0000aa" } });
+    expect(await (await req(app, "PATCH", `/api/themes/${t.id}`, { name: "Renamed" })).json()).toMatchObject({ name: "Renamed", palette: { blue: "#0000aa" } });
+    expect((await req(app, "PATCH", `/api/themes/${t.id}`, { name: "other" })).status).toBe(409);
+    expect((await req(app, "PATCH", `/api/themes/${t.id}`, { name: "RENAMED" })).status).toBe(200);
+    expect((await req(app, "PATCH", `/api/themes/${t.id}`, { colors: { fg: "#12" } })).status).toBe(400);
+    expect((await req(app, "PATCH", "/api/themes/999", { name: "x" })).status).toBe(404);
+  });
+
+  test("a board picks one of its own themes, or null for Default; deleting the active one goes back to Default", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const other = await createBoard(app, "Other");
+    const t = await create(app, b.id, { name: "T" });
+    const foreign = await create(app, other.id, { name: "F" });
+    const r = await req(app, "PATCH", `/api/boards/${b.id}`, { theme_id: t.id });
+    expect(await r.json()).toMatchObject({ theme_id: t.id });
+    expect((await boardOf(app, b.id)).board.theme_id).toBe(t.id);
+    for (const [themeId, message] of [
+      [foreign.id, "theme_id is not a theme of this board"],
+      ["1", "theme_id must be an integer or null"],
+    ] as const) {
+      const bad = await req(app, "PATCH", `/api/boards/${b.id}`, { theme_id: themeId });
+      expect([bad.status, await bad.text()]).toEqual([400, message]);
+    }
+    expect((await req(app, "DELETE", `/api/themes/${t.id}`)).status).toBe(200);
+    expect(await boardOf(app, b.id)).toMatchObject({ board: { theme_id: null }, themes: [] });
+    expect((await req(app, "DELETE", `/api/themes/${t.id}`)).status).toBe(404);
+    const again = await create(app, b.id, { name: "T" });
+    await req(app, "PATCH", `/api/boards/${b.id}`, { theme_id: again.id });
+    expect(await (await req(app, "PATCH", `/api/boards/${b.id}`, { theme_id: null })).json()).toMatchObject({ theme_id: null });
+    // Deleting the board takes its themes along.
+    expect((await req(app, "DELETE", `/api/boards/${b.id}`)).status).toBe(200);
+    expect((await req(app, "PATCH", `/api/themes/${again.id}`, { name: "x" })).status).toBe(404);
+  });
+
+  test("theme changes are journaled: named in History, and undone", async () => {
+    const { app } = fresh();
+    const b = await createBoard(app);
+    const web = (method: string, path: string, body?: unknown) =>
+      app.request(path, {
+        method,
+        headers: { "Content-Type": "application/json", "X-Evelane-Client": "web", "Sec-Fetch-Site": "same-origin" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const summaries = async () =>
+      ((await (await req(app, "GET", `/api/boards/${b.id}/changesets`)).json()) as { changesets: { summary: string }[] }).changesets.map((c) => c.summary);
+    const t = (await (await web("POST", `/api/boards/${b.id}/themes`, { name: "Night" })).json()) as ThemeOut;
+    await web("PATCH", `/api/themes/${t.id}`, { colors: { fg: "#ffffff" } });
+    await web("PATCH", `/api/themes/${t.id}`, { palette: { red: "#aa0000" } });
+    await web("PATCH", `/api/themes/${t.id}`, { base: { red: "#aa0000" } });
+    await web("PATCH", `/api/themes/${t.id}`, { name: "Dusk" });
+    await web("PATCH", `/api/boards/${b.id}`, { theme_id: t.id });
+    await web("PATCH", `/api/boards/${b.id}`, { theme_id: null });
+    await web("PATCH", `/api/boards/${b.id}`, { theme_id: t.id });
+    await web("DELETE", `/api/themes/${t.id}`);
+    expect((await summaries()).slice(0, 9)).toEqual([
+      'Deleted theme "Dusk"',
+      'Set the board\'s theme to "Dusk"',
+      "Set the board's theme to Default",
+      'Set the board\'s theme to "Dusk"',
+      'Renamed theme "Night" to "Dusk"',
+      'Changed the palette of theme "Night"',
+      'Changed the palette of theme "Night"',
+      'Changed the colors of theme "Night"',
+      'Added theme "Night"',
+    ]);
+    // Undoing the delete brings the theme back, active again.
+    expect((await web("POST", `/api/boards/${b.id}/undo`)).status).toBe(200);
+    expect(await boardOf(app, b.id)).toMatchObject({ board: { theme_id: t.id }, themes: [{ id: t.id, name: "Dusk", base: { red: "#aa0000" }, palette: {} }] });
   });
 });

@@ -56,7 +56,7 @@ Do **not** assume column names or ids. Every board defines its own columns, and 
 
 Read the columns from `GET /api/boards/:id` → `columns`, ordered by `position`. Each has an `id` (opaque string — use it in `column_id` fields), a `title` and a `color`. Pick a column by the role the project describes ("the in-progress column", "the review column"), matching on `title`. If the right column is unclear, ask.
 
-`GET /api/boards/:id` returns `{board, columns, cards, tags, filters, archived_count}`: every card on the board with its notes, ordered by column then position, each with `number` and `tag_ids`; the board's tags with a `count` of cards on the board and `archived` (true when the tag has cards and all of them are archived; it comes back on its own when one of them is restored or a card on the board gets it); archived cards are left out. It is the largest response and grows with every card: for the columns and tags add `?cards=0`, which leaves `cards` out and keeps the rest; then use card search below instead of reading the cards.
+`GET /api/boards/:id` returns `{board, columns, cards, tags, filters, themes, archived_count}` (themes: reference.md): every card on the board with its notes, ordered by column then position, each with `number` and `tag_ids`; the board's tags with a `count` of cards on the board and `archived` (true when the tag has cards and all of them are archived; it comes back on its own when one of them is restored or a card on the board gets it); archived cards are left out. It is the largest response and grows with every card: for the columns and tags add `?cards=0`, which leaves `cards` out and keeps the rest; then use card search below instead of reading the cards.
 
 ## Cards
 

@@ -219,6 +219,49 @@ test("history", async ({ page, request: api }) => {
   await shot(page, "19a-history", "History view: snapshots holding this board (time, why, cards on the board) with Restore, and Take snapshot.");
 });
 
+test("themes", async ({ page, request: api }) => {
+  // One theme on the main board, made once (each screen size runs this).
+  const board = (await (await api.get(`/api/boards/${ids[MAIN]}?cards=0`)).json()) as { themes: { id: number; name: string }[] };
+  let night = board.themes.find((t) => t.name === "Night");
+  if (!night) {
+    night = await (
+      await api.post(`/api/boards/${ids[MAIN]}/themes`, {
+        data: { name: "Night", colors: { "bg-app": "#0f1720", "bg-column": "#16212c", "bg-card": "#1e2b38", accent: "#3fb6a8" }, palette: { blue: "#5fa8f5" } },
+      })
+    ).json();
+    await api.post(`/api/boards/${ids[MAIN]}/themes`, { data: { name: "Paper", from: "light", colors: { "fg-muted": "#9a9a9a" } } });
+  }
+  await api.patch(`/api/boards/${ids[MAIN]}`, { data: { theme_id: night!.id } });
+  // A tag with a color of its own, for Additional board colors (taken away at the end).
+  const legacy = (await (await api.post(`/api/boards/${ids[MAIN]}/tags`, { data: { name: "legacy", color: "#2aa198" } })).json()) as { id: number };
+  await open(page, MAIN, { sidebarOpen: true });
+  await page.click("#settings-toggle");
+  await page.click("#settings-themes");
+  await expect(page.locator(".themes-view")).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shot(page, "19c-themes", "Themes view, from Settings: the board's themes (Default, two of its own with Night active, New theme), Night's colors, palette and additional board colors, the interactive preview, and the contrast check.");
+  await page.locator(".theme-preview .pv-link").click();
+  await expect(page.locator(".color-editor")).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shot(page, "19d-themes-color", "Themes view: the preview's accent text picked; the Accent row is highlighted and the picker column is on it.");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-theme-open]").filter({ hasText: "Paper" }).click();
+  await page.mouse.move(0, 0);
+  await shot(page, "19e-themes-warnings", "Themes view: a light theme whose muted text is too faint: the contrast table with the problem, its fix and a suggested color to apply.");
+  await page.locator("[data-theme-new-open]").click();
+  await page.mouse.move(0, 0);
+  await shot(page, "19e2-themes-new", "Themes view: New theme, starting from any saved theme: built in, this board's, and other boards'.");
+  await page.locator("#themes-back").click();
+  await page.locator("#theme-toggle").click(); // System → Light
+  await page.locator("#theme-toggle").click(); // → Dark
+  await page.locator("#theme-toggle").click(); // → Custom: Night
+  await expect(page.locator("html")).toHaveAttribute("data-custom-theme", "");
+  await page.mouse.move(0, 0);
+  await shot(page, "19f-custom-theme", "The board under its Custom theme Night: its colors, and the palette's blue recoloring the columns and tags painted blue.");
+  await api.patch(`/api/boards/${ids[MAIN]}`, { data: { theme_id: null } });
+  await api.delete(`/api/tags/${legacy.id}`);
+});
+
 test("history with agent entries", async ({ page, request: api }) => {
   const board = await api.post("/api/boards", { data: { name: "Agent history" } });
   const id = (await board.json()).id as number;

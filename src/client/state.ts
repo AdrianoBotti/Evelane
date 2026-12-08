@@ -1,3 +1,4 @@
+import type { Theme } from "../themes";
 import type { ArchiveSortKey, Board, BoardData, Card, CardEvent, Changeset, DrawerState, PopoverTarget, Settings, Snapshot, SnapshotAttempt, UpdateState } from "./types";
 
 export const state = {
@@ -13,9 +14,22 @@ export const state = {
   // The search box: narrows the cards (board and archive) and the tag chips.
   // A view setting kept in the page only, cleared when another board opens.
   search: "",
-  // The board shows its columns, its archive (a list of archived cards) or its
-  // history (the snapshots that hold it, to restore it from).
-  view: "board" as "board" | "archive" | "history",
+  // The board shows its columns, its archive (a list of archived cards), its
+  // history (the snapshots that hold it, to restore it from) or its themes
+  // (opened from Settings; picking another board keeps this view).
+  view: "board" as "board" | "archive" | "history" | "themes",
+  // The theme open in the Themes view, per board: a theme id, or "default".
+  themeOpen: new Map<number, number | "default">(),
+  // The board's active theme when the Themes view opened: what the app keeps
+  // showing on Custom until the view closes (only the preview shows edits).
+  themesFrozen: null as Theme | null,
+  // The Themes view's "New theme" entry is open, on this board.
+  themeNew: false,
+  // Other boards' themes, to copy from, read when the Themes view opens.
+  otherThemes: [] as { board: string; themes: Theme[] }[],
+  // What the board paints a stored color with: under a Custom theme, each
+  // palette slot's color on the board maps to the theme's color for the slot.
+  slotMap: new Map<string, string>(),
   archivedCards: [] as Card[],
   snapshots: [] as Snapshot[], // those holding the open board, newest first
   snapshotFailure: null as SnapshotAttempt | null, // the latest attempt, when it failed

@@ -3,8 +3,9 @@ import { Context } from "hono";
 import { CardRow, ColumnRow, EVENT_COLUMNS, EventKind, EventRow, NOW_ISO } from "../db/rows";
 import { Creator } from "../filter";
 import { Actor, ActorKind } from "../journal";
-import { PALETTE_SLOTS, PaletteOverrides, slotColor, TAG_SLOTS } from "../palette";
-import { optIdList } from "./body";
+import { PALETTE, PALETTE_SLOTS, PaletteOverrides, PaletteSlot, slotColor, TAG_SLOTS } from "../palette";
+import { THEME_COLOR_KEYS, Theme, ThemeColorKey, ThemeColors } from "../themes";
+import { BadRequest, Body, optIdList } from "./body";
 
 export function addEvent(db: Database, cardId: number, kind: EventKind, text: string, actor: Actor): EventRow {
   const info = db
@@ -178,6 +179,91 @@ export function parsePalette(stored: string | undefined): PaletteOverrides {
   } catch {
     return {};
   }
+}
+
+// `palette` (or a theme's `base`) in a request: an object of palette slots to
+// hex values, which replaces the palette ({} puts the defaults back). A slot
+// set to its default color is not kept as a change.
+export function optPalette(body: Body, field: "palette" | "base" = "palette"): PaletteOverrides | undefined {
+  const v = body[field];
+  if (v === undefined) return undefined;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    throw new BadRequest(`${field} must be an object of palette slots to colors`);
+  }
+  for (const [slot, color] of Object.entries(v as Record<string, unknown>)) {
+    if (!PALETTE_SLOTS.includes(slot as PaletteSlot)) {
+      throw new BadRequest(`${field}.${slot} is not a palette slot (one of ${PALETTE_SLOTS.join(", ")})`);
+    }
+    if (typeof color !== "string" || !isHexColor(color)) {
+      throw new BadRequest(`${field}.${slot} must be a hex value like #ff0000`);
+    }
+  }
+  // Stored in slot order, so the same palette is always the same text.
+  const out: PaletteOverrides = {};
+  for (const slot of PALETTE_SLOTS) {
+    const color = (v as Record<string, string>)[slot]?.toLowerCase();
+    if (color && color !== PALETTE[slot]) out[slot] = color;
+  }
+  return out;
+}
+
+// `colors` in a request: some of a theme's colors (src/themes.ts), by token.
+export function optThemeColors(body: Body): Partial<ThemeColors> | undefined {
+  const v = body.colors;
+  if (v === undefined) return undefined;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    throw new BadRequest("colors must be an object of theme colors");
+  }
+  const out: Partial<ThemeColors> = {};
+  for (const [key, color] of Object.entries(v as Record<string, unknown>)) {
+    if (!THEME_COLOR_KEYS.includes(key as ThemeColorKey)) {
+      throw new BadRequest(`colors.${key} is not a theme color (one of ${THEME_COLOR_KEYS.join(", ")})`);
+    }
+    if (typeof color !== "string" || !isHexColor(color)) {
+      throw new BadRequest(`colors.${key} must be a hex value like #ff0000`);
+    }
+    out[key as ThemeColorKey] = color.toLowerCase();
+  }
+  return out;
+}
+
+// A theme's colors as stored, in token order, so the same colors are always
+// the same text.
+export function themeColorsText(colors: ThemeColors): string {
+  return JSON.stringify(Object.fromEntries(THEME_COLOR_KEYS.map((k) => [k, colors[k]])));
+}
+
+interface ThemeRow {
+  id: number;
+  board_id: number;
+  name: string;
+  colors: string;
+  palette: string;
+  base: string;
+}
+
+export function themeOut(row: ThemeRow): Theme {
+  return {
+    id: row.id,
+    name: row.name,
+    colors: JSON.parse(row.colors) as ThemeColors,
+    base: parsePalette(row.base),
+    palette: parsePalette(row.palette),
+  };
+}
+
+export function themeRow(db: Database, id: number): ThemeRow | null {
+  return db.query("SELECT id, board_id, name, colors, palette, base FROM themes WHERE id = ?").get(id) as ThemeRow | null;
+}
+
+export function boardThemes(db: Database, boardId: number): Theme[] {
+  return (db.query("SELECT id, board_id, name, colors, palette, base FROM themes WHERE board_id = ? ORDER BY id").all(boardId) as ThemeRow[]).map(themeOut);
+}
+
+// The board's active theme, null for Default.
+export function boardThemeId(db: Database, boardId: number): number | null {
+  const row = db.query("SELECT theme_id FROM boards WHERE id = ?").get(boardId) as { theme_id: number | null } | null;
+  return row?.theme_id ?? null;
 }
 
 export function isHexColor(s: string): boolean {

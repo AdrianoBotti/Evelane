@@ -17,7 +17,8 @@ import { PREF_BOARD, PREF_SIDEBAR_OPEN, getPref } from "./prefs";
 import { loadSettings } from "./settings";
 import { closeOverlaySidebar, overlaySidebarOpen, refreshBoards, renderSidebar, setSidebarOpen, swallowNextClick, syncSidebarToggle } from "./sidebar";
 import { state } from "./state";
-import { PREF_THEME, applyTheme, cycleTheme, systemLight } from "./theme";
+import { PREF_THEME, applyTheme, cycleTheme, onThemeColorsChange, systemLight } from "./theme";
+import { closeThemesView } from "./themes";
 import { hideToast, showToast } from "./toast";
 import type { Board } from "./types";
 
@@ -26,11 +27,18 @@ function wire() {
     if (state.drawer) togglePopover({ kind: "move", id: state.drawer.cardId ?? 0 });
   });
   $("#theme-toggle").addEventListener("click", cycleTheme);
-  systemLight.addEventListener("change", applyTheme);
+  // Under a Custom theme, column and tag colors follow its palette.
+  onThemeColorsChange(() => renderBoard());
+  const reapply = () => {
+    applyTheme();
+    renderBoard();
+  };
+  systemLight.addEventListener("change", reapply);
   // A choice made in another tab applies here too.
   window.addEventListener("storage", (e) => {
-    if (e.key === PREF_THEME || e.key === null) applyTheme();
+    if (e.key === PREF_THEME || e.key === null) reapply();
   });
+  $("#themes-back").addEventListener("click", () => void closeThemesView());
 
   $("#sidebar-toggle").addEventListener("click", () => {
     setSidebarOpen($("#sidebar").classList.contains("collapsed"));

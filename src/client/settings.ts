@@ -1,6 +1,7 @@
 import { ServerError, api } from "./api";
 import { esc } from "./dom";
 import { renderHistory } from "./history";
+import { openThemesView } from "./themes";
 import { closePopover, renderPopover } from "./popover";
 import { state } from "./state";
 import { showToast } from "./toast";
@@ -30,10 +31,16 @@ export function renderSettingsPopover(el: HTMLElement) {
       <input id="settings-backup" class="popover-name" placeholder="None" autocomplete="off" spellcheck="false" aria-describedby="settings-backup-hint settings-error" />
     </label>
     <p id="settings-backup-hint" class="hint">Another disk, a NAS or a synced folder, as a full path: it gets a copy of the latest snapshot of each day, kept for 30 days. Empty for none.</p>
+    <div class="settings-field">
+      <span class="section-label">Themes</span>
+      <button id="settings-themes" type="button" aria-describedby="settings-themes-hint"${state.current ? "" : " disabled"}>Themes of this board</button>
+    </div>
+    <p id="settings-themes-hint" class="hint">Colors of your own for each board, with its palette: the theme button shows the board's active theme on Custom.</p>
     <p id="settings-error" class="settings-error" role="alert">${state.settingsError ? esc(state.settingsError) : ""}</p>
     ${updateSectionHtml()}`;
   el.appendChild(box);
   wireUpdateSection(box);
+  box.querySelector("#settings-themes")!.addEventListener("click", () => void openThemesView());
   const name = box.querySelector<HTMLInputElement>("#settings-name")!;
   const folder = box.querySelector<HTMLInputElement>("#settings-backup")!;
   name.value = drafts.get(name.id) ?? state.settings?.person_name ?? "";

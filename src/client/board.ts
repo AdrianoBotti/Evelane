@@ -14,6 +14,8 @@ import { closePopover, openPopover, syncPopover, togglePopover } from "./popover
 import { PREF_BOARD, setPref } from "./prefs";
 import { refreshBoards, renderSidebar } from "./sidebar";
 import { state } from "./state";
+import { activeTheme, applyTheme } from "./theme";
+import { renderThemes } from "./themes";
 import { showToast } from "./toast";
 import type { Board, BoardData, Card, Changeset, Column, Snapshot, SnapshotAttempt, Tag } from "./types";
 
@@ -21,9 +23,13 @@ export function renderBoard() {
   const main = $("#board-content");
   const archiveToggle = $("#archive-toggle");
   const historyToggle = $("#history-toggle");
+  const themesBack = $("#themes-back");
+  const themeToggle = $("#theme-toggle");
   const evenWidths = $<HTMLButtonElement>("#even-widths");
   const searchBox = $("#board-search-box");
   hide(evenWidths); // shown again below, on the board itself
+  hide(themesBack);
+  show(themeToggle);
   if (!state.current) {
     $("#board-title").textContent = "";
     hide(archiveToggle);
@@ -35,6 +41,17 @@ export function renderBoard() {
   }
   const { board, cards, tags } = state.current;
   if (!document.querySelector("#board-title .rename-input")) renderBoardTitle(board.name);
+  if (state.view === "themes") {
+    // Themes are opened from Settings; the board's own views come back after.
+    hide(archiveToggle);
+    hide(historyToggle);
+    hide(searchBox);
+    hide(themeToggle); // the theme is chosen in this view
+    show(themesBack);
+    renderThemes();
+    syncPopover();
+    return;
+  }
   show(archiveToggle);
   show(historyToggle);
   archiveToggle.textContent = state.view === "archive" ? "← Back to board" : `Archive (${state.current.archived_count})`;
@@ -246,7 +263,7 @@ export async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}):
   }
   if (state.current?.board.id !== id) {
     closePopover({ cancel: true }); // column ids repeat across boards
-    state.view = "board";
+    if (state.view !== "themes") state.view = "board"; // themes: picking a board shows its themes
     state.archiveSort = { key: "archived", dir: -1 };
     setSearch("");
   }
@@ -296,7 +313,11 @@ export async function loadBoard(id: number, opts: { ifChanged?: boolean } = {}):
   state.snapshots = history;
   state.snapshotFailure = failure;
   state.changesets = changes;
+  // Another board picked in the Themes view: the app shows its theme as it
+  // is now, and keeps it while the view stays open.
+  if (state.view === "themes" && state.current?.board.id !== id) state.themesFrozen = activeTheme(data);
   state.current = data;
+  applyTheme(); // the board's own theme, and its palette's colors
   applyFilters(data, createdIds);
   setPref(PREF_BOARD, String(id));
   syncDrawer();

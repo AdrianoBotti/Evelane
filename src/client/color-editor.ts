@@ -7,6 +7,11 @@
 // Apply. Every part follows the others as any of them changes. The wheel
 // takes the pointer and the keyboard: ←/→ turn the hue, ↑/↓ change the
 // saturation (Shift for bigger steps), Enter applies, Escape cancels.
+//
+// Options for a picker that stays on screen (the Themes view): `onInput`
+// hears every change before it is applied (for a live preview), `onClose`
+// hears it go (applied or not), and `inactive` draws it greyed out, taking no
+// input, while there is nothing to change.
 import { positionPopover } from "./popover";
 
 type Rgb = [number, number, number];
@@ -20,6 +25,14 @@ interface Edit {
   hsv: Hsv;
   apply: (hex: string) => void;
   focused: string | null; // the control that had the focus, to give it back after a redraw
+  opts: ColorEditorOptions;
+}
+
+export interface ColorEditorOptions {
+  onInput?: (hex: string) => void;
+  onClose?: (applied: boolean) => void;
+  inactive?: boolean;
+  focus?: boolean; // the wheel takes the focus when it opens (the default)
 }
 
 // One editor open at a time; kept here so a redraw of its popover or drawer
@@ -33,6 +46,7 @@ export function openColorEditor(
   title: string,
   initial: string,
   apply: (hex: string) => void,
+  opts: ColorEditorOptions = {},
 ) {
   // Asked again while open (a right-click on a swatch, say): it closes.
   const open = host.querySelector<HTMLElement>(":scope > .color-editor");
@@ -43,13 +57,16 @@ export function openColorEditor(
     reposition(host);
     return;
   }
-  editing = { key, opener, title, initial, hsv: rgbToHsv(hexToRgb(initial) ?? [0, 0, 0]), apply, focused: null };
-  draw(host, true);
+  editing = { key, opener, title, initial, hsv: rgbToHsv(hexToRgb(initial) ?? [0, 0, 0]), apply, focused: null, opts };
+  draw(host, !opts.inactive && opts.focus !== false);
 }
 
 // After the swatches were drawn again: the editor that was open on them.
-export function restoreColorEditor(host: HTMLElement, key: string) {
-  if (editing?.key === key) draw(host, false);
+// Returns whether it was this one.
+export function restoreColorEditor(host: HTMLElement, key: string): boolean {
+  if (editing?.key !== key) return false;
+  draw(host, false);
+  return true;
 }
 
 export function closeColorEditor() {
@@ -60,9 +77,10 @@ function draw(host: HTMLElement, focus: boolean) {
   const edit = editing!;
   host.querySelector(":scope > .color-editor")?.remove();
   const el = document.createElement("div");
-  el.className = "color-editor";
+  el.className = `color-editor${edit.opts.inactive ? " color-editor-inactive" : ""}`;
   el.setAttribute("role", "group");
   el.setAttribute("aria-label", edit.title);
+  if (edit.opts.inactive) el.inert = true;
   el.innerHTML = `
     <div class="color-editor-title">${escapeText(edit.title)}</div>
     <div class="color-editor-main">
@@ -126,18 +144,23 @@ function draw(host: HTMLElement, focus: boolean) {
       if (typing !== input) input.value = String(rgb[i]);
     });
     el.querySelector<HTMLElement>(".color-preview-new")!.style.background = code;
+    if (live) edit.opts.onInput?.(code);
   };
+  // Changes reach onInput once drawn: the first sync only shows the start.
+  let live = false;
 
-  const close = () => {
+  const close = (applied = false) => {
     editing = null;
     el.remove();
     host.querySelector<HTMLElement>(`[data-swatch="${CSS.escape(edit.opener)}"]`)?.focus();
     reposition(host);
+    edit.opts.onClose?.(applied);
   };
   const apply = () => {
     const code = rgbToHex(hsvToRgb(edit.hsv));
-    close();
-    if (code !== edit.initial.toLowerCase()) edit.apply(code);
+    const changed = code !== edit.initial.toLowerCase();
+    close(changed);
+    if (changed) edit.apply(code);
   };
 
   // The wheel: the pointer sets hue and saturation where it is.
@@ -200,7 +223,7 @@ function draw(host: HTMLElement, focus: boolean) {
     });
     input.addEventListener("blur", () => sync());
   }
-  el.querySelector(".color-cancel")!.addEventListener("click", close);
+  el.querySelector(".color-cancel")!.addEventListener("click", () => close());
   el.querySelector(".color-apply")!.addEventListener("click", apply);
   el.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -233,6 +256,10 @@ function draw(host: HTMLElement, focus: boolean) {
   const finish = () => {
     paintedValue = -1;
     sync();
+    live = true;
+    // Drawn again mid-edit: the live preview hears the color being made.
+    const code = rgbToHex(hsvToRgb(edit.hsv));
+    if (code !== edit.initial.toLowerCase()) edit.opts.onInput?.(code);
     reposition(host);
     if (focus) wheel.focus();
     else if (edit.focused && (document.activeElement === document.body || !document.activeElement)) {

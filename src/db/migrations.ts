@@ -210,6 +210,34 @@ function migration6(db: Database) {
   if (!has) db.exec("ALTER TABLE boards ADD COLUMN palette TEXT NOT NULL DEFAULT '{}'");
 }
 
+// A board's themes (src/themes.ts): its colors as a JSON object of the
+// picked tokens, and its palette like the board's. The board's active theme is
+// boards.theme_id, null for Default; no foreign key, as a theme belongs to the
+// board (the routes clear it when the theme goes).
+function migration7(db: Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS themes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      colors TEXT NOT NULL,
+      palette TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS themes_board ON themes(board_id);
+  `);
+  const has = (db.query("PRAGMA table_info(boards)").all() as { name: string }[]).some((c) => c.name === "theme_id");
+  if (!has) db.exec("ALTER TABLE boards ADD COLUMN theme_id INTEGER");
+}
+
+// A theme's standard palette (src/themes.ts): the slot colors it started
+// with, or made standard since; its palette holds only the slots changed from
+// them. Like the palette, the slots that differ from src/palette.ts.
+function migration8(db: Database) {
+  const has = (db.query("PRAGMA table_info(themes)").all() as { name: string }[]).some((c) => c.name === "base");
+  if (!has) db.exec("ALTER TABLE themes ADD COLUMN base TEXT NOT NULL DEFAULT '{}'");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "schema at the start of versions", up: migration1 },
   { version: 2, name: "actors: kind and name in the log and the journal", up: migration2, rebuildsTables: true },
@@ -217,6 +245,8 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 4, name: "saved filter: created by", up: migration4 },
   { version: 5, name: "layout: column widths, minified columns and cards", up: migration5 },
   { version: 6, name: "a board's own color palette", up: migration6 },
+  { version: 7, name: "a board's themes", up: migration7 },
+  { version: 8, name: "a theme's standard palette", up: migration8 },
 ];
 
 // The newest schema version this Evelane knows.

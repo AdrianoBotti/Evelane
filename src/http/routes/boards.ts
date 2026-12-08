@@ -2,45 +2,20 @@ import { Hono } from "hono";
 import { BoardRow, CardRow } from "../../db/rows";
 import { DEFAULT_COLUMNS } from "../../db/schema";
 import { FilterError, parseCreatedBy } from "../../filter";
-import { PALETTE, PALETTE_SLOTS, PaletteOverrides, PaletteSlot } from "../../palette";
-import { BadRequest, Body, jsonBody, optIdList, optString } from "../body";
+import { BadRequest, jsonBody, optIdList, optString } from "../body";
 import { AppEnv, Ctx } from "../context";
 import {
   boardColumns,
   boardFilters,
   boardPalette,
+  boardThemeId,
+  boardThemes,
   columnOut,
   cardTagIds,
-  isHexColor,
+  optPalette,
   TagRow,
   validateTagIds,
 } from "../helpers";
-
-// `palette` in a request: an object of palette slots to hex values, which
-// replaces the board's palette ({} puts the defaults back). A slot set to its
-// default color is not kept as a change.
-function optPalette(body: Body): PaletteOverrides | undefined {
-  const v = body.palette;
-  if (v === undefined) return undefined;
-  if (v === null || typeof v !== "object" || Array.isArray(v)) {
-    throw new BadRequest("palette must be an object of palette slots to colors");
-  }
-  const out: PaletteOverrides = {};
-  for (const [slot, color] of Object.entries(v as Record<string, unknown>)) {
-    if (!PALETTE_SLOTS.includes(slot as PaletteSlot)) {
-      throw new BadRequest(`palette.${slot} is not a palette slot (one of ${PALETTE_SLOTS.join(", ")})`);
-    }
-    if (typeof color !== "string" || !isHexColor(color)) {
-      throw new BadRequest(`palette.${slot} must be a hex value like #ff0000`);
-    }
-  }
-  // Stored in slot order, so the same palette is always the same text.
-  for (const slot of PALETTE_SLOTS) {
-    const color = (v as Record<string, string>)[slot]?.toLowerCase();
-    if (color && color !== PALETTE[slot]) out[slot] = color;
-  }
-  return out;
-}
 
 export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
   const { db, snapshotBefore } = ctx;
@@ -80,12 +55,23 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
     const body = await jsonBody(c);
     const name = optString(body, "name");
     const palette = optPalette(body);
-    if (name === undefined ? palette === undefined : !name.trim()) return c.text("Board name is required", 400);
+    // theme_id: one of the board's themes, or null for Default.
+    const themeId = body.theme_id;
+    if (themeId !== undefined && themeId !== null) {
+      if (typeof themeId !== "number" || !Number.isInteger(themeId)) throw new BadRequest("theme_id must be an integer or null");
+      if (!db.query("SELECT 1 FROM themes WHERE id = ? AND board_id = ?").get(themeId, id)) {
+        throw new BadRequest("theme_id is not a theme of this board");
+      }
+    }
+    if (name === undefined ? palette === undefined && themeId === undefined : !name.trim()) {
+      return c.text("Board name is required", 400);
+    }
     db.transaction(() => {
       if (name !== undefined) db.query("UPDATE boards SET name = ? WHERE id = ?").run(name.trim(), id);
       if (palette !== undefined) db.query("UPDATE boards SET palette = ? WHERE id = ?").run(JSON.stringify(palette), id);
+      if (themeId !== undefined) db.query("UPDATE boards SET theme_id = ? WHERE id = ?").run(themeId as number | null, id);
     })();
-    return c.json({ id, name: name?.trim() ?? board.name, palette: boardPalette(db, id) });
+    return c.json({ id, name: name?.trim() ?? board.name, palette: boardPalette(db, id), theme_id: boardThemeId(db, id) });
   });
 
   app.delete("/api/boards/:id", (c) => {
@@ -154,8 +140,9 @@ export function boardRoutes(app: Hono<AppEnv>, ctx: Ctx) {
       .query("SELECT COUNT(*) AS archived FROM cards WHERE board_id = ? AND archived_at IS NOT NULL")
       .get(id) as { archived: number };
     return c.json({
-      board: { ...board, palette: boardPalette(db, id) },
+      board: { ...board, palette: boardPalette(db, id), theme_id: boardThemeId(db, id) },
       columns: columns.map(columnOut),
+      themes: boardThemes(db, id),
       ...(withCards ? { cards: cardsOut } : {}),
       tags,
       filters: boardFilters(db, id),

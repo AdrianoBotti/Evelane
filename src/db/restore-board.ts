@@ -12,7 +12,7 @@ export function utcMinute(iso: string): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }
 
-// Replaces one board (columns, tags, cards, card tags, filters, log) with its
+// Replaces one board (columns, tags, themes, cards, card tags, filters, log) with its
 // copy in a snapshot; other boards and the request stats are untouched. A
 // board deleted since the snapshot comes back with its id. `copy` is a copy of
 // the snapshot's file, which this migrates (a snapshot may predate the
@@ -45,33 +45,41 @@ export function restoreBoardFrom(
              WHERE s.board_id = ?1 AND m.board_id != ?1)
          + (SELECT COUNT(*) FROM snap.tags s JOIN main.tags m ON m.id = s.id
              WHERE s.board_id = ?1 AND m.board_id != ?1)
+         + (SELECT COUNT(*) FROM snap.themes s JOIN main.themes m ON m.id = s.id
+             WHERE s.board_id = ?1 AND m.board_id != ?1)
          + (SELECT COUNT(*) FROM snap.card_events s JOIN snap.cards sc ON sc.id = s.card_id
              JOIN main.card_events m ON m.id = s.id JOIN main.cards mc ON mc.id = m.card_id
              WHERE sc.board_id = ?1 AND mc.board_id != ?1) AS taken`,
       )
       .get(boardId) as { taken: number };
     if (taken > 0) return { error: "The snapshot's ids are now used by another board", status: 409 };
-    const board = db.query("SELECT id, name, next_card_number, palette FROM snap.boards WHERE id = ?").get(boardId) as BoardRow & {
+    const board = db.query("SELECT id, name, next_card_number, palette, theme_id FROM snap.boards WHERE id = ?").get(boardId) as BoardRow & {
       next_card_number: number;
       palette: string;
+      theme_id: number | null;
     };
     db.transaction(() => {
       db.query("DELETE FROM main.cards WHERE board_id = ?").run(boardId);
       db.query("DELETE FROM main.tags WHERE board_id = ?").run(boardId);
+      db.query("DELETE FROM main.themes WHERE board_id = ?").run(boardId);
       db.query("DELETE FROM main.columns WHERE board_id = ?").run(boardId);
       db.query("DELETE FROM main.board_filters WHERE board_id = ?").run(boardId);
       // Card numbers are never reused: keep the higher of the two counters.
       const updated = db
         .query(
-          "UPDATE main.boards SET name = ?, palette = ?, next_card_number = MAX(next_card_number, ?) WHERE id = ?",
+          "UPDATE main.boards SET name = ?, palette = ?, theme_id = ?, next_card_number = MAX(next_card_number, ?) WHERE id = ?",
         )
-        .run(board.name, board.palette, board.next_card_number, boardId);
+        .run(board.name, board.palette, board.theme_id, board.next_card_number, boardId);
       if (updated.changes === 0) {
         db.query(
-          `INSERT INTO main.boards (id, name, created_at, next_card_number, palette)
-           SELECT id, name, created_at, next_card_number, palette FROM snap.boards WHERE id = ?`,
+          `INSERT INTO main.boards (id, name, created_at, next_card_number, palette, theme_id)
+           SELECT id, name, created_at, next_card_number, palette, theme_id FROM snap.boards WHERE id = ?`,
         ).run(boardId);
       }
+      db.query(
+        `INSERT INTO main.themes (id, board_id, name, colors, palette, base, created_at)
+         SELECT id, board_id, name, colors, palette, base, created_at FROM snap.themes WHERE board_id = ?`,
+      ).run(boardId);
       db.query(
         `INSERT INTO main.columns (id, board_id, title, position, color, width, minified)
          SELECT id, board_id, title, position, color, width, minified FROM snap.columns WHERE board_id = ?`,

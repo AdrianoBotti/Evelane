@@ -82,7 +82,8 @@ const EVENT_COLUMNS = [
 
 // Parents before children: the order rows are put back in.
 const TABLES: TableSpec[] = [
-  { name: "boards", columns: ["id", "name", "created_at", "next_card_number", "palette"], key: ["id"], context: ["name"], soft: [], keep: ["next_card_number"], loose: false },
+  { name: "boards", columns: ["id", "name", "created_at", "next_card_number", "palette", "theme_id"], key: ["id"], context: ["name"], soft: [], keep: ["next_card_number"], loose: false },
+  { name: "themes", columns: ["id", "board_id", "name", "colors", "palette", "base", "created_at"], key: ["id"], context: ["board_id", "name"], soft: [], keep: [], loose: false },
   { name: "columns", columns: ["id", "board_id", "title", "position", "color", "width"], key: ["board_id", "id"], context: ["title"], soft: ["position"], keep: [], loose: false },
   { name: "tags", columns: ["id", "board_id", "name", "color"], key: ["id"], context: ["board_id", "name"], soft: [], keep: [], loose: false },
   {
@@ -564,6 +565,22 @@ function summarize(db: Database, changes: Change[]): string {
   const repainted = updated(boards).find((ch) => diff(ch, "palette"));
   if (repainted) return repainted.after!.palette === "{}" ? "Reset the board's palette" : "Changed the board's palette";
 
+  const themes = of("themes");
+  if (added(themes).length) return `Added theme "${added(themes)[0].after!.name}"`;
+  if (deleted(themes).length) return `Deleted theme "${deleted(themes)[0].before!.name}"`;
+  for (const ch of updated(themes)) {
+    if (diff(ch, "name")) return `Renamed theme "${ch.before!.name}" to "${ch.after!.name}"`;
+    if (diff(ch, "colors")) return `Changed the colors of theme "${ch.after!.name}"`;
+    if (diff(ch, "palette") || diff(ch, "base")) return `Changed the palette of theme "${ch.after!.name}"`;
+  }
+  const switched = updated(boards).find((ch) => diff(ch, "theme_id"));
+  if (switched) {
+    const id = switched.after!.theme_id;
+    if (id === null) return "Set the board's theme to Default";
+    const row = db.query("SELECT name FROM themes WHERE id = ?").get(id as number) as { name: string } | null;
+    return row ? `Set the board's theme to "${row.name}"` : "Changed the board's theme";
+  }
+
   const columns = of("columns");
   if (added(columns).length) return `Added column "${added(columns)[0].after!.title}"`;
   if (deleted(columns).length) return `Deleted column "${deleted(columns)[0].before!.title}"`;
@@ -654,6 +671,8 @@ function describe(db: Database, changes: Change[], ch: Change, now: Row | null):
   switch (ch.tbl) {
     case "boards":
       return `board "${r.name}"`;
+    case "themes":
+      return `theme "${r.name}"`;
     case "columns":
       return `column "${r.title}"`;
     case "tags":

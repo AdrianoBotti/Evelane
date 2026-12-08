@@ -11,13 +11,23 @@
     <script>
       // The theme, set before the first paint: the saved choice, else the
       // system's. The client keeps it up to date (applyTheme in src/client/theme.ts).
+      // Custom: the board's theme as it was last applied, until the board loads.
       (function () {
         var saved = null;
+        var custom = null;
         try {
           saved = localStorage.getItem("evelane.theme");
+          if (saved === "custom") custom = JSON.parse(localStorage.getItem("evelane.customTheme") || "null");
         } catch (e) {}
+        var root = document.documentElement;
+        if (custom && custom.tokens && (custom.mode === "light" || custom.mode === "dark")) {
+          for (var name in custom.tokens) root.style.setProperty(name, custom.tokens[name]);
+          root.dataset.customTheme = "";
+          root.dataset.theme = custom.mode;
+          return;
+        }
         var light = saved === "light" || (saved !== "dark" && matchMedia("(prefers-color-scheme: light)").matches);
-        document.documentElement.dataset.theme = light ? "light" : "dark";
+        root.dataset.theme = light ? "light" : "dark";
       })();
     </script>
   </head>
@@ -56,6 +66,7 @@
             </span>
             <button id="archive-toggle" type="button" class="hidden" title="Archived cards">Archive</button>
             <button id="history-toggle" type="button" class="hidden" title="Recent changes to revert, and snapshots to restore the board from">History</button>
+            <button id="themes-back" type="button" class="hidden">← Back to board</button>
           </div>
         </div>
         <div id="board-content"></div>

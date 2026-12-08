@@ -1,10 +1,13 @@
 import type { PaletteOverrides } from "../palette";
+import type { Theme } from "../themes";
 
 export interface Board {
   id: number;
   name: string;
   // The palette slots this board changed (src/palette.ts); {} for the defaults.
   palette?: PaletteOverrides;
+  // The board's active theme (Custom on the theme button), null for Default.
+  theme_id?: number | null;
 }
 
 export interface Card {
@@ -121,6 +124,7 @@ export interface BoardData {
   cards: Card[];
   tags: Tag[];
   filters: { with: number[]; without: number[]; created_by: string | null };
+  themes: Theme[];
   archived_count: number;
 }
 
@@ -143,7 +147,7 @@ export interface DrawerState {
   saveFailed: boolean;
 }
 
-export type ThemeChoice = "system" | "light" | "dark";
+export type ThemeChoice = "system" | "light" | "dark" | "custom";
 
 // ---------- Popover ----------
 // A small panel anchored to the control that opened it: a column's color, or
