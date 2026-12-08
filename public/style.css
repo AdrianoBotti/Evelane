@@ -774,6 +774,8 @@ body {
   border-radius: var(--radius-lg);
   padding: var(--space-12) var(--space-10) var(--space-10);
   min-height: 12.5rem;
+  /* The header folds its controls into ⋯ when the column is narrow (below). */
+  container-type: inline-size;
 }
 
 /* On a phone a column takes most of the width; the columns area scrolls. */
@@ -878,7 +880,8 @@ body {
   font-size: var(--text-md);
   font-weight: 600;
   color: var(--fg);
-  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow-wrap: break-word; /* between words; inside one only if it alone is too long */
 }
 
 /* The column's color dot is a button: it opens the column's color popover. Its padding makes a bigger target than the dot. */
@@ -914,7 +917,8 @@ body {
   font: inherit;
   color: inherit;
   text-align: left;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .column-title:hover {
@@ -999,7 +1003,9 @@ body {
 }
 
 /* Move left and right, archive all and delete sit on the right, shown on
-   hover like a card's. */
+   hover like a card's. In a narrow column they fold into ⋯ (.column-more),
+   which opens them as a menu, so the title keeps the room. */
+.column-more,
 .column-move,
 .column-archive {
   display: inline-flex;
@@ -1017,6 +1023,21 @@ body {
   transition: opacity var(--duration);
 }
 
+.column-more {
+  display: none;
+}
+
+@container (max-width: 17rem) {
+  .column-actions > :not(.column-more) {
+    display: none;
+  }
+
+  .column-more {
+    display: inline-flex;
+  }
+}
+
+.column-more:hover,
 .column-move:hover,
 .column-archive:hover,
 .column-minify:hover {
@@ -1047,6 +1068,7 @@ body {
 }
 
 .column:hover .column-delete,
+.column:hover .column-more,
 .column:hover .column-move,
 .column:hover .column-archive,
 .column:hover .column-minify {
@@ -1054,6 +1076,7 @@ body {
 }
 
 .column-header:has(:focus-visible) .column-delete,
+.column-header:has(:focus-visible) .column-more,
 .column-header:has(:focus-visible) .column-move,
 .column-header:has(:focus-visible) .column-archive,
 .column-header:has(:focus-visible) .column-minify {
@@ -1723,6 +1746,26 @@ select {
   font-weight: 600;
 }
 
+/* A narrow column's ⋯ menu: its header's actions, one per row. */
+.popover-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 12rem;
+}
+
+.popover-menu button {
+  padding: var(--space-6) var(--space-10);
+  background: none;
+  border-color: transparent;
+  text-align: left;
+  font-size: var(--text-md);
+}
+
+.popover-menu button:hover {
+  background: var(--bg-raised);
+}
+
 /* The app's settings, from the sidebar. */
 .settings {
   display: flex;
@@ -1773,6 +1816,7 @@ select {
 /* Touch screens have no hover: controls that appear on hover are always shown. */
 @media (hover: none) {
   .column-delete,
+  .column-more,
   .column-move,
   .column-archive,
   .column-minify,

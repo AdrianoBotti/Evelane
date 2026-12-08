@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { box, card, cardOrder, drag, open, patchesDuring, settled, setup } from "./helpers";
+import { box, card, cardOrder, columnTitles, drag, open, patchesDuring, settled, setup } from "./helpers";
 
 // Column widths (#96), cards in a grid in a wide column (#97) and minified
 // cards (#99).
@@ -583,5 +583,53 @@ test.describe("dragging cards", () => {
     await expect(page.locator("#drawer")).toBeHidden();
     await card(page, "todo", "A").click();
     await expect(page.locator("#drawer")).toBeVisible();
+  });
+});
+
+test.describe("narrow column header", () => {
+  test("a narrow column folds its controls into ⋯, and its title wraps between words", async ({ page, request }) => {
+    const f = await setup(request, [{ title: "A", column: "doing" }]);
+    await request.patch(`/api/boards/${f.boardId}/columns/doing`, { data: { title: "In Progress Somewhere" } });
+    // In Progress as narrow as it gets; To Do wide.
+    await request.patch(`/api/boards/${f.boardId}/columns`, { data: { widths: { backlog: 1, todo: 3, doing: 0.1, done: 1 } } });
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await open(page, f.boardId);
+    const header = page.locator('[data-col="doing"] .column-header');
+    await header.hover();
+    for (const sel of ["[data-col-left]", "[data-col-right]", "[data-col-minify]", "[data-col-archive]", "[data-col-delete]"]) {
+      await expect(header.locator(sel)).toBeHidden();
+    }
+    const more = header.locator('[data-col-more="doing"]');
+    await expect(more).toBeVisible();
+    // Words stay whole: the title is no narrower than its longest word.
+    const title = header.locator(".column-title");
+    const word = await title.evaluate((el) => {
+      const probe = document.createElement("span");
+      probe.textContent = "Somewhere";
+      el.appendChild(probe);
+      const w = probe.getBoundingClientRect().width;
+      probe.remove();
+      return w;
+    });
+    expect((await box(title)).width).toBeGreaterThanOrEqual(word - 1);
+    // A wide column keeps its controls and has no ⋯.
+    const todo = page.locator('[data-col="todo"] .column-header');
+    await todo.hover();
+    await expect(todo.locator("[data-col-delete]")).toBeVisible();
+    await expect(todo.locator("[data-col-more]")).toBeHidden();
+
+    // ⋯ opens the same actions as a menu.
+    await header.hover();
+    await more.click();
+    const menu = page.locator("#popover .popover-menu");
+    await expect(menu.getByRole("button")).toHaveText(["‹ Move left", "Move right ›", "Minify cards", "Archive all cards", "Delete column"]);
+    await menu.getByRole("button", { name: "Move right ›" }).click();
+    await expect.poll(() => columnTitles(request, f.boardId)).toEqual(["Backlog", "To Do", "Done", "In Progress Somewhere"]);
+    // Still open, now without the move it can't make.
+    await expect(menu.getByRole("button", { name: "Move right ›" })).toHaveCount(0);
+    await menu.getByRole("button", { name: "Minify cards" }).click();
+    await expect(card(page, "doing", "A")).toHaveClass(/minified/);
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#popover")).toBeHidden();
   });
 });

@@ -91,6 +91,9 @@ export function renderBoard() {
       .querySelector<HTMLButtonElement>(`[data-col-right="${CSS.escape(col.id)}"]`)
       ?.addEventListener("click", () => void moveColumn(col.id, at + 1));
     document
+      .querySelector<HTMLButtonElement>(`[data-col-more="${CSS.escape(col.id)}"]`)
+      ?.addEventListener("click", () => togglePopover({ kind: "column-menu", id: col.id }));
+    document
       .querySelector<HTMLButtonElement>(`[data-col-archive="${CSS.escape(col.id)}"]`)
       ?.addEventListener("click", () => void archiveColumnCards(col.id));
     document
@@ -130,7 +133,7 @@ export function focusedBoardControl(): string | null {
   for (const attr of [
     "data-card", "data-archive", "data-delete", "data-archived-card", "data-restore", "data-sort",
     "data-tag-edit", "data-col-color", "data-col-title", "data-col-archive", "data-col-delete", "data-add", "data-add-column",
-    "data-col-minify", "data-col-resize", "data-minify", "data-col-left", "data-col-right",
+    "data-col-minify", "data-col-resize", "data-minify", "data-col-left", "data-col-right", "data-col-more",
     "data-created-by",
   ]) {
     const v = el.getAttribute(attr);
@@ -172,6 +175,7 @@ function renderColumn(col: Column, cards: Card[], next?: Column): string {
               : ""
           }
           <button type="button" class="column-delete" data-col-delete="${esc(col.id)}" title="Delete column" aria-label="Delete column ${esc(col.title)}">×</button>
+          <button type="button" class="column-more" data-col-more="${esc(col.id)}" title="Column actions" aria-label="Actions for ${esc(col.title)}" aria-haspopup="dialog" aria-expanded="false">⋯</button>
         </div>
       </div>
       <div class="dropzone" data-dropzone="${esc(col.id)}">

@@ -155,5 +155,6 @@ export type ThemeChoice = "system" | "light" | "dark";
 export type PopoverTarget =
   | { kind: "tag"; id: number }
   | { kind: "column"; id: string }
+  | { kind: "column-menu"; id: string }
   | { kind: "move"; id: number }
   | { kind: "settings"; id: 0 };

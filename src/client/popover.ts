@@ -1,6 +1,8 @@
 import { COLUMN_SLOTS, TAG_SLOTS } from "../palette";
-import { archiveByTag } from "./archive";
-import { setColumnColor } from "./columns";
+import { archiveByTag, archiveColumnCards } from "./archive";
+import { deleteColumn, setColumnColor } from "./columns";
+import { moveColumn } from "./dnd";
+import { toggleColumnMinified } from "./layout";
 import { $, hide, plural, safeColor, show } from "./dom";
 import { moveDrawerCard, pickDrawerColumn } from "./drawer/drawer";
 import { renderSettingsPopover } from "./settings";
@@ -8,7 +10,7 @@ import { closeColorEditor } from "./color-editor";
 import { colorSwatches } from "./swatches";
 import { state } from "./state";
 import { deleteTag, renameTag, setTagColor } from "./tags";
-import type { DrawerState, PopoverTarget } from "./types";
+import type { Column, DrawerState, PopoverTarget } from "./types";
 
 function samePopover(a: PopoverTarget | null, b: PopoverTarget): boolean {
   return a !== null && a.kind === b.kind && a.id === b.id;
@@ -17,6 +19,7 @@ function samePopover(a: PopoverTarget | null, b: PopoverTarget): boolean {
 export function popoverAnchor(t: PopoverTarget): HTMLElement | null {
   if (t.kind === "move") return state.drawer && (state.drawer.cardId ?? 0) === t.id ? $("#drawer-column") : null;
   if (t.kind === "settings") return $("#settings-toggle");
+  if (t.kind === "column-menu") return document.querySelector<HTMLElement>(`[data-col-more="${CSS.escape(t.id)}"]`);
   const sel = t.kind === "tag" ? `[data-tag-edit="${t.id}"]` : `[data-col-color="${CSS.escape(t.id)}"]`;
   return document.querySelector<HTMLElement>(sel);
 }
@@ -140,6 +143,14 @@ export function renderPopover(): boolean {
     el.appendChild(
       colorSwatches({ id: `column:${colId}`, slots: COLUMN_SLOTS, selected: col.color, label: "Column color", pick: (color) => void setColumnColor(colId, color) }),
     );
+  } else if (t.kind === "column-menu") {
+    const col = state.current.columns.find((x) => x.id === t.id);
+    if (!col) {
+      closePopover({ cancel: true });
+      return false;
+    }
+    state.popoverCommit = null;
+    renderColumnMenu(el, col);
   } else {
     if (!state.drawer) {
       closePopover({ cancel: true });
@@ -159,6 +170,25 @@ export function renderPopover(): boolean {
     (same && !same.disabled ? same : fallback ?? el).focus();
   }
   return true;
+}
+
+// A narrow column's ⋯: the header's controls, which have no room there.
+function renderColumnMenu(el: HTMLElement, col: Column) {
+  el.setAttribute("aria-label", `Actions for ${col.title}`);
+  const columns = state.current!.columns;
+  const index = columns.indexOf(col);
+  const hasCards = state.current!.cards.some((c) => c.column_id === col.id);
+  const menu = document.createElement("div");
+  menu.className = "popover-menu";
+  const item = (label: string, run: () => void, cls = "") => menu.appendChild(popoverButton(label, run, cls));
+  if (index > 0) item("‹ Move left", () => void moveColumn(col.id, index - 1));
+  if (index < columns.length - 1) item("Move right ›", () => void moveColumn(col.id, index + 1));
+  if (hasCards) {
+    item(col.minified ? "Show cards in full" : "Minify cards", () => void toggleColumnMinified(col));
+    item("Archive all cards", () => void archiveColumnCards(col.id));
+  }
+  item("Delete column", () => void deleteColumn(col), "danger");
+  el.appendChild(menu);
 }
 
 // The drawer's column picker: pick a column to move the card there (to its

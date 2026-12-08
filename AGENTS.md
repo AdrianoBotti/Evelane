@@ -113,13 +113,21 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 ### Invariants
 
 - Every API route has tests in `src/server.test.ts`.
-- A change to client behavior (`src/client/`, `public/`) gets an e2e test and `bun run e2e` must pass before reporting it done. Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
+- A change to client behavior (`src/client/`, `public/`) gets an e2e test, and its e2e tests must pass before reporting it done (see **Running tests** below). Before changing the UI, read the design rules in `agents/ui-reviewer.md`. Drag-and-drop tests move the mouse in small steps (see the `drag` helper).
 - A schema change is a new numbered migration appended to `src/db/migrations.ts` (never edit one that has shipped), plus a test that opens a database in the old shape.
 - The **Board workflow** section of this file is generated: change `templates/board-workflow.md`, then run `bun scripts/sync-workflow.ts`; a file added to `skills/evelane/` or `agents/` is also listed in `src/kit/embedded.ts` (a test checks both).
 - An API change updates the skill (`skills/evelane/`: `SKILL.md` for everyday routes, `reference.md` for the rest) in the same commit. A test fails if a route is not documented in one of its `.md` files.
 - Styles use the tokens at the top of `public/style.css`: no raw colors, px, radii, font sizes, spacing or durations elsewhere, and colors that pass WCAG AA in both themes. `src/design.test.ts` enforces it; follow the design rules in `agents/ui-reviewer.md` for the rest.
 - Column names and ids are data, not code: nothing outside a board's own seed may assume them.
 - Never edit `evelane.db` by hand; use the API.
+
+### Running tests
+
+Run what the change can affect, not everything every time.
+
+- While iterating, run only the tests for the files and features touched: `bun test <file>` for the server, `bunx playwright test tests/e2e/<file>.e2e.ts -g "<name>"` for the UI.
+- The full suite (`bun run check`, `bun run e2e`) is for changes whose reach isn't known for sure: shared code (`public/style.css`, `src/client/dom.ts`, `state.ts`, `api.ts`, `tests/e2e/helpers.ts`, the server's middleware, the schema), or a change that touches many screens. Run it once, before reporting done or committing, not after every edit.
+- A change confined to known files (a test, one screen, one route) needs only its own tests and `bun run check`'s typecheck; CI runs the full suites on every push.
 
 ### Provider neutrality
 
