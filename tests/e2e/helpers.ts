@@ -114,10 +114,15 @@ export async function flushTimers(page: Page) {
   await page.evaluate(() => new Promise((r) => setTimeout(r)));
 }
 
+// The element's box, once it has one: a live redraw (the change feed after a
+// write) can replace the element just as it is measured, so try again.
 export async function box(locator: ReturnType<Page["locator"]>) {
-  const b = await locator.boundingBox();
-  if (!b) throw new Error("element not visible");
-  return b;
+  for (let i = 0; i < 50; i++) {
+    const b = await locator.boundingBox().catch(() => null);
+    if (b) return b;
+    await locator.page().waitForTimeout(50);
+  }
+  throw new Error("element not visible");
 }
 
 /** Counts PATCH requests made while `fn` runs. */
