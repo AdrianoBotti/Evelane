@@ -31,7 +31,7 @@ jobs:
     needs: checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
@@ -39,7 +39,7 @@ jobs:
       - shell: bash
         run: bun run bundle --define "EVELANE_VERSION=\"${RELEASE_VERSION#v}\"" --define "EVELANE_UPDATE_KEY=\"${EVELANE_UPDATE_KEY}\""
       - run: ./evelane --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64
           path: evelane
@@ -48,7 +48,7 @@ jobs:
     needs: checks
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
@@ -57,7 +57,7 @@ jobs:
       # here rather than in the script (which also cross-compiles on Linux).
       - shell: bash
         run: bun run bundle:win --windows-icon=public/favicon.ico --define "EVELANE_VERSION=\"${RELEASE_VERSION#v}\"" --define "EVELANE_UPDATE_KEY=\"${EVELANE_UPDATE_KEY}\""
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: evelane.exe
@@ -69,11 +69,11 @@ jobs:
     steps:
       # No `bun install` in the job that holds the signing key: the script
       # and src/update.ts use only node: modules (a test checks it).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
       # SHA256SUMS next to the binaries: check a download with
@@ -89,7 +89,7 @@ jobs:
         env:
           EVELANE_SIGNING_KEY: ${{ secrets.EVELANE_SIGNING_KEY }}
         run: bun scripts/sign-release.ts --tag "$GITHUB_REF_NAME" release/evelane release/evelane.exe
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
