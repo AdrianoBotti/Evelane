@@ -17,7 +17,7 @@ permissions:
 # repository variable EVELANE_UPDATE_KEY (--define EVELANE_UPDATE_KEY), and the
 # release job signs the binaries with the private key in the secret
 # EVELANE_SIGNING_KEY, publishing <binary>.sha256 and <binary>.sig next to
-# each. scripts/update-keygen.ts makes the pair; see the README's "Updating".
+# each. scripts/update-keygen.ts makes the pair; see docs/releasing.md.
 env:
   RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
   EVELANE_UPDATE_KEY: ${{ vars.EVELANE_UPDATE_KEY }}

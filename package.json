@@ -3,6 +3,7 @@
   "version": "0.0.0-dev",
   "//version": "Not the release version: a release takes it from its git tag (vX.Y.Z), see src/version.ts and .github/workflows/release.yml",
   "private": true,
+  "license": "MIT",
   "module": "src/main.ts",
   "scripts": {
     "build:client": "bun build src/client/main.ts --outfile public/index.js && bun scripts/embed.ts",

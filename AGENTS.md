@@ -109,6 +109,7 @@ The board everyone uses is the compiled `./evelane` binary from this repo, servi
 - `scripts/sync-workflow.ts` — renders this file's **Board workflow** block again from `templates/board-workflow.md`
 - `agents/implementer.md` — the batch implementer: builds agreed cards from a short handoff, without committing or reviewing
 - `agents/ui-reviewer.md` — the visual reviewer; it also holds the design rules the checks can't enforce
+- `docs/releasing.md` — for maintainers: tagging a release, what it publishes, the signing key setup
 - `.github/workflows/ci.yml` — CI on every push and pull request: `bun run check` and `bun run e2e` on Linux, `bun test` on Windows; `release.yml` runs it before building a release
 
 ### Invariants
