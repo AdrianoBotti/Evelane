@@ -22,29 +22,42 @@ export function renderSettingsPopover(el: HTMLElement) {
   box.className = "settings";
   box.innerHTML = `
     <h3 class="settings-title">Settings</h3>
-    <label class="settings-field">
-      <span class="section-label">Your name</span>
-      <input id="settings-name" class="popover-name" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="settings-name-hint" />
-    </label>
-    <p id="settings-name-hint" class="hint">How the log and History name you, and the person agents act for. Earlier entries keep the name they had.</p>
-    <label class="settings-field">
-      <span class="section-label">Backup folder</span>
-      <input id="settings-backup" class="popover-name" placeholder="None" autocomplete="off" spellcheck="false" aria-describedby="settings-backup-hint settings-error" />
-    </label>
-    <p id="settings-backup-hint" class="hint">Another disk, a NAS or a synced folder, as a full path: it gets a copy of the latest snapshot of each day, kept for 30 days. Empty for none.</p>
-    <div class="settings-field">
-      <span class="section-label">Themes</span>
-      <button id="settings-themes" type="button" aria-describedby="settings-themes-hint"${state.current ? "" : " disabled"}>Themes of this board</button>
-    </div>
-    <p id="settings-themes-hint" class="hint">Colors of your own for each board, with its palette: the theme button shows the board's active theme on Custom.</p>
-    <div class="settings-field">
-      <span class="section-label">Board</span>
-      <label class="checkbox-label settings-check"><input id="settings-controls-always" type="checkbox" aria-describedby="settings-controls-hint" />Always show column and card controls</label>
-      <p id="settings-controls-hint" class="hint">Move, minify, archive and delete, without hovering first. Touch screens always show them.</p>
-      <label class="checkbox-label settings-check"><input id="settings-created-by" type="checkbox" aria-describedby="settings-created-by-hint" />Show the "Created by" filter</label>
-      <p id="settings-created-by-hint" class="hint">A row under the tags filtering cards by who created them: a person or an agent. It shows anyway while it filters.</p>
-    </div>
-    <p id="settings-error" class="settings-error" role="alert">${state.settingsError ? esc(state.settingsError) : ""}</p>
+    <section class="settings-section" aria-labelledby="settings-you">
+      <h4 id="settings-you" class="section-label">You</h4>
+      <div class="settings-field">
+        <label class="settings-input">
+          <span class="settings-label">Name</span>
+          <input id="settings-name" class="popover-name" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="settings-name-hint" />
+        </label>
+        <p id="settings-name-hint" class="settings-hint">Shown in the log and History.</p>
+      </div>
+    </section>
+    <section class="settings-section" aria-labelledby="settings-backups">
+      <h4 id="settings-backups" class="section-label">Backups</h4>
+      <div class="settings-field">
+        <label class="settings-input">
+          <span class="settings-label">Backup folder</span>
+          <input id="settings-backup" class="popover-name" placeholder="None" autocomplete="off" spellcheck="false" aria-describedby="settings-backup-hint settings-error" />
+        </label>
+        <p id="settings-backup-hint" class="settings-hint">A full path. Gets a daily copy, kept 30 days.</p>
+      </div>
+      <p id="settings-error" class="settings-error" role="alert">${state.settingsError ? esc(state.settingsError) : ""}</p>
+    </section>
+    <section class="settings-section" aria-labelledby="settings-display">
+      <h4 id="settings-display" class="section-label">Display</h4>
+      <div class="settings-field">
+        <button id="settings-themes" type="button" aria-describedby="settings-themes-hint"${state.current ? "" : " disabled"}>Themes of this board</button>
+        <p id="settings-themes-hint" class="settings-hint">Custom colors, shown by the theme button's Custom.</p>
+      </div>
+      <div class="settings-field">
+        <label class="checkbox-label settings-check"><input id="settings-controls-always" type="checkbox" aria-describedby="settings-controls-hint" />Always show card and column controls</label>
+        <p id="settings-controls-hint" class="settings-hint">Otherwise they appear on hover.</p>
+      </div>
+      <div class="settings-field">
+        <label class="checkbox-label settings-check"><input id="settings-created-by" type="checkbox" aria-describedby="settings-created-by-hint" />Show the "Created by" filter</label>
+        <p id="settings-created-by-hint" class="settings-hint">Filter cards by who made them.</p>
+      </div>
+    </section>
     ${updateSectionHtml()}`;
   el.appendChild(box);
   wireUpdateSection(box);

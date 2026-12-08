@@ -346,4 +346,45 @@ test.describe("themes", () => {
     await expect(picker(page)).toHaveAttribute("aria-label", "Card: built in, not changed here");
   });
 
+  test("exports a theme to a file and imports it into another board (#117)", async ({ page, request }) => {
+    const f = await setup(request, []);
+    const other = await setup(request, []);
+    await request.post(`/api/boards/${f.boardId}/themes`, {
+      data: { name: "Sea", from: "light", colors: { accent: "#1188aa" }, base: { blue: "#112233" }, palette: { red: "#aa2222" } },
+    });
+    await open(page, f.boardId, { sidebarOpen: true });
+    await openThemes(page);
+    await page.locator("[data-theme-open]").filter({ hasText: "Sea" }).click();
+    const downloading = page.waitForEvent("download");
+    await view(page).getByRole("button", { name: "Export to file" }).click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe("Sea.evelane-theme.json");
+    const file = await download.path();
+
+    // Into the other board, from New theme; a second import gets a number.
+    await page.locator("#board-list").getByText(/^e2e /).last().click();
+    await page.locator("[data-theme-new-open]").click();
+    await page.locator("#theme-import-file").setInputFiles(file);
+    await expect(page.locator("#theme-name")).toHaveValue("Sea");
+    const [imported] = (await boardOf(request, other.boardId)).themes;
+    const [source] = (await boardOf(request, f.boardId)).themes;
+    expect({ colors: imported.colors, base: imported.base, palette: imported.palette }).toEqual({
+      colors: source.colors,
+      base: source.base,
+      palette: source.palette,
+    });
+    await page.locator("[data-theme-new-open]").click();
+    await page.locator("#theme-import-file").setInputFiles(file);
+    await expect(page.locator("#theme-name")).toHaveValue("Sea 2");
+
+    // Anything else is refused, saying why; nothing is added.
+    await page.locator("[data-theme-new-open]").click();
+    await page.locator("#theme-import-file").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from('{"a":1}') });
+    await expect(page.locator("#toast-message")).toHaveText("Could not import notes.json: It isn't an Evelane theme file");
+    // The same file again is read again.
+    await page.locator("#toast-message").evaluate((el) => (el.textContent = ""));
+    await page.locator("#theme-import-file").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from('{"a":1}') });
+    await expect(page.locator("#toast-message")).toHaveText("Could not import notes.json: It isn't an Evelane theme file");
+    expect((await boardOf(request, other.boardId)).themes).toHaveLength(2);
+  });
 });

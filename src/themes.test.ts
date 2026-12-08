@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BUILT_IN_COLORS, contrast, contrastIssues, paletteColors, themeMode, themeTokens } from "./themes";
+import { BUILT_IN_COLORS, contrast, contrastIssues, paletteColors, parseThemeFile, themeFile, themeFileName, themeMode, themeTokens } from "./themes";
 
 describe("theme contrast warnings", () => {
   test("the built-in colors with the standard palette read well", () => {
@@ -31,5 +31,29 @@ describe("theme contrast warnings", () => {
     expect(themeMode({ ...BUILT_IN_COLORS.light, "bg-app": "#202020" })).toBe("dark");
     expect(themeTokens({ ...BUILT_IN_COLORS.dark, accent: "#f0e060" })["--on-fill"]).toBe("#000000");
     expect(themeTokens(BUILT_IN_COLORS.dark)["--on-fill"]).toBe("#ffffff");
+  });
+});
+
+describe("theme files", () => {
+  const theme = { name: "Sea", colors: BUILT_IN_COLORS.light, base: { blue: "#112233" }, palette: { red: "#aabbcc" } };
+
+  test("a theme reads back from its file", () => {
+    expect(parseThemeFile(JSON.stringify(themeFile(theme)))).toEqual(theme);
+  });
+
+  test("anything else is refused, saying why", () => {
+    expect(() => parseThemeFile("not json")).toThrow("It isn't an Evelane theme file");
+    expect(() => parseThemeFile(JSON.stringify({ name: "x" }))).toThrow("It isn't an Evelane theme file");
+    const file = themeFile(theme);
+    expect(() => parseThemeFile(JSON.stringify({ ...file, version: 2 }))).toThrow("newer Evelane");
+    expect(() => parseThemeFile(JSON.stringify({ ...file, name: " " }))).toThrow("no name");
+    expect(() => parseThemeFile(JSON.stringify({ ...file, colors: [] }))).toThrow("no colors");
+    expect(() => parseThemeFile(JSON.stringify({ ...file, colors: { ...file.colors, fg: "red" } }))).toThrow("colors.fg");
+    expect(() => parseThemeFile(JSON.stringify({ ...file, palette: { nope: "#000000" } }))).toThrow('unknown color "nope"');
+  });
+
+  test("the file name drops characters file systems refuse", () => {
+    expect(themeFileName('My/theme: "dark"')).toBe("My theme dark.evelane-theme.json");
+    expect(themeFileName("???")).toBe("theme.evelane-theme.json");
   });
 });

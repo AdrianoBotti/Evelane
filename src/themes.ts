@@ -299,3 +299,69 @@ export function contrastIssues(colors: ThemeColors, painted: PaintedColor[]): Co
   }
   return issues;
 }
+
+// ---------- Theme files ----------
+// A theme saved to a file, to load into another board or another Evelane:
+// its name, colors and palette (both layers), marked as an Evelane theme.
+
+export const THEME_FILE_FORMAT = "evelane-theme";
+export const THEME_FILE_VERSION = 1;
+
+export interface ThemeFile {
+  format: typeof THEME_FILE_FORMAT;
+  version: typeof THEME_FILE_VERSION;
+  name: string;
+  colors: ThemeColors;
+  base: PaletteOverrides;
+  palette: PaletteOverrides;
+}
+
+export function themeFile(theme: Pick<Theme, "name" | "colors" | "base" | "palette">): ThemeFile {
+  return { format: THEME_FILE_FORMAT, version: THEME_FILE_VERSION, name: theme.name, colors: theme.colors, base: theme.base, palette: theme.palette };
+}
+
+// A file name for the theme: its name without characters file systems refuse.
+export function themeFileName(name: string): string {
+  const safe = name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return `${safe || "theme"}.evelane-theme.json`;
+}
+
+const HEX = /^#[0-9a-f]{6}$/i;
+
+function readPalette(v: unknown, field: string): PaletteOverrides {
+  if (v === undefined) return {};
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error(`${field} must be an object`);
+  const out: PaletteOverrides = {};
+  for (const [slot, color] of Object.entries(v)) {
+    if (!(PALETTE_SLOTS as string[]).includes(slot)) throw new Error(`${field} has an unknown color "${slot}"`);
+    if (typeof color !== "string" || !HEX.test(color)) throw new Error(`${field}.${slot} must be a color like #a1b2c3`);
+    out[slot as PaletteSlot] = color.toLowerCase();
+  }
+  return out;
+}
+
+// The theme in a file's text, or an Error saying what is wrong with it.
+export function parseThemeFile(text: string): Omit<ThemeFile, "format" | "version"> {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("It isn't an Evelane theme file");
+  }
+  if (typeof data !== "object" || data === null || (data as { format?: unknown }).format !== THEME_FILE_FORMAT) {
+    throw new Error("It isn't an Evelane theme file");
+  }
+  const d = data as Record<string, unknown>;
+  if (d.version !== THEME_FILE_VERSION) throw new Error("It is a theme file from a newer Evelane");
+  const name = typeof d.name === "string" ? d.name.trim().slice(0, THEME_NAME_MAX) : "";
+  if (!name) throw new Error("The theme has no name");
+  if (typeof d.colors !== "object" || d.colors === null || Array.isArray(d.colors)) throw new Error("The theme has no colors");
+  const src = d.colors as Record<string, unknown>;
+  const colors = {} as ThemeColors;
+  for (const k of THEME_COLOR_KEYS) {
+    const c = src[k];
+    if (typeof c !== "string" || !HEX.test(c)) throw new Error(`colors.${k} must be a color like #a1b2c3`);
+    colors[k] = c.toLowerCase();
+  }
+  return { name, colors, base: readPalette(d.base, "base"), palette: readPalette(d.palette, "palette") };
+}

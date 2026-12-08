@@ -1820,7 +1820,7 @@ select {
 .settings {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--space-12);
   width: 20rem;
   max-width: 100%;
 }
@@ -1846,10 +1846,57 @@ select {
   color: var(--fg-accent);
 }
 
+/* One section per subject, a line between them. */
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.settings-section + .settings-section {
+  padding-top: var(--space-12);
+  border-top: var(--border-thin) solid var(--line-subtle);
+}
+
 .settings-field {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+.settings-label {
+  color: var(--fg);
+  font-size: var(--text-md);
+}
+
+.settings-hint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+
+.settings-input {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+#settings-themes {
+  align-self: flex-start;
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--text-sm);
+}
+
+/* A checkbox's hint lines up with its label's text: box and gap make --space-24. */
+.settings-check input {
+  width: var(--space-16);
+  height: var(--space-16);
+  margin: 0;
+  flex: none;
+}
+
+.settings-check + .settings-hint {
+  padding-left: var(--space-24);
 }
 
 .settings-check {

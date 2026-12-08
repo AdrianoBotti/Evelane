@@ -23,7 +23,7 @@ test.describe("updates", () => {
     const f = await setup(request, []);
     await open(page, f.boardId, { sidebarOpen: true });
     await page.click("#settings-toggle");
-    await expect(page.locator("#settings-update-status")).toHaveText("Updates are off for development builds: this one was built from source.");
+    await expect(page.locator("#settings-update-status")).toHaveText("Off: this build is from source.");
     await expect(page.locator("#settings-update-check")).toHaveCount(0);
     expect((await request.get("/api/update")).status()).toBe(409);
   });
@@ -48,7 +48,7 @@ test.describe("updates", () => {
     await open(page, f.boardId, { sidebarOpen: true });
     await expect(page.locator("#sidebar-version")).toHaveText("Evelane 1.2.0");
     await page.click("#settings-toggle");
-    await expect(page.locator("#settings-update-status")).toHaveText("This is Evelane 1.2.0. Checking asks GitHub for the latest release.");
+    await expect(page.locator("#settings-update-status")).toHaveText("This is Evelane 1.2.0. Checking asks GitHub.");
     expect(calls).toEqual([]); // nothing until asked
     await page.click("#settings-update-check");
     await expect(page.locator("#settings-update-status")).toContainText("Evelane 1.3.0 is available; this is 1.2.0.");
@@ -97,7 +97,7 @@ test.describe("updates", () => {
     await page.click("#settings-toggle");
     await page.click("#settings-update-check");
     await page.click("#settings-update-install");
-    await expect(page.locator("#settings-update-status")).toContainText("restarting");
+    await expect(page.locator("#settings-update-status")).toContainText("Restarting");
     await page.clock.runFor(95_000);
     const alert = page.locator(".settings [role=alert]").last();
     await expect(alert).toContainText("Evelane 1.3.0 didn't come back");

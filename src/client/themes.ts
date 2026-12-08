@@ -19,6 +19,9 @@ import {
   THEME_NAME_MAX,
   contrastIssues,
   paletteColors,
+  parseThemeFile,
+  themeFile,
+  themeFileName,
   themeSlots,
   themeTokens,
   type ContrastIssue,
@@ -261,6 +264,14 @@ function newThemeHtml(data: BoardData): string {
         "Built in",
         option("light", "Light", BUILT_IN_COLORS.light, "built-in colors") + option("dark", "Dark", BUILT_IN_COLORS.dark, "built-in colors"),
       )}
+      <section class="theme-section" aria-label="From a file">
+        <h4 class="section-label">From a file</h4>
+        <div class="theme-row">
+          <button type="button" data-theme-import>Import a theme file…</button>
+          <input type="file" id="theme-import-file" class="visually-hidden" accept=".json,application/json" tabindex="-1" aria-hidden="true" />
+        </div>
+        <p class="history-hint">A file exported from Evelane, from this or another board.</p>
+      </section>
       ${group("This board", data.themes.map((t) => option(String(t.id), t.name, t.colors, "this board")).join(""))}
       ${group(
         "Other boards",
@@ -369,7 +380,11 @@ function editorHtml(data: BoardData, theme: Theme | null, builtIn: ThemeColors):
       ${colorRows}
       ${paletteRow}
       ${additionalRow}
-      ${theme ? `<div class="theme-row theme-delete-row"><button type="button" class="danger" data-theme-delete>Delete theme</button></div>` : ""}
+      ${
+        theme
+          ? `<div class="theme-row theme-delete-row"><button type="button" data-theme-export>Export to file</button><button type="button" class="danger" data-theme-delete>Delete theme</button></div>`
+          : ""
+      }
     </div>`;
 }
 
@@ -630,9 +645,16 @@ function wire(main: HTMLElement, data: BoardData, theme: Theme | null) {
       const id = Number(from);
       const own = data.themes.some((t) => t.id === id);
       const name = Number.isInteger(id) ? (own ? `${sourceName} copy` : sourceName) : "New theme";
-      void createTheme(data, Number.isInteger(id) ? id : from, name);
+      void createTheme(data, { from: Number.isInteger(id) ? id : from }, name);
     });
   }
+  const importFile = main.querySelector<HTMLInputElement>("#theme-import-file");
+  main.querySelector("[data-theme-import]")?.addEventListener("click", () => importFile?.click());
+  importFile?.addEventListener("change", () => {
+    const file = importFile.files?.[0];
+    importFile.value = ""; // the same file again fires change again
+    if (file) void importTheme(data, file);
+  });
   if (state.themeNew) return;
 
   main.querySelector("[data-theme-use]")?.addEventListener("click", () => {
@@ -679,6 +701,7 @@ function wire(main: HTMLElement, data: BoardData, theme: Theme | null) {
     for (const b of main.querySelectorAll<HTMLButtonElement>("[data-theme-color]")) {
       b.addEventListener("click", () => toggle(`color:${b.dataset.themeColor}`));
     }
+    main.querySelector("[data-theme-export]")?.addEventListener("click", () => exportTheme(theme));
     main.querySelector("[data-theme-delete]")?.addEventListener("click", () => {
       void change(boardId, `/api/themes/${theme.id}`, "DELETE", undefined, "Could not delete the theme", `Deleted theme “${theme.name}”`).then((ok) => {
         if (ok) state.themeOpen.delete(boardId);
@@ -779,9 +802,35 @@ async function recolor(boardId: number, uses: ColorUse[], color: string) {
   await loadBoard(boardId);
 }
 
+// The theme as a file the browser downloads.
+function exportTheme(theme: Theme) {
+  const blob = new Blob([JSON.stringify(themeFile(theme), null, 2) + "\n"], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = themeFileName(theme.name);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  showToast(`Exported theme “${theme.name}”`);
+}
+
+// A theme file loaded as a new theme of the board.
+async function importTheme(data: BoardData, file: File) {
+  let theme: ReturnType<typeof parseThemeFile>;
+  try {
+    theme = parseThemeFile(await file.text());
+  } catch (e) {
+    showToast(`Could not import ${file.name}: ${(e as Error).message}`);
+    return;
+  }
+  await createTheme(data, { from: "dark", colors: theme.colors, base: theme.base, palette: theme.palette }, theme.name);
+}
+
 // A new theme, named after `base` with a number if the name is taken; it
-// opens in the editor.
-async function createTheme(data: BoardData, from: number | string, base: string) {
+// opens in the editor. `body` says what it starts from (POST /api/boards/:id/themes).
+async function createTheme(data: BoardData, body: Record<string, unknown>, base: string) {
   const taken = new Set(data.themes.map((t) => t.name.toLowerCase()));
   let name = base.slice(0, THEME_NAME_MAX);
   for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base.slice(0, THEME_NAME_MAX - 4)} ${n}`;
@@ -789,7 +838,7 @@ async function createTheme(data: BoardData, from: number | string, base: string)
     const theme = await api<Theme>(`/api/boards/${data.board.id}/themes`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, from }),
+      body: JSON.stringify({ ...body, name }),
     });
     state.themeOpen.set(data.board.id, theme.id);
     state.themeNew = false;

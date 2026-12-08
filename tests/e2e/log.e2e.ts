@@ -121,6 +121,14 @@ test.describe("card log", () => {
       await expect(page.locator("#settings-toggle")).toHaveAttribute("aria-expanded", "true");
       await expect(page.locator("#settings-name")).toBeFocused();
       await expect(page.locator("#settings-name")).toHaveValue("You");
+      // One section per subject (#118), each field named, with its hint.
+      await expect(page.locator(".settings-section > .section-label")).toHaveText(["You", "Backups", "Display", "Updates"]);
+      await expect(page.getByRole("region", { name: "Backups" }).getByRole("textbox", { name: "Backup folder" })).toHaveAccessibleDescription(
+        "A full path. Gets a daily copy, kept 30 days.",
+      );
+      const sections = page.locator(".settings-section");
+      await expect(sections.nth(1)).toHaveCSS("border-top-style", "solid");
+      await expect(sections.first()).toHaveCSS("border-top-style", "none");
       await page.fill("#settings-name", "  Ada ");
       await page.keyboard.press("Enter");
       await expect(page.locator("#toast-message")).toHaveText("Settings saved");

@@ -27,7 +27,7 @@ export function updateSectionHtml(): string {
   let action = "";
   let alert = "";
   if (version === "dev") {
-    status = "Updates are off for development builds: this one was built from source.";
+    status = "Off: this build is from source.";
   } else if (u.phase === "checking") {
     status = "Asking GitHub for the latest release…";
     action = `<button id="settings-update-check" type="button" disabled>Checking…</button>`;
@@ -35,28 +35,28 @@ export function updateSectionHtml(): string {
     const notes = u.check.notes_url
       ? ` <a href="${esc(u.check.notes_url)}" target="_blank" rel="noreferrer">What's new</a>`
       : "";
-    status = `Evelane ${esc(u.check.latest)} is available; this is ${esc(u.check.current)}.${notes} Installing takes a snapshot first, then restarts Evelane.`;
+    status = `Evelane ${esc(u.check.latest)} is available; this is ${esc(u.check.current)}.${notes} Installing takes a snapshot, then restarts.`;
     action = `<button id="settings-update-install" type="button">Install and restart</button>`;
   } else if (u.phase === "checked") {
     status = `Evelane ${esc(u.check.current)} is the latest version.`;
     action = `<button id="settings-update-check" type="button">Check again</button>`;
   } else if (u.phase === "installing") {
-    status = `Downloading and checking Evelane ${esc(u.version)}…`;
+    status = `Installing Evelane ${esc(u.version)}…`;
     action = `<button id="settings-update-install" type="button" disabled>Installing…</button>`;
   } else if (u.phase === "restarting") {
-    status = `Evelane ${esc(u.version)} is installed: restarting. The page reloads when it is back.`;
+    status = `Evelane ${esc(u.version)} is installed. Restarting…`;
   } else {
-    status = version ? `This is Evelane ${esc(version)}. Checking asks GitHub for the latest release.` : "Checking asks GitHub for the latest release.";
+    status = version ? `This is Evelane ${esc(version)}. Checking asks GitHub.` : "Checking asks GitHub.";
     action = `<button id="settings-update-check" type="button">Check for updates</button>`;
     if (u.phase === "failed") alert = esc(u.message);
   }
   return `
-    <div class="settings-field" role="group" aria-labelledby="settings-update-label">
-      <span id="settings-update-label" class="section-label">Updates</span>
-      <p id="settings-update-status" class="hint" aria-live="polite">${status}</p>
+    <section class="settings-section" aria-labelledby="settings-update-label">
+      <h4 id="settings-update-label" class="section-label">Updates</h4>
+      <p id="settings-update-status" class="settings-hint" aria-live="polite">${status}</p>
       <p class="settings-error" role="alert">${alert}</p>
       ${action ? `<div class="popover-actions">${action}</div>` : ""}
-    </div>`;
+    </section>`;
 }
 
 export function wireUpdateSection(box: HTMLElement) {
