@@ -15,12 +15,20 @@ function env(dir: string, port: number) {
   return { ...process.env, EVELANE_DATA_DIR: dir, PORT: String(port), EVELANE_NO_OPEN: "1" };
 }
 
+// The address to probe a server started with this HOST on. "localhost" may
+// resolve to ::1 first, and then the server listens there, not on 127.0.0.1.
+function probeHost(host: string | undefined) {
+  if (host === undefined || host === "0.0.0.0") return "127.0.0.1";
+  return host === "::" ? "[::1]" : host;
+}
+
 // Starts the server and waits until it answers; returns it with its port.
 async function start(dir: string, extraEnv: Record<string, string> = {}) {
   const port = nextPort++;
   const proc = Bun.spawn(["bun", MAIN], { env: { ...env(dir, port), ...extraEnv }, stdout: "ignore", stderr: "pipe" });
+  const host = probeHost(extraEnv.HOST);
   for (let i = 0; i < 100; i++) {
-    const up = await fetch(`http://127.0.0.1:${port}/api/version`)
+    const up = await fetch(`http://${host}:${port}/api/version`)
       .then((r) => r.ok)
       .catch(() => false);
     if (up) return { proc, port };
