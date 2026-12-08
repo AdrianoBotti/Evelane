@@ -43,22 +43,31 @@ Download the program for your system from the [latest release](https://github.co
 | Linux (x64) | `evelane` |
 | Windows (x64) | `evelane.exe` |
 
-Put it somewhere you keep programs, then run it:
+Put the program in a folder you can write to and keep it there: the self-update replaces it in place, and autostart points at it. Your boards are kept apart from the program, in a per-user [data folder](#data), so moving, replacing or deleting the program never touches them.
+
+There's no macOS build yet: on macOS, [build it from source](#development).
+
+### Linux
 
 ```sh
-# Linux
 mkdir -p ~/.local/bin && mv ~/Downloads/evelane ~/.local/bin/
 chmod +x ~/.local/bin/evelane
 evelane
 ```
 
-On Windows, double-click `evelane.exe`. The program isn't code-signed, so Windows may show "Windows protected your PC": choose *More info → Run anyway*.
-
-Evelane starts its server and opens http://localhost:4747 in your browser. Leave it running while you use the board. On Linux, stop it with Ctrl+C. On Windows it runs without a console window, so end `evelane.exe` in Task Manager.
+Evelane starts its server and opens http://localhost:4747 in your browser. Leave it running while you use the board, and stop it with Ctrl+C. To have it start at login instead, see [Installing the app](#installing-the-app).
 
 To check a download, get `SHA256SUMS` from the same release and run `sha256sum --check --ignore-missing SHA256SUMS`.
 
-There's no macOS build yet: on macOS, [build it from source](#development).
+### Windows
+
+1. **Download** `evelane.exe` from the [latest release](https://github.com/AdrianoBotti/Evelane/releases/latest). If the browser warns that the file isn't commonly downloaded, choose *Keep*.
+2. **Give it a folder of its own.** Paste `%LOCALAPPDATA%\Programs` into the Explorer address bar, create an `Evelane` folder there and move `evelane.exe` into it. Avoid *Program Files*: Windows needs administrator rights there, so the self-update couldn't replace the program. Avoid *Downloads* too, so the program doesn't get moved or cleaned up later.
+3. **Start it** by double-clicking `evelane.exe`. The program isn't code-signed, so the first time Windows shows "Windows protected your PC": choose *More info → Run anyway*. No window appears, because Evelane runs in the background, and your browser opens on http://localhost:4747.
+4. **Install it as an app** (optional): in Edge, *⋯ → Apps → Install this site as an app*; in Chrome, the install icon at the right of the address bar. Evelane then opens from the Start menu in its own window.
+5. **Start it at login** (optional): press Win+R, type `shell:startup` and press Enter to open the Startup folder. Then right-click `evelane.exe`, choose *Show more options → Create shortcut*, and move the shortcut into the Startup folder.
+
+To stop Evelane, end `evelane.exe` in Task Manager. Your boards are in `%LOCALAPPDATA%\Evelane`. To update, use Settings → Check for updates (see [Updating](#updating)), or replace `evelane.exe` with the new one while Evelane is stopped.
 
 ### Installing the app
 
